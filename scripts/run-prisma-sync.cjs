@@ -108,7 +108,9 @@ if (pushOnly && (process.env.SLOPDOGS_MODE || '').trim() !== '') {
 }
 const skipGenerate = pushOnly ? ' --skip-generate' : '';
 /** `--generate-only` (build:local als Deploy-Nutzer): alle vier Clients passend zur URL, aber keine Datenbank anfassen. */
-const generateOnly = process.argv.includes('--generate-only');
+const generateOnly = process.argv.includes('--generate-only') || process.env.PRISMA_SYNC_SKIP_PUSH === '1';
+/** Datenverlust beim db push nur auf ausdrueckliches PRISMA_ACCEPT_DATA_LOSS=1 — sonst bricht Prisma bei verlustreicher Schema-Aenderung laut ab, statt Spalten/Tabellen zu droppen. */
+const acceptDataLoss = process.env.PRISMA_ACCEPT_DATA_LOSS === '1' ? ' --accept-data-loss' : '';
 
 const cmds = [
     ...(pushOnly
@@ -119,7 +121,7 @@ const cmds = [
               `node scripts/prisma-json-storage.cjs generate${cacheSuffix}`,
               `node scripts/prisma-auth.cjs generate${cacheSuffix}`,
           ]),
-    `npx prisma db push --schema ${storeSchemaFile} --accept-data-loss${storePushExtra}${skipGenerate}`,
+    `npx prisma db push --schema ${storeSchemaFile}${acceptDataLoss}${storePushExtra}${skipGenerate}`,
 ];
 if (!usePostgres) {
     const helpers = { cache: 'prisma-cache.cjs', jsonStorage: 'prisma-json-storage.cjs', auth: 'prisma-auth.cjs' };
@@ -143,5 +145,9 @@ if (!usePostgres) {
 }
 
 const run = generateOnly ? cmds.filter((cmd) => cmd.includes(' generate')) : cmds;
-if (generateOnly) console.log('[prisma-sync] --generate-only: nur Clients, kein db push.');
+if (generateOnly)
+    console.log(
+        `[prisma-sync] ${process.env.PRISMA_SYNC_SKIP_PUSH === '1' ? 'PRISMA_SYNC_SKIP_PUSH=1' : '--generate-only'}: nur Clients, kein db push.`,
+    );
+else if (!acceptDataLoss) console.log('[prisma-sync] db push ohne --accept-data-loss (PRISMA_ACCEPT_DATA_LOSS=1 erlaubt Datenverlust).');
 execSync(run.join(' && '), { stdio: 'inherit', env: process.env, shell: true });

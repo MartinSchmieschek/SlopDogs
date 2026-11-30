@@ -20,7 +20,7 @@ const authSchema = usePostgres ? 'store/prisma-auth/schema.postgres.prisma' : 's
 
 const cmd =
     process.argv[2] === 'push'
-        ? `db push --schema ${authSchema} --accept-data-loss${process.env.PRISMA_SYNC_PUSH_ONLY === '1' ? ' --skip-generate' : ''}`
+        ? `db push --schema ${authSchema}${process.env.PRISMA_ACCEPT_DATA_LOSS === '1' ? ' --accept-data-loss' : ''}${process.env.PRISMA_SYNC_PUSH_ONLY === '1' ? ' --skip-generate' : ''}`
         : `generate --schema ${authSchema}`;
 execSync(`npx prisma ${cmd}`, {
     stdio: 'inherit',
