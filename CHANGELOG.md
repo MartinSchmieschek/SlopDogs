@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `prisma db push` no longer runs with `--accept-data-loss` by default (build, `prisma:sync*`, the cache, JSON-storage and auth helpers). A schema change that would drop columns or tables now stops the sync loudly instead of deleting production data; `PRISMA_ACCEPT_DATA_LOSS=1` allows it on purpose.
+
+### Added
+- `PRISMA_SYNC_SKIP_PUSH=1`: the sync only generates the four Prisma clients and skips `db push`, so a build passes while the database refuses schema changes (push separately before a deploy that changes the schema).
+
 ## 0.4.0 (2026-11-24)
 
 Result cache for whole kennel runs (#21): a kennel can keep its lead result and answer repeated calls without a run.

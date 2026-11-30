@@ -852,6 +852,22 @@ const SERVER_ENV_CATALOG: readonly EnvVarSpec[] = [
         consequence: 'kein Reset',
     },
     {
+        name: 'PRISMA_ACCEPT_DATA_LOSS',
+        section: 'development',
+        since: 'Fix 30.11.',
+        purpose: 'prisma:sync: 1 = db push mit --accept-data-loss (darf Spalten und Tabellen droppen)',
+        defaultValue: '—',
+        consequence: 'verlustreiche Schema-Aenderung bricht den Sync ab',
+    },
+    {
+        name: 'PRISMA_SYNC_SKIP_PUSH',
+        section: 'development',
+        since: 'Fix 30.11.',
+        purpose: 'prisma:sync: 1 = nur Clients generieren, kein db push (Build ohne Datenbank-Zugriff)',
+        defaultValue: '—',
+        consequence: 'db push laeuft',
+    },
+    {
         name: 'MCP_BASE',
         section: 'development',
         since: 'vor P1',

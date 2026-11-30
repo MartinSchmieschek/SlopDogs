@@ -23,7 +23,7 @@ const pushResetFlag = forceResetIntegration ? ' --force-reset' : '';
 
 const cmd =
     process.argv[2] === 'push'
-        ? `db push --schema ${cacheSchema} --accept-data-loss${pushResetFlag}${process.env.PRISMA_SYNC_PUSH_ONLY === '1' ? ' --skip-generate' : ''}`
+        ? `db push --schema ${cacheSchema}${process.env.PRISMA_ACCEPT_DATA_LOSS === '1' ? ' --accept-data-loss' : ''}${pushResetFlag}${process.env.PRISMA_SYNC_PUSH_ONLY === '1' ? ' --skip-generate' : ''}`
         : `generate --schema ${cacheSchema}`;
 execSync(`npx prisma ${cmd}`, {
     stdio: 'inherit',
