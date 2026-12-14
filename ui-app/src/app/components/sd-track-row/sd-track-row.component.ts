@@ -100,8 +100,8 @@ export class SdTrackRowComponent {
   readonly isPrivate = computed(() => this.kennel().visibility === 'private');
   readonly canEdit = computed(() => this.kennel().myRights?.edit ?? true);
   /**
-   * Owner or editor — the server deletes for both (canMutate). Not on a community kennel (no owner: every signed-in
-   * user may edit it, but the list does not offer to delete it), not frozen. Maintained: only a seeded kennel, only
+   * Owner or editor — the server deletes for both (canMutate). A kennel without owner belongs to the system: only a
+   * maintainer edits it (myRights.edit), and holds OWN there too. Not frozen. Maintained: only a seeded kennel, only
    * for a maintainer — the next restart seeds it again.
    */
   readonly canDelete = computed(() => {

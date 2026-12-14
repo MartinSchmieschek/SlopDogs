@@ -447,11 +447,12 @@ export class KennelRunHandler {
             const memory = new Set<string>(remembered);
             preferredLineageIds.forEach((id) => memory.add(id));
 
-            // Keep only the mimics that imitate this pact — and that this kennel may run at all
-            // (P3.5: a foreign private mimic is no more adoptable than a foreign private dog).
+            // Keep only the mimics that imitate this pact — and that this kennel may adopt: runnable
+            // (P3.5) and held by the kennel's own hands or the system, never by a stranger who could then
+            // rewrite the kennel through it (DogRunPolicy.mayAdopt).
             // `.filter` liefert eine eigene Liste — die gemerkte Ladung darf vom sort() weiter
             // unten nicht umsortiert werden.
-            const candidates = (await loadMimicCandidates()).filter((c) => c.imitates === pactName && policy.mayRun(c.acl));
+            const candidates = (await loadMimicCandidates()).filter((c) => c.imitates === pactName && policy.mayAdopt(c.acl));
             if (candidates.length === 0) return null;
 
             // Option (c): remembered lineages win; tie-break by newest createdAt.

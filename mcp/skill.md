@@ -126,9 +126,9 @@ Rights are a strict ladder: **NONE < RUN < READ < EDIT < OWN**. COPY is not a ri
 
 **Lists, highest right wins:** `ownerId` (OWN), `editors[]` (EDIT), `viewers[]` (READ — MCP calls the role `reader`, `viewer` still works as an alias), `runners[]` (RUN — "run without read").
 
-**Community** (`ownerId = null`) — any logged-in user reads and edits it. OWN (ACL, freeze) belongs to the super-user only; nobody can grant themselves ownership of a community entity through `grant_access`.
+**No owner** (`ownerId = null`: seeds, legacy, released) — the entity belongs to the system. Everyone signed in reads and runs it; only a maintainer (`SLOPDOGS_MAINTAINER_EMAILS`) edits, deletes, freezes or hands it on — anyone else gets `system_owned`. Nobody else can claim it through `grant_access`. To build on one, copy it (export/import, or write your own dog from its code).
 
-**`frozen`** — the owner (super-user for community entities) freezes an entity. While frozen, nothing mutates it — not even the owner: no edit, rename, delete, new version, or ACL change, until unfrozen. Runs, reads, exports and copies keep working; freezing never creates a new version.
+**`frozen`** — the owner (a maintainer for entities without owner) freezes an entity. While frozen, nothing mutates it — not even the owner: no edit, rename, delete, new version, or ACL change, until unfrozen. Runs, reads, exports and copies keep working; freezing never creates a new version.
 
 `myRights: {run, read, edit, own, frozen, locked}` rides along (`locked`: `'landing'` for a landing kennel, `'frozen'`, or `null`) on `get_kennel` and `get_node` (and on every entry of the REST lists `GET /api/nodes` / `GET /api/kennels`). The ACL lists themselves (`editors`/`viewers`/`runners`) are visible only to the owner and editors.
 
@@ -146,9 +146,9 @@ ACL is managed through six tools — present them as natural verbs, not technica
 
 - `grant_access(entity_type, id, user, role)` — `role ∈ { editor, reader (alias viewer), runner, owner }`. `owner` transfers ownership.
 - `revoke_access(entity_type, id, user, role)` — remove from `editors[]`, `viewers[]` or `runners[]`.
-- `release_ownership(entity_type, id)` — set `ownerId = null`, returning the entity to community-edit mode. Editors/viewers/runners stay intact. Only the current owner (or super-user) can release; refused while frozen.
+- `release_ownership(entity_type, id)` — set `ownerId = null`, handing the entity to the system. Irreversible for the user: afterwards only a maintainer changes it — not the former owner, not its editors. Confirm with the user first. Only the current owner (or super-user) can release; refused while frozen.
 - `list_collaborators(entity_type, id)` — see owner + editors + viewers + runners + `frozen`. Only if you can read the entity; emails are shown only to the owner and editors.
-- `freeze_entity(entity_type, id)` / `unfreeze_entity(entity_type, id)` — owner only (super-user for community entities).
+- `freeze_entity(entity_type, id)` / `unfreeze_entity(entity_type, id)` — owner only (a maintainer for entities without owner).
 
 `user` accepts an email or a `User.id` GUID. Only the owner may manage the ACL or change visibility — editors may mutate content but not the ACL.
 

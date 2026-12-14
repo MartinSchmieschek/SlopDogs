@@ -49,6 +49,7 @@ import { CacheStoreTests } from './test/startup/cacheStoreTests';
 import type { ICacheStore } from './config/cache/ICacheStore';
 import type { IKennelResultStore } from './services/kennelCache/KennelResultStore';
 import { KennelTrustTests } from './test/startup/kennelTrustTests';
+import { SystemOwnedTests } from './test/startup/systemOwnedTests';
 import { LocalMode } from './server-app/LocalMode';
 import { authModeBootError } from './mcp/auth/middleware';
 import { AllowedHosts, NetworkBoundary } from './server-app/NetworkBoundary';
@@ -226,6 +227,20 @@ export class StartupTest {
                 kennelsController as KennelController,
                 baseDogsMap,
             ).run();
+            // Kein Community-Edit: ohne Besitzer aendert nur ein Maintainer — REST, MCP, release_ownership, Auto-Mimic.
+            const systemRunHandler = new KennelRunHandler({
+                kennelsController: kennelsController as KennelController,
+                nodesStore,
+                baseDogsMap,
+                callCounter: this.testCallCounter,
+            });
+            await new SystemOwnedTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore,
+                nodesController,
+                kennelsController: kennelsController as KennelController,
+                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, systemRunHandler),
+            }).run();
             // Eigene Seiten je Nutzer: Umleitung von / und /kennels, Kopfzeilen, REST, MCP, Aufraeumen beim Kennel-Delete.
             const pagesRunHandler = new KennelRunHandler({
                 kennelsController: kennelsController as KennelController,
@@ -667,13 +682,24 @@ export class StartupTest {
                 throw new Error('frozen: OWN/READ/RUN duerfen nicht fallen');
             }
 
-            // Community (8.16): Eingeloggte lesen und editieren, niemand ausser dem Super-User besitzt.
+            // Ohne Besitzer (8.16, fix/kein-community-edit): gehoert dem System — Eingeloggte lesen, nur Maintainer und
+            // Super-User aendern und besitzen.
             const community = { visibility: 'private', ownerId: null } as AclEntity;
-            if (this.levelOf(community, this.fakeUser('U9')) !== 'EDIT') throw new Error('Community: Eingeloggter nicht EDIT');
-            if (this.levelOf(community, anon) !== 'NONE') throw new Error('Community privat: anonym nicht NONE');
+            if (this.levelOf(community, this.fakeUser('U9')) !== 'READ') throw new Error('ohne Besitzer: Eingeloggter nicht READ');
+            if (this.levelOf(community, anon) !== 'NONE') throw new Error('ohne Besitzer privat: anonym nicht NONE');
             if (this.levelOf({ visibility: null, ownerId: null } as AclEntity, anon) !== 'READ')
-                throw new Error('Community ohne visibility: anonym nicht READ');
-            if (this.levelOf(community, superUser) !== 'OWN') throw new Error('Community: Super-User nicht OWN');
+                throw new Error('ohne Besitzer ohne visibility: anonym nicht READ');
+            if (this.levelOf(community, superUser) !== 'OWN') throw new Error('ohne Besitzer: Super-User nicht OWN');
+            const maintainersBefore = process.env[Maintainers.ENV];
+            try {
+                process.env[Maintainers.ENV] = 'um@test.invalid';
+                if (this.levelOf(community, this.fakeUser('UM')) !== 'OWN') throw new Error('ohne Besitzer: Maintainer nicht OWN');
+                if (this.levelOf({ ...community, editors: 'UE' }, this.fakeUser('UE')) !== 'READ')
+                    throw new Error('ohne Besitzer: alter Editor nicht READ');
+            } finally {
+                if (maintainersBefore === undefined) delete process.env[Maintainers.ENV];
+                else process.env[Maintainers.ENV] = maintainersBefore;
+            }
 
             // Mehrfachrollen: die hoechste Stufe gewinnt; der Owner in runners bleibt OWN.
             if (this.levelOf(entity('private', { runners: 'UR', viewers: 'UR' }), this.fakeUser('UR')) !== 'READ') {

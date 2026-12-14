@@ -1,8 +1,9 @@
 // LandingDogLock — welche Dogs die Landing-Kennels nutzen (fix/k-sandbox, 2026-10-31).
 //
-// `/` und `/k/<landing>` laufen ohne Sandbox auf dem Origin der App. Ein Dog ohne Besitzer ist nach den
+// `/` und `/k/<landing>` laufen ohne Sandbox auf dem Origin der App. Ein Dog ohne Besitzer war nach den
 // Rechten v2 fuer jeden Eingeloggten aenderbar (community) — steckt er in einer Landing, waere die Startseite
-// damit fuer jeden umschreibbar. Diese Klasse rechnet die Menge der Lineages, die die Landing-Kennels nutzen
+// damit fuer jeden umschreibbar. Seit fix/kein-community-edit aendert ihn ohnehin nur ein Maintainer; die Sperre
+// haelt zusaetzlich den Super-User ohne Eintrag ab und nennt den Grund (locked_landing). Diese Klasse rechnet die Menge der Lineages, die die Landing-Kennels nutzen
 // (dogIds und deren Parents, transitiv), und legt sie in LandingKennels ab; isLandingLocked sperrt daraus die
 // besitzerlosen. Dogs mit Besitzer bleiben beim Besitzer. Keine Datenmigration: die Regel liest nur, was da ist.
 //

@@ -148,9 +148,9 @@ Both Kennels and SerializedDogs have:
 `myRights: {run, read, edit, own, frozen, locked}` (`locked: 'landing'` = listed in the server env `LANDING_KENNEL_IDS`, read-only for everyone; `'frozen'`; or null) comes back on `get_kennel`, `get_node` and on every entry of the REST lists `GET /api/nodes` / `GET /api/kennels` — use it instead of re-deriving rights from the raw lists.
 
 Special:
-- Legacy/community entities with `ownerId = null` are **community-editable** (any logged-in user reads + edits). Managing the ACL or freezing one is super-user only; nobody can grant themselves ownership of it.
+- Entities with `ownerId = null` (seeds, legacy, released) **belong to the system**: everyone signed in reads and runs them, only a maintainer (`SLOPDOGS_MAINTAINER_EMAILS`) changes, deletes, freezes or hands them on — anyone else gets `system_owned`. Nobody else can claim one. To build on one, copy it.
 - **Cascade respects manual visibility:** when a kennel flips to public, only nodes whose `visibility IS NULL` (never explicitly set) cascade to public. A node you manually set to `run-only`, `public` or `private` is **never overwritten** by a kennel cascade. Other-user-owned nodes stay where they are.
-- **Frozen:** the owner (super-user for community entities) can freeze an entity. Nothing mutates it while frozen, owner included — edit, rename, delete, new version, ACL change all refuse — until unfrozen. Runs, reads, exports and copies keep working.
+- **Frozen:** the owner (a maintainer for entities without owner) can freeze an entity. Nothing mutates it while frozen, owner included — edit, rename, delete, new version, ACL change all refuse — until unfrozen. Runs, reads, exports and copies keep working.
 - **Referencing a foreign dog** in a kennel needs at least RUN on it. One you may run but not read can only be added pinned to a version GUID, never by lineage — otherwise the call fails with `pin_required`.
 
 ### ACL operations

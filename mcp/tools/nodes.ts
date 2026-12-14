@@ -1,7 +1,8 @@
 // Node (Hunter / Breed) tools — list, create, save code, get versions.
 // Nodes carry the same rights model as Kennels (NONE < RUN < READ < EDIT < OWN): each
 // Breed has an ownerId, optional editors/viewers/runners, and is public, run-only or
-// private. Referencing a node from a kennel grants no edit right (see canMutateNode).
+// private. Referencing a node from a kennel grants no edit right (see canMutateNode); a node
+// without owner belongs to the system and only a maintainer changes it.
 
 import {
     canManageAcl,
@@ -14,6 +15,8 @@ import {
     filterRunnable,
     applyCreateDefaults,
     withMyRights,
+    systemOwnedRefuses,
+    SYSTEM_OWNED_MESSAGE,
     VISIBILITIES,
 } from '../auth/visibility';
 import { canMutateNode } from '../auth/permissions';
@@ -23,10 +26,12 @@ import { ListQuery, USAGE_FILTERS, USAGE_FILTER_HELP } from '../../api/routes/Li
 import { type ToolDef, ok, fail, resolveTsCode, codeHinweise } from './types';
 import { checkSerializedDogCode, sanitizeLineDocs, selectLineDocs, sliceDogCodeLines } from '@martinschmieschek/slopdogs-core/runtime';
 
-/** Warum save_node/delete_node abgewiesen wird (der Aufrufer darf lesen): Landing-Sperre, frozen, sonst keine Rechte. */
+/** Warum save_node/delete_node abgewiesen wird (der Aufrufer darf lesen): Landing-Sperre, frozen, ohne Besitzer, sonst keine Rechte. */
 function nodeMutationRefusal(node: any, id: string, ctx: AuthCtx | undefined): string {
     if (landingRefuses(node, ctx)) return `${LandingKennels.LOCK_CODE}: ${LandingKennels.LOCK_DOG_MESSAGE}`;
-    return isFrozen(node) ? `Node ${id} is frozen — unfreeze it first` : 'Not authorized';
+    if (isFrozen(node)) return `Node ${id} is frozen — unfreeze it first`;
+    if (systemOwnedRefuses(node, ctx)) return `system_owned: ${SYSTEM_OWNED_MESSAGE}`;
+    return 'Not authorized';
 }
 
 /** JSON-Schema fragment for the optional lineDocs field — shared by create_node / save_node. */
@@ -449,7 +454,7 @@ export function getNodeTools(): ToolDef[] {
         {
             name: 'save_node',
             description:
-                'Saves a new version of a Breed (SerializedDog). The owner or an editor can save (referencing a dog in your kennel grants no edit right); not while frozen. Changing visibility (public | run-only | private) needs the owner. Pass id (lineageId or version GUID), tsCode (or tsCodeBase64) and updated parents. For Mimics, also pass serializedDogConfig with the imitates field intact. Pass "visibility" to flip public/private. Provide EITHER tsCode (raw string) OR tsCodeBase64 (utf8 base64) — the base64 form avoids JSON-escape hell.',
+                'Saves a new version of a Breed (SerializedDog). The owner or an editor can save (referencing a dog in your kennel grants no edit right); not while frozen; a dog without owner (seeded or released, it belongs to the system) only a maintainer — "system_owned", copy it instead. Changing visibility (public | run-only | private) needs the owner. Pass id (lineageId or version GUID), tsCode (or tsCodeBase64) and updated parents. For Mimics, also pass serializedDogConfig with the imitates field intact. Pass "visibility" to flip public/private. Provide EITHER tsCode (raw string) OR tsCodeBase64 (utf8 base64) — the base64 form avoids JSON-escape hell.',
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -519,7 +524,7 @@ export function getNodeTools(): ToolDef[] {
         {
             name: 'delete_node',
             description:
-                "Deletes a Breed (SerializedDog / MimicDog). A lineageId deletes the whole dog — every version; a version GUID deletes exactly that one version (an older one becomes the head). The owner or an editor can delete; not while frozen. Irreversible. Kennels that still reference the dog keep the reference and fail to run it — check get_node `usage` first and confirm with the user. When the last version goes, the dog's references and run stats go with it. Hunters (base:*) are code, not stored — they cannot be deleted.",
+                "Deletes a Breed (SerializedDog / MimicDog). A lineageId deletes the whole dog — every version; a version GUID deletes exactly that one version (an older one becomes the head). The owner or an editor can delete; not while frozen; a dog without owner only a maintainer ('system_owned'). Irreversible. Kennels that still reference the dog keep the reference and fail to run it — check get_node `usage` first and confirm with the user. When the last version goes, the dog's references and run stats go with it. Hunters (base:*) are code, not stored — they cannot be deleted.",
             inputSchema: {
                 type: 'object',
                 required: ['id'],
