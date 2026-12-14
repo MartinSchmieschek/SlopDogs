@@ -156,12 +156,44 @@ export class GoogleVerbindungen {
                 const sicht = await this.store.finde(nutzerId, 'google');
                 if (!sicht) return null;
                 if (GoogleRechte.fehlende(anfrage.rechte, sicht.rechte).length > 0) return null;
-                return new GoogleVerbindung(this, nutzerId, lauf, () => offen);
+                // Im Kennel-Lauf nur lesen (GET/HEAD): kein Base-Dog schreibt, loescht oder gibt frei — auch kein kuenftiger
+                // und keiner mit Fehler. Schreiben bleibt den Server-Wegen mit direkteVerbindung (eigene Anmeldung).
+                return new GoogleVerbindung(this, nutzerId, lauf, () => offen, true);
             },
             schliesse: () => {
                 offen = false;
             },
         };
+    }
+
+    /**
+     * Die eigene Verbindung eines angemeldeten Nutzers fuer Server-Wege ausserhalb eines Kennel-Laufs (Datei-API,
+     * Upload, MCP-Werkzeuge, Auslieferung `/f/` mit der Verbindung des Besitzers). Kein Rueckgriff auf andere Nutzer.
+     * Wirft mit klarem Code: `google_nicht_konfiguriert`/`verbindungen_aus` (503), `nicht_verbunden`,
+     * `verbindung_ungueltig` (abgelaufen/widerrufen), `rechte_fehlen` (409).
+     */
+    async direkteVerbindung(userId: string, rechte: readonly string[]): Promise<GoogleVerbindung> {
+        this.requireOauth();
+        const sicht = await this.store.finde(userId, 'google');
+        if (!sicht) throw new VerbindungsFehler('nicht_verbunden', 'Keine Google-Verbindung — bitte verbinden.', 409);
+        if (sicht.ungueltigSeit) throw GoogleVerbindungen.ungueltig();
+        const fehlend = GoogleRechte.fehlende(rechte, sicht.rechte);
+        if (fehlend.length > 0) {
+            throw new VerbindungsFehler(
+                'rechte_fehlen',
+                `Der Google-Verbindung fehlt das Recht ${fehlend.join(', ')} — bitte neu verbinden.`,
+                409,
+            );
+        }
+        return new GoogleVerbindung(this, userId, null);
+    }
+
+    private static ungueltig(): VerbindungsFehler {
+        return new VerbindungsFehler(
+            'verbindung_ungueltig',
+            'Google nimmt die Verbindung nicht mehr an (abgelaufen oder widerrufen) — bitte neu verbinden.',
+            401,
+        );
     }
 
     /** Fuer GoogleVerbindung: ein gueltiger Access-Token des Nutzers (RAM, sonst erneuern). */
@@ -220,9 +252,23 @@ export class GoogleVerbindungen {
 
     private async erneuere(userId: string, gen: number): Promise<string> {
         const oauth = this.requireOauth();
+        const sicht = await this.store.finde(userId, 'google');
+        if (!sicht) throw new VerbindungsFehler('nicht_verbunden', 'Keine Google-Verbindung.', 404);
+        // Schon als ungueltig bekannt: Google nicht erneut fragen — erst Neu-Verbinden hilft.
+        if (sicht.ungueltigSeit) throw GoogleVerbindungen.ungueltig();
+        const chiffrat = await this.store.chiffratVon(userId, 'google');
         const refreshToken = await this.store.refreshTokenVon(userId, 'google');
         if (!refreshToken) throw new VerbindungsFehler('nicht_verbunden', 'Keine Google-Verbindung.', 404);
-        const antwort = await oauth.erneuere(refreshToken);
+        let antwort;
+        try {
+            antwort = await oauth.erneuere(refreshToken);
+        } catch (err) {
+            // invalid_grant: abgelaufen (Testmodus: 7 Tage) oder widerrufen — sichtbar machen (UI, list_keys).
+            if (err instanceof VerbindungsFehler && err.code === 'verbindung_ungueltig') {
+                await this.store.markiereUngueltig(userId, 'google', chiffrat);
+            }
+            throw err;
+        }
         // Getrennt, waehrend die Anfrage lief: das Token nicht mehr ablegen (und nicht zurueckschreiben).
         if ((this.#generation.get(userId) ?? 0) !== gen)
             throw new VerbindungsFehler('nicht_verbunden', 'Die Verbindung wurde getrennt.', 404);
@@ -262,16 +308,29 @@ export class GoogleVerbindung implements IVerbindung {
     readonly #nutzerId: string;
     readonly #lauf: KeyRunState | null;
     readonly #offen: () => boolean;
+    readonly #nurLesen: boolean;
 
-    constructor(dienst: GoogleVerbindungen, nutzerId: string, lauf: KeyRunState | null, offen: () => boolean = () => true) {
+    constructor(
+        dienst: GoogleVerbindungen,
+        nutzerId: string,
+        lauf: KeyRunState | null,
+        offen: () => boolean = () => true,
+        /** true im Kennel-Lauf: nur GET und HEAD. */
+        nurLesen = false,
+    ) {
         this.#dienst = dienst;
         this.#nutzerId = nutzerId;
         this.#lauf = lauf;
         this.#offen = offen;
+        this.#nurLesen = nurLesen;
     }
 
     async fetch(url: string, init: VerbindungsAnfrage = {}): Promise<Response> {
         if (!this.#offen()) throw new VerbindungsFehler('lauf_beendet', 'Die Verbindung gilt nur in ihrem Lauf.', 409);
+        const methode = String(init.method ?? 'GET').toUpperCase();
+        if (this.#nurLesen && methode !== 'GET' && methode !== 'HEAD') {
+            throw new VerbindungsFehler('nur_lesen', 'Im Kennel-Lauf liest die Google-Verbindung nur (GET, HEAD).', 403);
+        }
         const ziel = GoogleVerbindungen.pruefeZiel(url);
         const headers = GoogleVerbindungen.kopfzeilenOhneGesperrte(init.headers);
         // Nur diese Felder reisen weiter — kein `dispatcher` (Proxy, DNS, TLS), keine Umleitungs-Wahl des Dogs.

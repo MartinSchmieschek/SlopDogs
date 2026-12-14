@@ -1,7 +1,7 @@
 /** The tabs of `/account` (6.4 S9); `beta` only for beta admins. */
-export type AccountTab = 'profile' | 'tokens' | 'keys' | 'beta';
+export type AccountTab = 'profile' | 'tokens' | 'keys' | 'files' | 'beta';
 
-export const ACCOUNT_TABS: readonly AccountTab[] = ['profile', 'tokens', 'keys'];
+export const ACCOUNT_TABS: readonly AccountTab[] = ['profile', 'tokens', 'keys', 'files'];
 
 /** `?tab=` to a tab; anything else is the profile. */
 export function accountTabOf(raw: string | null | undefined): AccountTab {
@@ -11,11 +11,12 @@ export function accountTabOf(raw: string | null | undefined): AccountTab {
 /**
  * The tabs someone sees: signed in, the three plus `beta` for admins; signed out, only `beta` — for the local
  * super-user, who manages beta keys without an account of its own — or nothing (then: to the login).
- * In the server's local mode there are no personal tokens (/auth/tokens isn't there), so no `tokens` tab.
+ * In the server's local mode there are no personal tokens (/auth/tokens isn't there) and no Google Drive,
+ * so no `tokens` and no `files` tab.
  */
 export function visibleAccountTabs(signedIn: boolean, betaAdmin: boolean, localMode = false): AccountTab[] {
   if (!signedIn) return betaAdmin ? ['beta'] : [];
-  const tabs = localMode ? ACCOUNT_TABS.filter((t) => t !== 'tokens') : [...ACCOUNT_TABS];
+  const tabs = localMode ? ACCOUNT_TABS.filter((t) => t !== 'tokens' && t !== 'files') : [...ACCOUNT_TABS];
   return betaAdmin ? [...tabs, 'beta'] : tabs;
 }
 

@@ -67,6 +67,9 @@ export interface AnmeldungsAuskunft {
             rechte: string[];
             createdAt: string | null;
             lastUsedAt: string | null;
+            /** Google nimmt die Verbindung nicht mehr an (abgelaufen/widerrufen): neu verbinden. */
+            ungueltig: boolean;
+            ungueltigSeit: string | null;
         };
     };
 }
@@ -140,7 +143,7 @@ export class AnmeldungsKatalog {
                 const fehlend = verbindung ? GoogleRechte.fehlende(a.rechte, verbindung.rechte) : [...a.rechte];
                 return {
                     ...AnmeldungsKatalog.kopie(a),
-                    erfuellt: !!verbindung && fehlend.length === 0,
+                    erfuellt: !!verbindung && !verbindung.ungueltigSeit && fehlend.length === 0,
                     fehlendeRechte: fehlend,
                     kontoMail: verbindung?.kontoMail ?? null,
                 };
@@ -163,6 +166,8 @@ export class AnmeldungsKatalog {
                     rechte: verbindung?.rechte ?? [],
                     createdAt: verbindung?.createdAt ?? null,
                     lastUsedAt: verbindung?.lastUsedAt ?? null,
+                    ungueltig: !!verbindung?.ungueltigSeit,
+                    ungueltigSeit: verbindung?.ungueltigSeit ?? null,
                 },
             },
         };

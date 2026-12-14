@@ -17,9 +17,27 @@ export class CorsHeaders {
 
     constructor(private readonly allowedOrigin: AllowedOriginResolver) {}
 
+    /** `/f/<id>` — oeffentlich freigegebene Dateien (Teil 3). */
+    static isOeffentlicheDatei(path: string): boolean {
+        return path.startsWith('/f/');
+    }
+
     middleware(): RequestHandler {
         return (req: Request, res: Response, next: NextFunction) => {
             const allow = this.allowedOrigin(req);
+            if (CorsHeaders.isOeffentlicheDatei(req.path)) {
+                // /f/<id>: oeffentliche Dateien ohne Login — fuer jede Seite lesbar, auch die /k/-Sandbox (Origin null).
+                // `*` ohne Allow-Credentials: der Browser gibt keine Antwort mit Cookie frei. Range fuer Medien.
+                res.setHeader('Access-Control-Allow-Origin', '*');
+                res.setHeader('Access-Control-Allow-Headers', 'Range, If-None-Match, If-Range');
+                res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+                if (req.method === 'OPTIONS') {
+                    res.sendStatus(204);
+                    return;
+                }
+                next();
+                return;
+            }
             if (allow) {
                 res.setHeader('Access-Control-Allow-Origin', allow);
                 res.setHeader('Vary', 'Origin');

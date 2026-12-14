@@ -36,6 +36,9 @@ export interface IGoogleVerbindung {
   rechte: string[];
   createdAt: string | null;
   lastUsedAt: string | null;
+  /** Google refused the stored grant (expired or revoked). */
+  ungueltig?: boolean;
+  ungueltigSeit?: string | null;
 }
 
 export interface IAnmeldungenAntwort {

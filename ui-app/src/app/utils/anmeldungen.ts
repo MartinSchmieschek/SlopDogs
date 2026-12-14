@@ -4,9 +4,9 @@
 export const CONNECT_RETURN_TO = '/account?tab=keys';
 
 /** Path (relative to the API base) that starts the connect flow. */
-export function connectGooglePath(serverPath?: string | null): string {
+export function connectGooglePath(serverPath?: string | null, returnTo: string = CONNECT_RETURN_TO): string {
   const base = serverPath && serverPath.startsWith('/') && !serverPath.startsWith('//') ? serverPath : '/auth/verbinden/google';
-  return `${base}?returnTo=${encodeURIComponent(CONNECT_RETURN_TO)}`;
+  return `${base}?returnTo=${encodeURIComponent(returnTo)}`;
 }
 
 /** `?verbindungsfehler=<code>` to a sentence. */

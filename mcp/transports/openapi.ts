@@ -14,6 +14,7 @@ import { getNodeTools } from '../tools/nodes';
 import { getMetaTools } from '../tools/meta';
 import { getAclTools } from '../tools/acl';
 import { getKeyTools } from '../tools/keys';
+import { getDateienTools } from '../tools/dateien';
 import { getMyPagesTools } from '../tools/myPages';
 import { paramString } from '../../api/utils/routeParams';
 import { getSnapshotTools } from '../tools/snapshots';
@@ -68,6 +69,7 @@ export function createActionsRouter(deps: ToolDeps): Router {
         ...getSnapshotTools(),
         ...getAclTools(),
         ...getKeyTools(),
+        ...getDateienTools(),
         ...getMyPagesTools(),
         ...getMetaTools(),
     ];

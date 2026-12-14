@@ -25,6 +25,7 @@ interface VerbindungsZeile {
     keyVersion: number;
     createdAt: Date;
     lastUsedAt: Date | null;
+    ungueltigSeit?: Date | null;
 }
 
 /** Die Sicht ohne Geheimnis — fuer Status, REST, MCP. */
@@ -34,6 +35,8 @@ export interface VerbindungsSicht {
     kontoMail: string | null;
     createdAt: string;
     lastUsedAt: string | null;
+    /** Seit wann der Anbieter den Refresh-Token nicht mehr annimmt (invalid_grant); null = gueltig, soweit bekannt. */
+    ungueltigSeit: string | null;
 }
 
 export class VerbindungsStore {
@@ -68,7 +71,7 @@ export class VerbindungsStore {
         const zeile = (await this.prisma.userVerbindung.upsert({
             where: { userId_anbieter: { userId, anbieter } },
             create: { userId, anbieter, ...data },
-            update: { ...data, lastUsedAt: null },
+            update: { ...data, lastUsedAt: null, ungueltigSeit: null },
         })) as VerbindungsZeile;
         return VerbindungsStore.sichtVon(zeile);
     }
@@ -164,6 +167,26 @@ export class VerbindungsStore {
         return { target, rotated, failed };
     }
 
+    /**
+     * Der Anbieter nimmt den Refresh-Token nicht mehr an (invalid_grant: abgelaufen, im Testmodus von Google nach 7 Tagen,
+     * oder widerrufen). Die Zeile bleibt (UI und list_keys zeigen `verbindung_ungueltig` mit Link zum Neu-Verbinden);
+     * Neu-Verbinden (`speichere`) setzt die Marke zurueck. Nur die Zeile mit genau diesem Chiffrat — ein gleichzeitiges
+     * Neu-Verbinden wird nicht als ungueltig markiert.
+     */
+    async markiereUngueltig(userId: string, anbieter: VerbindungsAnbieterName, ciphertext: string | null): Promise<void> {
+        await this.prisma.userVerbindung
+            .updateMany({
+                where: { userId, anbieter, ungueltigSeit: null, ...(ciphertext ? { ciphertext } : {}) },
+                data: { ungueltigSeit: new Date(this.now()) },
+            })
+            .catch(() => undefined);
+    }
+
+    /** Das aktuelle Chiffrat (fuer `markiereUngueltig`) — kein Klartext. */
+    async chiffratVon(userId: string, anbieter: VerbindungsAnbieterName): Promise<string | null> {
+        return (await this.zeile(userId, anbieter))?.ciphertext ?? null;
+    }
+
     /** lastUsedAt nachziehen, gedrosselt; ein Fehler hier stoert keinen Lauf. */
     beruehre(userId: string, anbieter: VerbindungsAnbieterName): void {
         const key = `${userId}\u0000${anbieter}`;
@@ -198,6 +221,7 @@ export class VerbindungsStore {
             kontoMail: zeile.kontoMail,
             createdAt: new Date(zeile.createdAt).toISOString(),
             lastUsedAt: zeile.lastUsedAt ? new Date(zeile.lastUsedAt).toISOString() : null,
+            ungueltigSeit: zeile.ungueltigSeit ? new Date(zeile.ungueltigSeit).toISOString() : null,
         };
     }
 }

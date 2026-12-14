@@ -18,7 +18,6 @@ import {
     canRead,
     canRun,
     effectiveVisibility,
-    isFrozen,
     parseList,
     type Access,
     type AclEntity,
@@ -138,8 +137,8 @@ export class DogRunPolicy {
     /** Wie viele Dogs dieses Laufs dem Aufrufer fremd sind (eigener Namensraum) — zaehlt instantiate(). */
     private fremdeDogs = 0;
     /**
-     * Wie viele Dogs dieses Laufs Code tragen, den nicht der Aufrufer oder eine Hand des Kennels geschrieben hat und den
-     * ein anderer jederzeit aendern kann (Community-Dogs, fremde oeffentliche Dogs) — zaehlt instantiate().
+     * Wie viele Dogs dieses Laufs nicht vom Aufrufer selbst stammen (Editoren, andere Besitzer, Community-Dogs, auch
+     * gefrorene) — zaehlt instantiate(). Eine Verbindung gibt es nur bei 0.
      */
     private fremdeHaende = 0;
 
@@ -184,12 +183,14 @@ export class DogRunPolicy {
      * Darf dieser Lauf die eigenen Verbindungen des Aufrufers (Google) an Base-Dogs geben? (Anmeldung als Baustein)
      *
      * Nur, wenn der Aufrufer den Kennel selbst in der Hand hat — Besitzer oder ausdruecklich eingetragener Editor eines
-     * Kennels mit Besitzer (kein Community-Kennel) — und jeder eigene Dog des Laufs von ihm oder einer Hand des Kennels
-     * stammt (Besitzer/Editoren; Community-Dogs nur gefroren). Sonst koennte ein fremder Kennel, den jemand nur aufruft
-     * (ein Link, eine Kennel-Seite), oder ein fremder Dog, dessen neuen Kopf ein anderer schreibt, mit dessen
-     * Google-Konto lesen und schreiben und das Ergebnis weiterreichen. Wird nach dem Fuellen gefragt (Core: Freigabe
-     * und Cache-Namensraum), dann sind alle Dogs gezaehlt. Bewusst: Editoren des Kennels gelten als vertraut — ihr Code
-     * sieht die Daten des Besitzers, wenn der Besitzer laeuft, und umgekehrt.
+     * Kennels mit Besitzer (kein Community-Kennel) — und jeder eigene Dog (Nicht-Base-Dog) des Laufs vom Aufrufer SELBST
+     * stammt. Base-Dogs sind Paket-Code des Dienstes und schliessen nichts aus.
+     *
+     * Verschaerft (Teil 3, 14.12.): Dogs eines Editors oder einer anderen Hand des Kennels zaehlen nicht mehr als
+     * vertraut, eingefrorene Community-Dogs auch nicht. Grund: ein Editor legt sonst einen eigenen Dog in den Kennel des
+     * Besitzers; fuehrt der Besitzer aus, liest dieser Dog das Ergebnis des Drive-Dogs (mit dessen Verbindung) und
+     * schickt es per fetch nach aussen. Ebenso ein fremder Kennel, den jemand nur aufruft (Link, Kennel-Seite). Wird
+     * nach dem Fuellen gefragt (Core: Freigabe und Cache-Namensraum), dann sind alle Dogs gezaehlt.
      */
     verbindungenErlaubt(): boolean {
         const runner = this.runnerCtx?.user?.id;
@@ -199,11 +200,11 @@ export class DogRunPolicy {
         return this.fremdeDogs === 0 && this.fremdeHaende === 0;
     }
 
-    /** Stammt dieser Dog vom Aufrufer oder einer Hand des Kennels? Community-Dogs nur, wenn gefroren (unveraenderlich). */
+    /** Stammt dieser Dog vom Aufrufer selbst? Community-Dogs (ohne Besitzer) nie, auch gefroren nicht. */
     private vonEigenerHand(dog: AclEntity): boolean {
         const owner = dog.ownerId ?? null;
-        if (!owner) return isFrozen(dog);
-        return owner === this.runnerCtx?.user?.id || this.kennelHands.has(owner);
+        const runner = this.runnerCtx?.user?.id ?? null;
+        return !!owner && !!runner && owner === runner;
     }
 
     /** Laeuft er im eigenen Namensraum? Ja, wenn der Aufrufer seinen Code nicht lesen darf. */
