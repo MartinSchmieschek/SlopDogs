@@ -18,6 +18,8 @@ import type { MyPagesService } from '../../services/MyPagesService';
 import type { SeededKennelDelete } from '../../services/SeededKennelDelete';
 import type { ServerVersion } from '../../services/ServerVersion';
 import type { PendingAdmission, RunGates } from '../../server-app/runAdmission';
+import type { AnmeldungsKatalog } from '../../services/anmeldungen/AnmeldungsKatalog';
+import type { GoogleVerbindungen } from '../../services/verbindungen/GoogleVerbindungen';
 
 export interface BaseDogInfo {
     id: string;
@@ -76,6 +78,11 @@ export interface ToolDeps {
     dogStats: DogStatsService;
     /** P4c: set_key/list_keys/delete_key — derselbe Key-Store wie /api/keys. */
     keyStore: KeyStoreService;
+    /**
+     * Anmeldung als Baustein: was die geladenen Base-Dogs verlangen, und die Google-Verbindungen der Nutzer — fuer
+     * list_keys („verlangt von“, offene Anforderungen, Verbindungs-Status). Ohne (Tests): list_keys wie vorher.
+     */
+    anmeldungen?: { katalog: AnmeldungsKatalog; google: GoogleVerbindungen };
     /** Eigene Seiten: get_my_pages/set_my_pages — derselbe Dienst wie /api/my-pages. Ohne (Tests): my_pages_unavailable. */
     myPages?: MyPagesService;
     /**

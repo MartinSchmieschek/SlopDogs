@@ -36,6 +36,7 @@ import { HeavyRequestLimiter } from '../../server-app/heavyRequestLimiter';
 import { RunSource, positiveIntFromEnv, type RunGates } from '../../server-app/runAdmission';
 import { ResultCacheTtl, type ResultCacheTtlValue } from '../../services/kennelCache/ResultCacheTtl';
 import { ResultCacheAdvice, type ResultCacheOwnerNotes } from '../../services/kennelCache/ResultCacheAdvice';
+import type { GoogleVerbindungen, LaufVerbindungsAnbieter } from '../../services/verbindungen/GoogleVerbindungen';
 
 /** Lead-Yield mit { snapshot, live } — Lobby-Konvention fuer den Socket-Dog. */
 function isLobbyLeadShape(v: any): boolean {
@@ -89,6 +90,10 @@ export interface IKennelRunDeps {
      * Ohne (Tests): keine Zulassung.
      */
     runGates?: RunGates;
+    /**
+     * Google-Verbindungen der Nutzer (Anmeldung als Baustein). Ohne: jeder Base-Dog bekommt `verbindung() === null`.
+     */
+    verbindungen?: GoogleVerbindungen;
 }
 
 /** Die Auskunft ueber den Ergebnis-Cache: TTL, Klasse und fuer den Besitzer Herabstufung und Hinweis. */
@@ -132,6 +137,23 @@ export class KennelRunHandler {
 
     get resultCache(): KennelResultCache | undefined {
         return this.deps.resultCache;
+    }
+
+    /** Die Google-Verbindungen der Nutzer — fuer Base-Dogs mit `static anmeldung` (createHttpApplication, Tests). */
+    useVerbindungen(verbindungen: GoogleVerbindungen | undefined): void {
+        this.deps.verbindungen = verbindungen;
+    }
+
+    /**
+     * Wer einen Lauf ausfuehrt, fuer die Verbindungen: die echte Nutzer-ID, sonst niemand. Der Super-User ohne Nutzer
+     * und anonyme Laeufe haben keine Verbindung; einen Rueckgriff auf den Kennel-Besitzer gibt es nicht (anders als bei
+     * keys.fetch mit kennelGrants).
+     */
+    static ausfuehrenderNutzer(ctx: VmGlobalCapabilityContext | undefined): string | null {
+        if (!ctx || ctx.isSuperUser) return null;
+        const userId = ctx.userId;
+        if (typeof userId !== 'string' || !userId || userId.includes(':dog:')) return null;
+        return userId;
     }
 
     /**
@@ -268,6 +290,7 @@ export class KennelRunHandler {
         const keyRun = new KeyRunState();
         const counted = KennelRunHandler.countsInStats(source);
         const trace = new KennelRunTrace();
+        let laufAnbieter: LaufVerbindungsAnbieter | null = null;
         try {
             const policy = new DogRunPolicy(config, capabilityCtx);
             const mimicAdopter = await this.createMimicAdopter(config, policy);
@@ -291,6 +314,17 @@ export class KennelRunHandler {
                 mimicAdopter,
             );
             kennelRun.setCapabilityContext(runCtx);
+            // Anmeldung als Baustein: Base-Dogs mit `static anmeldung` bekommen die Verbindung des Ausfuehrenden — nur in
+            // Kennels, die er selbst in der Hand hat, ohne fremde Dogs (DogRunPolicy.verbindungenErlaubt). Wer eine bekommt,
+            // macht den Lauf persoenlich: der Ergebnis-Cache legt ihn nie geteilt ab (KeyRunState.personalUses).
+            const verbindungen = this.deps.verbindungen;
+            laufAnbieter = verbindungen
+                ? verbindungen.anbieterFuer(KennelRunHandler.ausfuehrenderNutzer(capabilityCtx), () => policy.verbindungenErlaubt(), keyRun)
+                : null;
+            kennelRun.setBaseDogLaufOptionen({
+                verbindungen: laufAnbieter,
+                beiPersoenlich: (grund) => keyRun.notePersonalUse(grund),
+            });
             if (typeof vmTimeoutMs === 'number' && vmTimeoutMs > 0) {
                 kennelRun.setVmTimeoutMs(vmTimeoutMs);
             }
@@ -335,6 +369,8 @@ export class KennelRunHandler {
             leadFailed = true; // "Nothing to harvest" oder Infrastruktur
             throw keyRun.scrubError(err); // P4c: kein Wert in Text oder Stack
         } finally {
+            // Verbindungen gelten nur in ihrem Lauf: eine irgendwo festgehaltene wirft ab hier.
+            laufAnbieter?.schliesse();
             Watchpost.shared?.runEnded(watchToken);
             // genau ein record je begonnenem Lauf — ausser fuer die Doku (openapi.json, D8): sie ist keine Nutzung.
             if (counted) this.deps.callCounter.record(lineageId, source, leadFailed);

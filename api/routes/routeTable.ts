@@ -70,6 +70,10 @@ export const API_ROUTE = {
     keys: '/api/keys',
     /** Key-Store (P4c): DELETE; kein GET mit Wert. */
     keyByAlias: '/api/keys/:alias',
+    /** Anmeldung als Baustein: was die geladenen Base-Dogs verlangen (GET, oeffentlich) — vor ConfigRouteHandler registriert. */
+    anmeldungen: '/api/anmeldungen',
+    /** Google-Verbindung trennen (DELETE, auch POST): widerrufen und loeschen — vor ConfigRouteHandler registriert. */
+    verbindungGoogle: '/api/verbindungen/google',
     /** Eigene Seiten je Nutzer (Landing `/`, Liste `/kennels`): GET und PUT — vor ConfigRouteHandler registriert. */
     myPages: '/api/my-pages',
     /** Beta (2026-09-26): Status fuer alle — vor ConfigRouteHandler registriert. */
@@ -114,6 +118,8 @@ export const API_ROUTES = [
     '/api/landing',
     '/api/keys',
     '/api/keys/:alias',
+    '/api/anmeldungen',
+    '/api/verbindungen/google',
     '/api/my-pages',
     '/api/beta',
     '/api/beta/keys',
@@ -156,6 +162,8 @@ export const MOUNTED_ROUTES = [
     '/auth/tokens/:jti/revoke',
     '/auth/google/login',
     '/auth/google/callback',
+    '/auth/verbinden/google',
+    '/auth/verbinden/google/callback',
     '/auth/me',
     '/auth/logout',
     '/.well-known/oauth-authorization-server',
@@ -187,6 +195,8 @@ export const EXPRESS_APP_ROUTES = [
     API_ROUTE.kennelListStatus,
     API_ROUTE.keys,
     API_ROUTE.keyByAlias,
+    API_ROUTE.anmeldungen,
+    API_ROUTE.verbindungGoogle,
     API_ROUTE.myPages,
     API_ROUTE.beta,
     API_ROUTE.betaKeys,

@@ -18,6 +18,19 @@ declare module 'express-session' {
             state: string;
             returnTo?: string;
         };
+        /**
+         * Verbinden eines Dienstes (/auth/verbinden/google), getrennt vom Login: PKCE und state an die Session gebunden,
+         * dazu der Nutzer, der begonnen hat, und die verlangten Rechte. Einmalig — der Callback loescht ihn.
+         */
+        verbinden?: {
+            anbieter: 'google';
+            codeVerifier: string;
+            state: string;
+            userId: string;
+            rechte: string[];
+            returnTo?: string;
+            erstelltMs: number;
+        };
     }
 }
 

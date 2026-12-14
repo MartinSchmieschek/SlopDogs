@@ -92,6 +92,25 @@ model UserKey {
   @@index([ownerId])
 }
 
+// Verbindungen zu fremden Anbietern (Anmeldung als Baustein): je Nutzer und Anbieter eine Zeile, getrennt vom Login.
+// Der Refresh-Token liegt nur verschluesselt hier (AES-256-GCM, MasterKeyring wie UserKey, AAD userId + Anbieter);
+// Access-Tokens nie in der DB, nur im Speicher des Prozesses. Trennen widerruft beim Anbieter und loescht die Zeile.
+model UserVerbindung {
+  id           String    @id @default(uuid())
+  userId       String                      // User.id — wem die Verbindung gehoert, nie jemand anderem
+  anbieter     String                      // 'google'
+  rechte       String                      // CSV der erteilten Rechte, kurz (drive.file, openid, userinfo.email)
+  kontoMail    String?                     // das verbundene Konto beim Anbieter — Anzeige
+  ciphertext   String                      // Refresh-Token, AES-256-GCM, base64
+  iv           String                      // base64
+  authTag      String                      // base64
+  keyVersion   Int       @default(1)       // welcher Master-Key
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+
+  @@unique([userId, anbieter])
+}
+
 // Beta-Keys (2026-09-26, "ein key ein google user"): mit SLOPDOGS_STAGE=beta (und Auth an) braucht jedes Google-Konto
 // einmal einen Key; ein Key schaltet genau ein Konto frei (usedByUserId unique), laeuft nicht ab, endet durch
 // Einloesen oder Widerruf. Klartext nie gespeichert, nur SHA-256.

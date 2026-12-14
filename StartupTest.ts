@@ -61,6 +61,7 @@ import { Maintainers } from './mcp/auth/maintainers';
 import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-data/kennels/slopdogs-kennels';
 import { MyPagesTests } from './test/startup/myPagesTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
+import { AnmeldungTests } from './test/startup/anmeldungTests';
 import type { IUserPageStore } from './store/IUserPageStore';
 
 /**
@@ -256,6 +257,15 @@ export class StartupTest {
                         handler,
                         prisma ?? null,
                     ),
+            }).run();
+
+            // Anmeldung als Baustein: Katalog, Verbinden (Google-Attrappe), Verbindungsobjekt, Kennel-Lauf, Ergebnis-Cache, Trennen.
+            await new AnmeldungTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
             }).run();
 
             // Block 2 — Paket-Kandidaten: wandern in P4 als Paket-Tests nach slopdogs-core bzw. slopdogs-base-dogs.
