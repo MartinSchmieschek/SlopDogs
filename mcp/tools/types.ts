@@ -2,6 +2,7 @@
 // to introspect) and a handler that runs in the Express request context with
 // access to the auth context.
 
+import type { KennelListe } from '../../services/KennelListe';
 import type { AuthCtx } from '../auth/middleware';
 import type { KennelController } from '../../api/KennelController';
 import type { Controller } from '../../api/Controller';
@@ -67,6 +68,8 @@ export interface ToolDeps {
     snapshotCache: KennelSnapshotCache;
     /** P4: `stats` an list_kennels und get_kennel. */
     kennelStats: KennelStatsService;
+    /** Kennel-Liste per Datenbank (list_kennels, dieselbe wie GET /api/kennels). Ohne (Tests): aus Store, Controller und Stats gebaut. */
+    kennelListe?: KennelListe;
     /** P4: health_check meldet den Zaehlerstand (pending, dropped, lastFlushError). */
     callCounter: KennelCallCounter;
     /** P4b: `stats` an list_nodes/get_node, `usage` an get_node, dogStats in health_check. */

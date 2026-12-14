@@ -12,6 +12,8 @@ import {
 import { generateVersionId } from './utils/versioning';
 import { aclOf, normalizeVisibility, type Visibility } from '../mcp/auth/visibility';
 import { ResultCacheTtl, type ResultCacheTtlValue } from '../services/kennelCache/ResultCacheTtl';
+import { KennelKopfRegel } from '../store/KennelKopfRegel';
+import type { KennelKopfTreffer } from '../store/IKennelKopfStore';
 
 /**
  * Cargo manifest for raising a new kennel from the void.
@@ -622,40 +624,11 @@ export class KennelController extends AbstractController<IKennelConfig> {
     }
 
     /**
-     * Effective timestamp for ordering Kennel rows — createdAt plus heal bumps on updatedAt.
-     * SQLite may round DateTime to whole seconds; two saves in the same second used to make
-     * sort-by-createdAt alone pick the wrong "latest" row (defaults vanished after reload).
-     */
-    private kennelRowRankMs(row: any): number {
-        const c = row?.createdAt ? new Date(row.createdAt).getTime() : 0;
-        const u = row?.updatedAt ? new Date(row.updatedAt).getTime() : 0;
-        return Math.max(c, u);
-    }
-
-    /**
-     * Pick the newest KennelConfig store row for one lineage: prefer leaves of the parentId chain,
-     * then rank by max(createdAt, updatedAt), then id for a stable tie-break.
+     * Der Kopf einer Lineage — die EINE Regel (store/KennelKopfRegel.ts): Blaetter der parentId-Kette, dann
+     * max(createdAt, updatedAt), dann die groessere id. Dieselbe Regel setzt beim Schreiben die Tabelle KennelKopf.
      */
     private pickLatestKennelStoreRow(rows: any[]): any {
-        if (!rows?.length) {
-            throw new Error('pickLatestKennelStoreRow: empty');
-        }
-        if (rows.length === 1) {
-            return rows[0];
-        }
-        const leaves = rows.filter((r) => !rows.some((x) => x.parentId === r.id));
-        const candidates = leaves.length > 0 ? leaves : rows;
-        return candidates.reduce((best: any, cur: any) => {
-            const bt = this.kennelRowRankMs(best);
-            const ct = this.kennelRowRankMs(cur);
-            if (ct > bt) {
-                return cur;
-            }
-            if (ct < bt) {
-                return best;
-            }
-            return String(cur.id) > String(best.id) ? cur : best;
-        });
+        return KennelKopfRegel.pick(rows);
     }
 
     /**
@@ -670,9 +643,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
      */
     private async findCaseCollision(id: string): Promise<string | null> {
         const lower = id.toLowerCase();
-        const rows = await this.store.findLatestByType(this.KENNEL_TYPE);
-        for (const row of rows) {
-            const lineage = typeof row?.lineageId === 'string' ? row.lineageId : null;
+        // Nur die Schluessel aus KennelKopf — frueher je create alle Kopfzeilen samt Payload.
+        for (const { lineageId: lineage } of await this.store.findKennelHeadNames()) {
             if (lineage && lineage !== id && lineage.toLowerCase() === lower) return lineage;
         }
         return null;
@@ -748,47 +720,13 @@ export class KennelController extends AbstractController<IKennelConfig> {
     }
 
     /**
-     * Lists all kennels — only the newest version per lineageId.
+     * Alle Kennels (bzw. nur diese Lineages), je Lineage der Kopf aus KennelKopf — SCHLANK: ohne task, nodes, edges
+     * und defaultBody (die liefern getById und die get_kennel_*-Werkzeuge). Die Rechte prueft der Aufrufer; die Liste
+     * mit Rechten, Filtern und Seiten in SQL ist services/KennelListe.ts.
      */
     async list(filter?: Partial<IKennelConfig>, lineageIds?: string[]): Promise<IControllerResponse<IKennelConfig[]>> {
         try {
-            // BEWUSST nicht findLatestByType: die Sieger-Auswahl hier ist eine andere als die des
-            // Fenster-Querys. pickLatestKennelStoreRow bevorzugt zuerst die BLAETTER der parentId-Kette
-            // und rankt danach nach max(createdAt, updatedAt) — findLatestByType kennt nur createdAt und
-            // keine Kette. Ein Kennel, dessen aeltere Version zuletzt per rename/ACL-Update beruehrt
-            // wurde, wuerde damit anders gewaehlt als bisher.
-            // Deshalb zwei Schritte mit derselben Wahl: erst ALLE Versionen, aber nur die Kopf-Metadaten
-            // (id, lineageId, parentId, createdAt, updatedAt), dann die vollen Zeilen NUR der Sieger.
-            // Frueher kam jede Version mit nodes/edges/task/defaults durch den Prozess (OOM 2026-10-08).
-            // Mit lineageIds nur diese Lineages (usage eines Dogs braucht nicht alle Kennels).
-            const headers = await this.store.findVersionHeaders(this.entityType, lineageIds);
-            const wanted = lineageIds ? new Set(lineageIds) : null;
-
-            // Group raw rows by lineage (stable "latest" even when createdAt ties on the same second).
-            const byLineage = new Map<string, any[]>();
-            for (const r of headers as any[]) {
-                const key = r.lineageId || r.id;
-                if (wanted && !wanted.has(key)) continue;
-                if (!byLineage.has(key)) {
-                    byLineage.set(key, []);
-                }
-                byLineage.get(key)!.push(r);
-            }
-
-            const winnerIds = [...byLineage.values()].map((group) => this.pickLatestKennelStoreRow(group).id as string);
-            const fullById = new Map((await this.store.findRowsByIds(winnerIds)).map((r: any) => [r.id, r]));
-
-            let entities: IKennelConfig[] = [];
-            for (const id of winnerIds) {
-                const row = fullById.get(id);
-                if (!row) continue; // zwischen beiden Abfragen geloescht
-                const parsed = this.parseEntity(row);
-                if (row.id) parsed.id = row.id;
-                (parsed as any).lineageId = row.lineageId;
-                entities.push(parsed);
-            }
-
-            // Apply the filter if cast.
+            let entities = await this.entitiesOf(await this.store.findKennelHeads(lineageIds));
             if (filter) {
                 entities = entities.filter((entity: IKennelConfig) => {
                     return Object.keys(filter).every((key) => {
@@ -796,11 +734,81 @@ export class KennelController extends AbstractController<IKennelConfig> {
                     });
                 });
             }
-
             return { ok: true, data: entities };
         } catch (error) {
             return { ok: false, error: String(error), data: [] };
         }
+    }
+
+    /** Je Lineage Schluessel, Kopfversion und Name — nur die Spalten aus KennelKopf (Import-Ziel, Namensvorschlag). */
+    async listIdNames(): Promise<Array<{ lineageId: string; id: string; name: string | undefined }>> {
+        return (await this.store.findKennelHeadNames()).map((h) => ({
+            lineageId: h.lineageId,
+            id: h.versionId,
+            name: h.name ?? undefined,
+        }));
+    }
+
+    /**
+     * Die Listen-Entitaeten dieser Koepfe, in ihrer Reihenfolge: schlanke Dog-Zeilen per PK, geformt wie bisher
+     * (formatTypeRow + parseEntity). Eine Kopfversion, die zwischen Abfrage und Laden verschwand, faellt heraus.
+     */
+    async entitiesOf(heads: KennelKopfTreffer[]): Promise<IKennelConfig[]> {
+        if (heads.length === 0) return [];
+        const rows = new Map((await this.store.findKennelListRows(heads.map((h) => h.versionId))).map((r: any) => [r.id, r]));
+        const entities: IKennelConfig[] = [];
+        for (const head of heads) {
+            const row = rows.get(head.versionId);
+            if (row) entities.push(this.listEntityOf(row, head.kennelForm));
+        }
+        return entities;
+    }
+
+    /**
+     * Eine schlanke Kopfzeile in der Form der alten Liste. `kennelForm` ist die Weiche von formatTypeRow (Kennel-Spalten
+     * gesetzt) — sie steht in KennelKopf, weil task/nodes/edges hier nicht geladen werden.
+     */
+    private listEntityOf(row: any, kennelForm: boolean): IKennelConfig {
+        const shaped = kennelForm
+            ? {
+                  id: row.id,
+                  type: row.type,
+                  name: row.name,
+                  description: row.description,
+                  dogIds: row.dogIds,
+                  defaultQuery: row.defaultQuery,
+                  emoji: row.emoji,
+                  visibility: row.visibility,
+                  ownerId: row.ownerId,
+                  editors: row.editors,
+                  viewers: row.viewers,
+                  runners: row.runners,
+                  frozen: Boolean(row.frozen),
+                  resultCacheTtlSec: row.resultCacheTtlSec ?? null,
+                  resultCacheInfinite: Boolean(row.resultCacheInfinite),
+                  lineageId: row.lineageId,
+                  parentId: row.parentId,
+                  displayName: row.displayName,
+                  createdAt: row.createdAt,
+                  updatedAt: row.updatedAt,
+              }
+            : {
+                  id: row.id,
+                  lineageId: row.lineageId,
+                  parentId: row.parentId,
+                  displayName: row.displayName,
+                  visibility: row.visibility,
+                  ownerId: row.ownerId,
+                  editors: row.editors,
+                  viewers: row.viewers,
+                  runners: row.runners,
+                  frozen: Boolean(row.frozen),
+                  createdAt: row.createdAt,
+              };
+        const parsed = this.parseEntity(shaped);
+        if (row.id) parsed.id = row.id;
+        (parsed as any).lineageId = row.lineageId;
+        return parsed;
     }
 
     /**
@@ -810,7 +818,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
         return this.list();
     }
 
-    /** Wie listLatest, aber nur diese Lineages — dieselbe Sieger-Wahl, ohne die uebrigen Kennels zu laden. */
+    /** Wie listLatest, aber nur diese Lineages — derselbe Kopf (KennelKopf), ohne die uebrigen Kennels zu laden. */
     async listLatestOf(lineageIds: string[]): Promise<IControllerResponse<IKennelConfig[]>> {
         return this.list(undefined, lineageIds);
     }

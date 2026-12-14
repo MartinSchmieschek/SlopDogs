@@ -249,15 +249,8 @@ export class KennelBundleHandler {
             }
 
             // 2. Target kennel id + display name: explicit importTarget or bundle-based suggestion.
-            const listRes = await this.kennelsController.list();
-            const kennelRows: KennelIdNameListEntry[] =
-                listRes.ok && listRes.data
-                    ? (listRes.data as any[]).map((k) => ({
-                          lineageId: (k as any).lineageId,
-                          id: (k as any).id,
-                          name: (k as any).name,
-                      }))
-                    : [];
+            // Nur Schluessel und Namen der Koepfe (KennelKopf) — nicht jeder Kennel samt Konfiguration.
+            const kennelRows: KennelIdNameListEntry[] = await this.kennelsController.listIdNames();
 
             let kennelId: string;
             let kennelName: string;

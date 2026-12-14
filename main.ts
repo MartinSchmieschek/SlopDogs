@@ -204,6 +204,20 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     const kennelsStore: IStore = store;
     const prismaClients = database.clients;
 
+    // Kennel-Liste per Datenbank: KennelKopf (ein Kopf je Lineage) mit dem Bestand abgleichen — leer ist das der Backfill.
+    // Vor Seeds und Coverage, die beide schon ueber den Kopf lesen. Scheitert er, startet der Server nicht: eine Liste
+    // ohne Koepfe waere leer, ein Referenzindex ohne Koepfe falsch.
+    await syncKennelHeads(kennelsStore, 'Start');
+    logBootMemory('KennelKopf');
+    // Ein zweiter Abgleich nach dem Ueberlapp des Deploys: was die alte Instanz bis zu ihrem Ende noch schrieb (Saves,
+    // Flush, Bewertungen ohne Kopf-Pflege), zieht er nach.
+    const lateKennelSync = setTimeout(() => {
+        void syncKennelHeads(kennelsStore, 'nach Deploy-Ueberlapp').catch((err) =>
+            console.error('[KennelKopf] spaeter Abgleich gescheitert — der naechste Start gleicht ab:', err),
+        );
+    }, KENNEL_HEAD_LATE_SYNC_MS);
+    lateKennelSync.unref();
+
     // Plant the first bones in the earth — the seeds from which our pack shall grow.
     await runSeeds(nodesStore, kennelsStore);
     logBootMemory('Seeds');
@@ -409,6 +423,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
 
     // Reihenfolge: erst der Cache-Speicher, dann eigene Clients des Datenzugangs, der Store (geteilter Pool) zuletzt.
     const disconnectData = async (): Promise<void> => {
+        clearTimeout(lateKennelSync);
         await Promise.allSettled([cacheStore.close()]);
         await Promise.allSettled([database.close()]);
         await Promise.allSettled([store.disconnect()]);
@@ -429,6 +444,22 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         runStartupTests,
         runStartupSuite,
     };
+}
+
+/** Wann der zweite Abgleich von KennelKopf laeuft: nach dem Ueberlapp alter und neuer Instanz beim Deploy. */
+const KENNEL_HEAD_LATE_SYNC_MS = 5 * 60_000;
+
+/** Gleicht KennelKopf mit dem Bestand ab, stapelweise, nur Kopf-Metadaten (kein Laden ganzer Kennels). */
+async function syncKennelHeads(store: IStore, anlass: string): Promise<void> {
+    try {
+        await store.syncKennelHeads({ log: (line) => console.log(`${line} (${anlass})`) });
+    } catch (err) {
+        console.error(
+            `[KennelKopf] Abgleich (${anlass}) gescheitert. Fehlt die Tabelle, ist das Schema nicht eingespielt: ` +
+                'npm run prisma:sync (prisma db push des Store-Schemas).',
+        );
+        throw err;
+    }
 }
 
 /**

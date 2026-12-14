@@ -1,9 +1,11 @@
 // ListQuery — the sieve laid over a list route: ownership, search, order, page.
 //
-// The reduction runs in JS over the result of listLatest(), NOT in SQL. With 261 kennels
-// that is cheap, and an SQL variant would have to touch both the lineage reduction and the
-// ACL filtering, which each live in JS. This is a deliberate intermediate step, not an end
-// state: the next step is to push the reduction down into the query itself.
+// Kennels no longer pass through here: GET /api/kennels, MCP list_kennels and the landing run the same
+// semantics in SQL on the KennelKopf table (services/KennelListe.ts, store/KennelKopfTabelle.ts), and
+// only parse the query string with ListQuery.from. Two deliberate differences there: text sorts by bytes
+// (Postgres COLLATE "C"), not by localeCompare; filters and sorts on calls see flushed counts only (the
+// counter flushes every 30 s), while the attached `stats` still include unflushed deltas.
+// For every other list route (nodes) the reduction still runs here in JS over listLatest().
 //
 // Order of operations is fixed and must not be reordered:
 //   ACL visibility (the caller applies it BEFORE handing the list in)

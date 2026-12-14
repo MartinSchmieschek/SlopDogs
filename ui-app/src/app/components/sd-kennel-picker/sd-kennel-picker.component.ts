@@ -106,9 +106,9 @@ export class SdKennelPickerComponent {
 
   load(): void {
     this.state.set('loading');
-    this.kennelService.getPage({ limit: 200, sort: 'updatedAt', dir: 'desc' }).subscribe({
-      next: (res) => {
-        this.all.set(res.data ?? []);
+    this.kennelService.getAllPages({ sort: 'updatedAt', dir: 'desc' }, 100).subscribe({
+      next: (list) => {
+        this.all.set(list);
         this.state.set('ready');
       },
       error: () => this.state.set('error'),

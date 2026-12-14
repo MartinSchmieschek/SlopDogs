@@ -2,6 +2,7 @@
 // granular kennel-detail accessors (defaultBody, defaultQuery, task, layout, versions).
 // Each respects the visibility/ownership rules; super-user (dev mode) bypasses.
 
+import { KennelListe } from '../../services/KennelListe';
 import {
     accessOf,
     canRead,
@@ -424,12 +425,9 @@ export function getKennelTools(): ToolDef[] {
                 },
             },
             handler: async (args, ctx, deps) => {
-                const result = await deps.kennelsController.listLatest();
-                if (!result.ok) return fail(result.error ?? 'list failed');
-                // W17 (8.17): what you may run is listed — run-only kennels included.
-                const visible = filterRunnable(result.data ?? [], ctx);
-                // Dieselbe Klasse wie REST: stats haengen VOR dem Filtern und Sortieren.
-                await deps.kennelStats.attach(visible as any[]);
+                // Derselbe Dienst wie GET /api/kennels: Rechte (was du ausfuehren darfst, W17), Filter, Sortierung,
+                // Seite und total in SQL. stats haengen an der Seite.
+                const liste = deps.kennelListe ?? new KennelListe(deps.kennelsStore, deps.kennelsController, deps.kennelStats);
                 const query = ListQuery.from({
                     q: args.search,
                     mine: args.mine ? '1' : undefined,
@@ -441,8 +439,10 @@ export function getKennelTools(): ToolDef[] {
                     limit: args.limit,
                     offset: args.offset,
                 });
-                const page = query.apply(visible, ctx);
-                const kennels = page.data.map((k: any) => ({ ...leanKennel(k), stats: k.stats }));
+                const page = await liste.seite(query, ctx);
+                const entities = page.eintraege.map((e) => e.entity);
+                await deps.kennelStats.attachPage(entities);
+                const kennels = entities.map((k: any) => ({ ...leanKennel(k), stats: k.stats }));
                 if (!query.isPaged) return ok(kennels);
                 return ok({
                     kennels,

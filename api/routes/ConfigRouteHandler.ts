@@ -27,6 +27,7 @@ import { ListQuery } from './ListQuery';
 import { firstRefusedDogRef, refusedDogRefMessage, type RefusedDogRef } from '../../services/dogAccess';
 import type { KennelStatsService } from '../../services/KennelStatsService';
 import type { KennelFavoriteService } from '../../services/KennelFavoriteService';
+import type { KennelListe } from '../../services/KennelListe';
 import type { DogStatsService } from '../../services/DogStatsService';
 import type { SeededKennelDelete } from '../../services/SeededKennelDelete';
 import { API_ROUTE } from './routeTable';
@@ -102,6 +103,8 @@ export class ConfigRouteHandler {
 
     /** Spur U: haengt `favorite` des Aufrufers an jeden Listeneintrag. */
     private kennelFavorites?: KennelFavoriteService;
+    /** Kennel-Liste per Datenbank: GET /api/kennels fragt SQL (Rechte, Filter, Seite, Anzahl), nicht den ganzen Bestand. */
+    private kennelListe?: KennelListe;
 
     /** Spur K: Seed-Kennels loeschen samt ihrer unbenutzten Dogs, mit Vorschau. Ohne: wie jeder Kennel. */
     private seededDelete?: SeededKennelDelete;
@@ -112,12 +115,14 @@ export class ConfigRouteHandler {
         kennelStats?: KennelStatsService,
         dogStats?: DogStatsService,
         kennelFavorites?: KennelFavoriteService,
+        kennelListe?: KennelListe,
     ) {
         this.registry = registry;
         this.kennelStore = kennelStore;
         this.kennelStats = kennelStats;
         this.dogStats = dogStats;
         this.kennelFavorites = kennelFavorites;
+        this.kennelListe = kennelListe;
     }
 
     /** Spur K: nach dem Montieren der Seiten (createHttpApplication) — Loeschen der Seed-Kennels mit Nutzungspruefung. */
@@ -245,6 +250,13 @@ export class ConfigRouteHandler {
 
             if (!controller) {
                 res.status(404).json({ error: `Controller for subpath '${subpath}' not found` });
+                return;
+            }
+
+            // Kennels: Rechte, Suche, Filter, Sortierung, Seite und total in SQL (services/KennelListe.ts). Der Umschlag
+            // bleibt der von ListQuery; die Eintraege sind schlank (ohne task, nodes, edges, defaultBody).
+            if (subpath === 'kennels' && this.kennelListe) {
+                res.status(200).json(await this.kennelListe.rest(ListQuery.from(req.query), req.ctx));
                 return;
             }
 

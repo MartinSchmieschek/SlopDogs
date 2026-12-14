@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- Kennel list from the database: `GET /api/kennels`, MCP `list_kennels` and `/api/landing` query the new tables `KennelKopf` (one head per kennel lineage, set on every write) and `KennelKopfZugang` (editors, viewers, runners) — rights, search, filters, sort, `limit`/`offset` and `total` run in SQL instead of loading every kennel. Entries are slim: no `task`, `nodes`, `edges` or `defaultBody` (use `GET /api/kennels/:id` or the `get_kennel_*` tools). Text sorts by bytes instead of locale rules; call filters and call sorts see flushed counts (up to 30 s behind). The tables are new only (`prisma db push` without data loss); the server fills them at start (batched backfill) and checks them again 5 minutes later. The kennel picker and the account page now page through the list.
 - `prisma db push` no longer runs with `--accept-data-loss` by default (build, `prisma:sync*`, the cache, JSON-storage and auth helpers). A schema change that would drop columns or tables now stops the sync loudly instead of deleting production data; `PRISMA_ACCEPT_DATA_LOSS=1` allows it on purpose.
 
 ### Added

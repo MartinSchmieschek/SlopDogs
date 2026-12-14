@@ -28,11 +28,24 @@ import {
 import { USER_PAGE_KINDS, isUserPageKind, type IUserPageStore, type UserPageChanges, type UserPages } from './IUserPageStore';
 import path from 'path';
 import { SharedPrismaClients } from './SharedPrismaClients';
+import type {
+    IKennelKopfStore,
+    KennelKopfAbfrage,
+    KennelKopfAbgleichBericht,
+    KennelKopfName,
+    KennelKopfSeite,
+    KennelKopfTreffer,
+    KennelListenZeile,
+} from './IKennelKopfStore';
+import { KennelKopfTabelle } from './KennelKopfTabelle';
+import { KennelKopfRegel } from './KennelKopfRegel';
 
-export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, IUserPageStore {
+export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, IUserPageStore, IKennelKopfStore {
     private prisma: PrismaClient;
     /** Postgres oder SQLite — aus der URL wie scripts/dbEnv.cjs. Nur die MAX/GREATEST-Weiche (P4b) braucht es. */
     private readonly isPostgres: boolean;
+    /** Die Tabelle KennelKopf: Kopf je Kennel-Lineage, gepflegt beim Schreiben, gelesen von Liste, MCP und Landing. */
+    private readonly kopf: KennelKopfTabelle;
 
     /**
      * Provision the store with a connection string — or let the env scroll speak for itself.
@@ -45,6 +58,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         } else {
             this.prisma = new PrismaClient();
         }
+        this.kopf = new KennelKopfTabelle(this.prisma, this.isPostgres);
     }
 
     /**
@@ -143,12 +157,42 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         if (d.createdAt !== undefined) updateData.createdAt = d.createdAt;
         if (d.updatedAt !== undefined) updateData.updatedAt = d.updatedAt;
 
+        // Kennel-Zeilen: Zeile und Kopf ihrer Lineage in EINER Transaktion (Kennel-Liste per Datenbank).
+        if (type === KennelKopfRegel.KENNEL_TYPE) {
+            await this.saveKennelRow(id, updateData);
+            return;
+        }
+
         // Upsert: create or overwrite — the void shows no mercy to duplicates.
         await this.prisma.dog.upsert({
             where: { id },
             create: updateData,
             update: updateData,
         });
+    }
+
+    /**
+     * Schreibt eine KennelConfig-Zeile und setzt den Kopf ihrer Lineage neu — fuer jeden Weg, der hier ankommt (create,
+     * neue Version, heal, rename je Version, ACL, Import, Auto-Mimic, Seeds). Wechselt die Zeile die Lineage, auch den
+     * Kopf der alten. Postgres: die Kopfzeile ist vorher gesperrt, gleichzeitige Saves derselben Lineage laufen nacheinander.
+     */
+    private async saveKennelRow(id: string, updateData: Prisma.DogUncheckedCreateInput): Promise<void> {
+        await this.kopf.schreibe(async (tx) => {
+            const before = await tx.dog.findUnique({ where: { id }, select: { lineageId: true, type: true } });
+            const keys = new Set<string>();
+            if (before?.type === KennelKopfRegel.KENNEL_TYPE) keys.add(before.lineageId || id);
+            const lineageAfter = updateData.lineageId !== undefined ? updateData.lineageId : before?.lineageId;
+            keys.add(lineageAfter || id);
+            await this.kopf.sperre(tx, keys);
+            await tx.dog.upsert({ where: { id }, create: updateData, update: updateData });
+            await this.kopf.aktualisiere(tx, keys);
+        });
+    }
+
+    /** Die Lineage einer Kennel-Zeile (Gruppenschluessel) — null, wenn die Zeile fehlt oder kein Kennel ist. */
+    private async kennelKeyOf(id: string): Promise<string | null> {
+        const row = await this.prisma.dog.findUnique({ where: { id }, select: { lineageId: true, type: true } });
+        return row?.type === KennelKopfRegel.KENNEL_TYPE ? row.lineageId || id : null;
     }
 
     public async load(id: string): Promise<any> {
@@ -310,6 +354,16 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
     }
 
     public async findReferenceHeads(type: string): Promise<ReferenceHeadRow[]> {
+        // Kennels: derselbe Kopf wie die Liste (KennelKopf), nicht das createdAt-Fenster unten (Befund B8).
+        if (type === KennelKopfRegel.KENNEL_TYPE) {
+            return (await this.kopf.crewRows()).map((r) => ({
+                id: r.id,
+                lineageId: r.lineageId ?? null,
+                ownerId: r.ownerId ?? null,
+                createdAt: r.createdAt ?? null,
+                dogIds: r.dogIds ?? null,
+            }));
+        }
         const dogColumns =
             type === 'KennelConfig'
                 ? Prisma.sql`"dogIds"`
@@ -362,13 +416,9 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
     }
 
     public async findLatestKennelCrews(): Promise<Array<{ dogIds: string | null; serializedDogConfig: string | null }>> {
-        // Dieselbe Zeilenmenge und Reihenfolge wie findLatestVersionsByType('KennelConfig') ohne ids, nur ohne
-        // nodes/edges/task/defaults. serializedDogConfig ist bei Kennels leer, traegt aber die Altform (dogIds/lineageId).
-        const rows = await this.prisma.dog.findMany({
-            where: { type: 'KennelConfig' },
-            select: { id: true, lineageId: true, createdAt: true, dogIds: true, serializedDogConfig: true },
-        });
-        return this.getLatestVersionsForAll(rows).map((r: any) => ({
+        // Die Crew der Koepfe aus KennelKopf — dieselbe Regel wie die Liste (Befund B8), ohne nodes/edges/task/defaults.
+        // serializedDogConfig ist bei Kennels leer, traegt aber die Altform (dogIds/lineageId).
+        return (await this.kopf.crewRows()).map((r) => ({
             dogIds: r.dogIds ?? null,
             serializedDogConfig: r.serializedDogConfig ?? null,
         }));
@@ -399,10 +449,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         });
     }
 
-    /** Dieselbe Weiche wie formatTypeRow: eine Zeile mit Kennel-Spalten hat Kennel-Form. */
-    private static readonly KENNELISH =
-        Prisma.raw(`("name" IS NOT NULL OR "description" IS NOT NULL OR "dogIds" IS NOT NULL OR "emoji" IS NOT NULL
-    OR "task" IS NOT NULL OR "nodes" IS NOT NULL OR "edges" IS NOT NULL)`);
+    /** Dieselbe Weiche wie formatTypeRow: eine Zeile mit Kennel-Spalten hat Kennel-Form (eine Quelle mit KennelKopf). */
+    private static readonly KENNELISH = KennelKopfTabelle.KENNELISH;
 
     public async findRowsByIds(ids: string[]): Promise<Array<any>> {
         const out: any[] = [];
@@ -876,12 +924,63 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
      * die Kopfversion traegt das Feld, und ein Freeze ist keine Aenderung am Inhalt.
      */
     public async setFrozen(id: string, frozen: boolean): Promise<void> {
+        const key = await this.kennelKeyOf(id);
+        if (key) {
+            await this.kopf.schreibe(async (tx) => {
+                await this.kopf.sperre(tx, [key]);
+                await tx.dog.update({ where: { id }, data: { frozen } });
+                await this.kopf.aktualisiere(tx, [key]);
+            });
+            return;
+        }
         await this.prisma.dog.update({ where: { id }, data: { frozen } });
     }
 
-    /** Cast the entity overboard — banished to the void, irrecoverable. */
+    /** Cast the entity overboard — banished to the void, irrecoverable. Kennel-Zeilen nehmen ihren Kopf mit. */
     public async delete(id: string): Promise<void> {
+        const key = await this.kennelKeyOf(id);
+        if (key) {
+            await this.kopf.schreibe(async (tx) => {
+                await this.kopf.sperre(tx, [key]);
+                await tx.dog.delete({ where: { id } });
+                await this.kopf.aktualisiere(tx, [key]);
+            });
+            return;
+        }
         await this.prisma.dog.delete({ where: { id } });
+    }
+
+    // --- Kopf je Kennel-Lineage (IKennelKopfStore) ---
+
+    public async queryKennelHeads(abfrage: KennelKopfAbfrage): Promise<KennelKopfSeite> {
+        return this.kopf.query(abfrage);
+    }
+
+    public async findKennelLandingHeads(
+        art: 'calls30d' | 'rating',
+        sinceDay: string,
+        ratingMean: number,
+        limit: number,
+    ): Promise<KennelKopfTreffer[]> {
+        return this.kopf.landing(art, sinceDay, ratingMean, limit);
+    }
+
+    public async findKennelHeads(lineageIds?: string[]): Promise<KennelKopfTreffer[]> {
+        if (lineageIds && lineageIds.length === 0) return [];
+        return this.kopf.heads(lineageIds);
+    }
+
+    public async findKennelHeadNames(): Promise<KennelKopfName[]> {
+        return this.kopf.names();
+    }
+
+    public async findKennelListRows(versionIds: string[]): Promise<KennelListenZeile[]> {
+        if (versionIds.length === 0) return [];
+        return this.kopf.listRows(versionIds);
+    }
+
+    public async syncKennelHeads(options?: { batchSize?: number; log?: (line: string) => void }): Promise<KennelKopfAbgleichBericht> {
+        return this.kopf.abgleich(options);
     }
 
     // --- Aufrufe und Sterne je Kennel-Lineage (P4, IKennelStatsStore) ---
@@ -906,6 +1005,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
     `),
             ),
             ...this.dogCallStatements(dogDeltas),
+            // Die Zahlen des Kopfes (Sortierung, Filter der Liste) im selben Commit.
+            ...this.kopf.aufrufStatements(KennelKopfTabelle.aufrufDeltas(deltas)),
         ]);
     }
 
@@ -1088,16 +1189,26 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         return row?.stars ?? null;
     }
 
+    /** Bewertung und die Sterne des Kopfes in einer Transaktion; die Kopfzeile ist gesperrt, die Summe kommt frisch aus der Tabelle. */
     public async upsertKennelRating(lineageId: string, userId: string, stars: number): Promise<void> {
-        await this.prisma.kennelRating.upsert({
-            where: { lineageId_userId: { lineageId, userId } },
-            create: { lineageId, userId, stars },
-            update: { stars },
+        await this.kopf.schreibe(async (tx) => {
+            await this.kopf.sperre(tx, [lineageId]);
+            await tx.kennelRating.upsert({
+                where: { lineageId_userId: { lineageId, userId } },
+                create: { lineageId, userId, stars },
+                update: { stars },
+            });
+            await this.kopf.sterneNeu(tx, lineageId);
         });
     }
 
     public async deleteKennelRating(lineageId: string, userId: string): Promise<boolean> {
-        return (await this.prisma.kennelRating.deleteMany({ where: { lineageId, userId } })).count > 0;
+        return this.kopf.schreibe(async (tx) => {
+            await this.kopf.sperre(tx, [lineageId]);
+            const deleted = (await tx.kennelRating.deleteMany({ where: { lineageId, userId } })).count > 0;
+            if (deleted) await this.kopf.sterneNeu(tx, lineageId);
+            return deleted;
+        });
     }
 
     public async readKennelFavoriteIds(userId: string): Promise<string[]> {
@@ -1129,6 +1240,11 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 this.prisma.kennelCallDaily.deleteMany({ where: { lineageId } }),
                 this.prisma.kennelRating.deleteMany({ where: { lineageId } }),
                 this.prisma.kennelFavorite.deleteMany({ where: { lineageId } }),
+                // Steht der Kopf noch (Statistik ohne Kennel-Delete geloescht), zaehlt er ab jetzt von null.
+                this.prisma.kennelKopf.updateMany({
+                    where: { lineageId },
+                    data: { callsTotal: 0, callsRanked: 0, leadFailed: 0, ratingCount: 0, ratingSum: 0 },
+                }),
             ]);
         } finally {
             await this.forgetUserPagesOf(lineageId);

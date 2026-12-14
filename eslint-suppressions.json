@@ -25,7 +25,7 @@
   },
   "api/KennelController.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 32
+      "count": 28
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 1
@@ -51,7 +51,7 @@
   },
   "api/routes/KennelBundleHandler.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 28
+      "count": 24
     }
   },
   "api/routes/KennelFavoriteHandler.ts": {
@@ -149,7 +149,7 @@
   },
   "mcp/tools/kennels.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 54
+      "count": 53
     }
   },
   "mcp/tools/nodes.ts": {
@@ -336,11 +336,6 @@
       "count": 3
     }
   },
-  "services/PrismaCacheHandler.ts": {
-    "@typescript-eslint/no-require-imports": {
-      "count": 1
-    }
-  },
   "services/TypeDefBuilder.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 8
@@ -378,7 +373,7 @@
   },
   "store/PrismaStore.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 53
+      "count": 52
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 1

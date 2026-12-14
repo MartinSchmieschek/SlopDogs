@@ -47,6 +47,7 @@ import { KennelFingerprints } from '../services/kennelCache/KennelFingerprint';
 import type { KennelCallCounter } from '../services/KennelCallCounter';
 import { KennelStatsService } from '../services/KennelStatsService';
 import { KennelFavoriteService } from '../services/KennelFavoriteService';
+import { KennelListe } from '../services/KennelListe';
 import type { IDogStatsStore, IKennelStatsStore } from '../store/IKennelStatsStore';
 import type { DogReferenceIndex } from '../services/DogReferenceIndex';
 import { DogStatsService } from '../services/DogStatsService';
@@ -327,6 +328,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     kennelsController.setStatsJanitor(kennelStats);
     // Spur U: Favoriten je Nutzer — derselbe Store; Kennel-Delete raeumt sie ueber deleteKennelStats mit.
     const kennelFavorites = new KennelFavoriteService(input.statsStore);
+    // Kennel-Liste per Datenbank: REST /api/kennels, MCP list_kennels und Landing fragen KennelKopf in SQL.
+    const kennelListe = new KennelListe(kennelsStore, kennelsController, kennelStats, kennelFavorites);
 
     // P4b: stats an jeder Dog-Antwort — derselbe Store-Client, dasselbe Zaehler-Objekt. Ein Flush, eine
     // Referenz-Aenderung (Save/Delete/Rebuild) und eine Bewertung machen das Memo ungueltig.
@@ -434,7 +437,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
 
     // Landing-Daten (P4) VOR /api/:subpath — sonst antwortet dort der Controller-404. Keine Bremse.
     // P4b: provenDogs aus denselben Kopfversionen und demselben Dog-Memo wie list_nodes.
-    new LandingRouteHandler(kennelsController, kennelStats, {
+    new LandingRouteHandler(kennelListe, kennelStats, {
         listDogMeta,
         listDogsOf,
         dogStats,
@@ -456,7 +459,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             : `[beta] Stage ${stage || '(keine)'}: Anmeldung ohne Beta-Key${stage === BetaKeys.BETA_STAGE ? ' (Auth aus, lokal)' : ''}`,
     );
 
-    const routeHandler = new ConfigRouteHandler(registry, kennelsStore, kennelStats, dogStats, kennelFavorites);
+    const routeHandler = new ConfigRouteHandler(registry, kennelsStore, kennelStats, dogStats, kennelFavorites, kennelListe);
     routeHandler.registerRoutes(app, '/api');
     // Rechte v2 (P3.5): /api/:subpath/:id/acl, …/acl/transfer, …/freeze, …/unfreeze.
     const aclRouteHandler = new AclRouteHandler(kennelsController, nodesController, authPrisma);
@@ -629,6 +632,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         projectRoot: serverRootDir,
         snapshotCache,
         kennelStats,
+        kennelListe,
         callCounter: input.callCounter,
         dogStats,
         keyStore,
