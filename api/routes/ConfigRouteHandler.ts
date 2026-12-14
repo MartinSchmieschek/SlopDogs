@@ -391,6 +391,13 @@ export class ConfigRouteHandler {
                 }
             }
             input = applyCreateDefaults(input, req.ctx);
+            if (subpath === 'kennels') {
+                // Teil 6 (H1): Besucher-Schluessel bestaetigt nur der Besitzer selbst — wer anlegt und Besitzer ist.
+                const ohne = { ...input };
+                delete ohne.besucherSchluessel;
+                const selbst = req.ctx?.user?.id ?? null;
+                input = { ...ohne, besucherSchluesselVon: selbst && ohne.ownerId === selbst ? selbst : null };
+            }
 
             const result = await controller.create(input);
             if (result.ok) {
@@ -539,8 +546,30 @@ export class ConfigRouteHandler {
                 viewers: _viewersIn,
                 runners: _runnersIn,
                 frozen: _frozenIn,
+                besucherSchluessel: schalterIn,
                 ...body
             } = req.body ?? {};
+            delete body.besucherSchluesselVon;
+            // Teil 6 (H1): speichert der Besitzer selbst, bestaetigt er damit die Besucher-Schluessel dieses Kennels
+            // (nach einer Uebertragung sind sie bis dahin aus). Der Schalter `besucherSchluessel: true` ist dasselbe ohne
+            // weitere Aenderung; ein Editor oder der Super-User bestaetigt nie fuer den Besitzer.
+            if (subpath === 'kennels') {
+                const besitzer = (existing.data as { ownerId?: string | null }).ownerId ?? null;
+                const selbst = req.ctx?.user?.id ?? null;
+                if (schalterIn !== undefined && schalterIn !== true) {
+                    res.status(400).json({
+                        error: 'invalid_besucher_schluessel',
+                        error_description:
+                            'besucherSchluessel only takes true (confirm). To stop visitors using a key, set its nutzung to nur_ich.',
+                    });
+                    return;
+                }
+                if (besitzer && selbst === besitzer) body.besucherSchluesselVon = besitzer;
+                else if (schalterIn === true) {
+                    res.status(403).json({ error: 'Only the owner may confirm visitor keys for this kennel' });
+                    return;
+                }
+            }
             const nextVisibility = normalizeVisibility(body.visibility);
             if (nextVisibility && nextVisibility !== (existing.data as any).visibility && !canManageAcl(existing.data, req.ctx)) {
                 res.status(403).json({ error: 'Only the owner may change visibility' });

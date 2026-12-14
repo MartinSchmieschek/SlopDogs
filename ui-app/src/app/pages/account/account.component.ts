@@ -27,7 +27,7 @@ import { SdBannerComponent } from '../../components/sd-banner/sd-banner.componen
 import { SdUrlChipComponent } from '../../components/sd-url-chip/sd-url-chip.component';
 import { SdTokenRowComponent } from '../../components/sd-token-row/sd-token-row.component';
 import { SdKeyRowComponent } from '../../components/sd-key-row/sd-key-row.component';
-import { SdKeyFormComponent } from '../../components/sd-key-form/sd-key-form.component';
+import { SdKeyFormComponent, type KeyFormPreset } from '../../components/sd-key-form/sd-key-form.component';
 import { SdTrackSkeletonComponent } from '../../components/sd-track-skeleton/sd-track-skeleton.component';
 import { ServerVersionService } from '../../services/server-version.service';
 
@@ -116,6 +116,13 @@ export class AccountComponent {
   readonly keyBusy = signal<string | null>(null);
   readonly keyError = signal<string | null>(null);
   readonly keyFormOpen = signal(false);
+  readonly keyPreset = signal<KeyFormPreset | null>(null);
+  /** Keys grouped by alias; inside an alias the order is the order a run picks them in. */
+  readonly keyGroups = computed(() => {
+    const map = new Map<string, IUserKey[]>();
+    for (const k of this.keys()) map.set(k.alias, [...(map.get(k.alias) ?? []), k]);
+    return [...map.entries()].map(([alias, list]) => ({ alias, keys: list }));
+  });
   readonly status = signal<string | null>(null);
 
   readonly noRequirements = NO_REQUIREMENTS;
@@ -356,24 +363,46 @@ export class AccountComponent {
     });
   }
 
+  private knownAliases(): string[] {
+    return [...new Set(this.keys().map((k) => k.alias))];
+  }
+
+  /** New alias (an existing alias is sent as an additional key). */
+  openKeyForm(): void {
+    this.keyPreset.set({ mode: 'new', knownAliases: this.knownAliases() });
+    this.keyFormOpen.set(true);
+  }
+
+  addKeyTo(alias: string, domains?: string[]): void {
+    this.keyPreset.set({ mode: 'add', alias, domains, knownAliases: this.knownAliases() });
+    this.keyFormOpen.set(true);
+  }
+
+  editKey(key: IUserKey): void {
+    this.keyPreset.set({ mode: 'edit', key, knownAliases: this.knownAliases() });
+    this.keyFormOpen.set(true);
+  }
+
   onKeySaved(key: IUserKey): void {
     this.keyFormOpen.set(false);
-    this.keys.update((list) => [key, ...list.filter((k) => k.alias !== key.alias)]);
-    this.status.set(`Saved ${key.alias}. Its value is not shown again.`);
+    this.status.set(`Saved ${key.alias} ••••${key.last4}. Its value is not shown again.`);
+    this.loadKeys();
+    this.loadRequirements();
   }
 
   deleteKey(key: IUserKey): void {
-    this.keyBusy.set(key.alias);
+    this.keyBusy.set(key.id);
     this.keyError.set(null);
-    this.keysApi.remove(key.alias).subscribe({
+    this.keysApi.remove(key.alias, key.id).subscribe({
       next: () => {
         this.keyBusy.set(null);
-        this.keys.update((list) => list.filter((k) => k.alias !== key.alias));
-        this.status.set(`Deleted ${key.alias}.`);
+        this.status.set(`Removed ${key.alias} ••••${key.last4}.`);
+        this.loadKeys();
+        this.loadRequirements();
       },
       error: (err: HttpErrorResponse) => {
         this.keyBusy.set(null);
-        this.keyError.set(`Couldn't delete ${key.alias} (${err.status || 'network'}).`);
+        this.keyError.set(`Couldn't remove ${key.alias} ••••${key.last4} (${err.status || 'network'}).`);
       },
     });
   }
@@ -432,15 +461,20 @@ export class AccountComponent {
     });
   }
 
-  /** Opens the key form and fills alias and domains (the form resets itself when it opens, so fill after that). */
+  /** Opens the key form for a requirement: another key when some exist, else the first one. */
   setKeyFor(r: IAnmeldungApiKey): void {
-    this.keyFormOpen.set(true);
-    setTimeout(() => {
-      const form = this.keyForm();
-      if (!form) return;
-      form.alias.set(r.alias);
-      form.domains.set([...r.domains]);
+    const own = r.schluessel ?? [];
+    this.keyPreset.set({
+      mode: own.length ? 'add' : 'new',
+      alias: r.alias,
+      domains: [...r.domains],
+      knownAliases: this.knownAliases(),
     });
+    this.keyFormOpen.set(true);
+  }
+
+  sharedWithVisitors(r: IAnmeldungApiKey): boolean {
+    return (r.schluessel ?? []).some((k) => k.nutzung === 'besucher');
   }
 
   // === Files (Google Drive folder) ===

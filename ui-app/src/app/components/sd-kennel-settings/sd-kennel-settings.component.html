@@ -85,6 +85,19 @@
         (visibilityChange)="visibilityChange.emit($event)" />
     </section>
 
+    @if (own() && kennel()?.ownerId) {
+      <section class="grp">
+        <h2 class="sd-h2 cap">Visitor keys</h2>
+        @if (keysNeedConfirm()) {
+          <p class="sd-small sd-muted">Visitor keys are off for this kennel — your keys shared with visitors are not used here until you confirm.</p>
+          <p><button type="button" class="sd-btn sd-btn--sm" [disabled]="confirmingKeys()" [attr.aria-busy]="confirmingKeys()"
+            (click)="confirmVisitorKeys()">{{ confirmingKeys() ? 'Confirming…' : 'Allow my visitor keys here' }}</button></p>
+        } @else if (keysConfirmed()) {
+          <p class="sd-small sd-muted">Your keys shared with visitors may be used in this kennel. To stop, set the key to Only me under Keys &amp; connections.</p>
+        }
+      </section>
+    }
+
     <section class="grp">
       <h2 class="sd-h2 cap">Dogs · order and lead</h2>
       <p class="sd-small sd-muted">The first dog is the lead: its result is the public answer.</p>

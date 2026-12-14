@@ -1,4 +1,6 @@
-// KeysRouteHandler — der Key-Store ueber REST (P4c 4c.3): GET/POST /api/keys, DELETE /api/keys/:alias.
+// KeysRouteHandler — der Key-Store ueber REST (P4c 4c.3): GET/POST /api/keys, DELETE /api/keys/:alias[?id=<id>].
+// Teil 6: mehrere Schluessel je Alias. POST mit `id` aendert genau diesen, mit `neu: true` kommt ein weiterer dazu
+// (Regeln an UserKeyInput); DELETE ohne id loescht den einen Schluessel des Alias, bei mehreren 409 mehrere_schluessel.
 // Login plus echte user.id; der Super-User ohne user bekommt 403 no_identity. Kein Klartext in
 // irgendeiner Antwort, kein GET-by-alias mit Wert. Die Regeln traegt KeyStoreService; hier nur
 // Identitaet, Antwortform und Fehlerform. UI: /account?tab=keys (P6 U7).
@@ -23,7 +25,7 @@ export class KeysRouteHandler {
         await this.respond(req, res, async (owner) => ({ keys: await this.keyStore.list(owner) }));
     }
 
-    /** Upsert je (owner, alias); Antwort: die maskierte Sicht. */
+    /** Anlegen, ersetzen oder (mit id) aendern; Antwort: die maskierte Sicht. */
     private async handleSet(req: Request, res: Response): Promise<void> {
         await this.respond(req, res, async (owner) => ({ key: await this.keyStore.set(owner, req.body ?? {}) }));
     }
@@ -31,7 +33,8 @@ export class KeysRouteHandler {
     /** Idempotent fuer die eigenen; fremd und unbekannt sehen gleich aus (404, nichts verraten). */
     private async handleDelete(req: Request, res: Response): Promise<void> {
         await this.respond(req, res, async (owner) => {
-            const deleted = await this.keyStore.delete(owner, paramString(req.params.alias));
+            const id = typeof req.query?.id === 'string' ? req.query.id : undefined;
+            const deleted = await this.keyStore.delete(owner, paramString(req.params.alias), id);
             if (!deleted) throw new KeyStoreError(404, 'not_found', 'Key not found');
             return {};
         });

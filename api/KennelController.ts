@@ -37,6 +37,11 @@ export interface ICreateKennelInput extends ICreateInput {
     runners?: string[] | string | null;
     /** Ergebnis-Cache: 0 (aus), Sekunden oder "unendlich" — nur der Besitzer setzt sie (Pruefung an den Eingaengen). */
     resultCacheTtl?: ResultCacheTtlValue | null;
+    /**
+     * Teil 6 (H1): wer Besucher-Schluessel fuer den Kennel bestaetigt. Fehlt es, bestaetigt niemand (fail-closed); die
+     * Eingaenge (REST, MCP) setzen den Besitzer, wenn er selbst anlegt. Der Import setzt es nie.
+     */
+    besucherSchluesselVon?: string | null;
 }
 
 /**
@@ -60,6 +65,11 @@ export interface ISaveKennelInput extends IUpdateInput {
     runners?: string[] | string | null;
     /** Ergebnis-Cache: 0 (aus), Sekunden oder "unendlich"; fehlt sie, bleibt die gespeicherte. */
     resultCacheTtl?: ResultCacheTtlValue | null;
+    /**
+     * Teil 6 (H1): Bestaetigung der Besucher-Schluessel. Fehlt es, bleibt die gespeicherte — ausser der Besitzer wechselt
+     * (Uebertragung, Abgabe): dann ist sie leer. Die Eingaenge setzen sie auf den Besitzer, wenn er selbst speichert.
+     */
+    besucherSchluesselVon?: string | null;
 }
 
 /**
@@ -195,6 +205,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
             const editors = input.editors ?? undefined;
             const viewers = input.viewers ?? undefined;
             const runners = input.runners ?? undefined;
+            // H1, fail-closed: nur wer es ausdruecklich mitgibt (die Eingaenge, wenn der Besitzer selbst anlegt), bestaetigt.
+            const besucherSchluesselVon = input.besucherSchluesselVon ?? null;
 
             if (isRuntimeLogVerbose()) {
                 console.log(
@@ -222,6 +234,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(viewers !== undefined ? { viewers } : {}),
                 ...(runners !== undefined ? { runners } : {}),
                 ...ttl.columns,
+                besucherSchluesselVon,
                 createdAt: config.createdAt?.toISOString(),
                 updatedAt: config.updatedAt?.toISOString(),
             });
@@ -240,6 +253,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(viewers !== undefined ? { viewers } : {}),
                 ...(runners !== undefined ? { runners } : {}),
                 resultCacheTtl: ttl.value,
+                besucherSchluesselVon,
                 frozen: false,
             } as any;
 
@@ -284,6 +298,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
             const nextEditors = input.editors !== undefined ? input.editors : (existingEditors ?? undefined);
             const nextViewers = input.viewers !== undefined ? input.viewers : (existingViewers ?? undefined);
             const nextRunners = input.runners !== undefined ? input.runners : (existingRunners ?? undefined);
+            const existingBesucherVon: string | null =
+                (existing as { besucherSchluesselVon?: string | null }).besucherSchluesselVon ?? null;
 
             // Merge new cargo with what was already in the hold.
             const config: IKennelConfig = {
@@ -323,6 +339,10 @@ export class KennelController extends AbstractController<IKennelConfig> {
             // — a DB-stored null must not look "different" from a freshly-resolved 'public'.
             const visibilityChanged = (nextVisibility ?? 'public') !== (existingVisibility ?? 'public');
             const ownerChanged = (nextOwnerId ?? null) !== (existingOwnerId ?? null);
+            // H1: eine Uebertragung (oder Abgabe) leert die Bestaetigung — der neue Besitzer bestaetigt selbst.
+            const nextBesucherVon: string | null =
+                input.besucherSchluesselVon !== undefined ? input.besucherSchluesselVon : ownerChanged ? null : existingBesucherVon;
+            const besucherChanged = nextBesucherVon !== existingBesucherVon;
             const aclNorm = (v: unknown): string => {
                 if (v === null || v === undefined) return 'null';
                 if (Array.isArray(v) && v.length === 0) return 'null';
@@ -333,7 +353,15 @@ export class KennelController extends AbstractController<IKennelConfig> {
             const runnersChanged = aclNorm(existingRunners) !== aclNorm(nextRunners);
 
             // Check if anything changed — spare the deep from phantom versions.
-            if (!contentChanged && !visibilityChanged && !ownerChanged && !editorsChanged && !viewersChanged && !runnersChanged) {
+            if (
+                !contentChanged &&
+                !visibilityChanged &&
+                !ownerChanged &&
+                !editorsChanged &&
+                !viewersChanged &&
+                !runnersChanged &&
+                !besucherChanged
+            ) {
                 return {
                     ok: true,
                     id: (existing as any).lineageId || input.id,
@@ -372,6 +400,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(nextViewers !== undefined ? { viewers: nextViewers } : {}),
                 ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
                 ...nextTtl.columns,
+                besucherSchluesselVon: nextBesucherVon,
                 createdAt: new Date().toISOString(),
                 updatedAt: config.updatedAt?.toISOString(),
             });
@@ -392,6 +421,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(nextViewers !== undefined ? { viewers: nextViewers } : {}),
                 ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
                 resultCacheTtl: nextTtl.value,
+                besucherSchluesselVon: nextBesucherVon,
                 frozen: false,
             } as any;
 
@@ -691,7 +721,10 @@ export class KennelController extends AbstractController<IKennelConfig> {
         if (lineageRows.length === 0) return version;
         const head = this.pickLatestKennelStoreRow(lineageRows);
         if (head.id === version.id) return version;
-        return { ...version, ...aclOf(this.parseEntity(head)) } as IKennelConfig;
+        const kopf = this.parseEntity(head) as IKennelConfig & { besucherSchluesselVon?: string | null };
+        // Teil 6 (H1): auch die Bestaetigung der Besucher-Schluessel lebt am Kopf — sonst holte ein Speichern ueber eine
+        // alte Versions-GUID eine laengst geleerte Bestaetigung zurueck.
+        return { ...version, ...aclOf(kopf), besucherSchluesselVon: kopf.besucherSchluesselVon ?? null } as IKennelConfig;
     }
 
     /**
@@ -976,6 +1009,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
         if (data.viewers !== undefined) result.viewers = data.viewers;
         if (data.runners !== undefined) result.runners = data.runners;
         result.frozen = Boolean(data.frozen);
+        // Teil 6 (H1): Bestaetigung der Besucher-Schluessel (nur am Kopf und nur vom Besitzer wirksam).
+        result.besucherSchluesselVon = data.besucherSchluesselVon ?? null;
         // Ergebnis-Cache (E6): zwei Spalten, nach aussen ein Feld — 0, Sekunden oder "unendlich".
         result.resultCacheTtl = ResultCacheTtl.fromColumns(data.resultCacheTtlSec, data.resultCacheInfinite).value;
 

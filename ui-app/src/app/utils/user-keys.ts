@@ -1,4 +1,4 @@
-import type { IUserKey, IUserKeyInput } from '../models/user-key.model';
+import type { IUserKey, IUserKeyInput, KeyNutzung } from '../models/user-key.model';
 
 /**
  * Client-side rules of the key store (P4c 4c.3) — the same as `services/KeyStoreService.ts` on the
@@ -52,6 +52,15 @@ export interface KeyFormState {
   domains: string[];
   grants: string[];
   quota: string;
+  nutzung: KeyNutzung;
+  /** Empty = default (500 a day). */
+  limit: string;
+  /** true = no daily limit (sends 0). */
+  unlimited?: boolean;
+  /** Edit mode: id of the key being changed; the secret may stay empty. */
+  editId?: string | null;
+  /** Add-another mode: send `neu: true`. */
+  neu?: boolean;
 }
 
 export type KeyFormResult =
@@ -61,10 +70,30 @@ export type KeyFormResult =
 /** The POST body, or the first field that is wrong. Grants need a daily quota (8.8). */
 export function keyFormInput(f: KeyFormState): KeyFormResult {
   const alias = f.alias.trim();
+  const editing = !!f.editId;
   if (!alias || aliasProblem(alias)) return { ok: false, field: 'alias', error: aliasProblem(alias) ?? 'The alias is required.' };
-  if (!f.secret || secretProblem(f.secret)) return { ok: false, field: 'secret', error: secretProblem(f.secret) ?? 'The value is required.' };
+  if (!(editing && !f.secret)) {
+    if (!f.secret || secretProblem(f.secret)) return { ok: false, field: 'secret', error: secretProblem(f.secret) ?? 'The value is required.' };
+  }
   if (!f.domains.length) return { ok: false, field: 'domains', error: 'At least one domain the key may be sent to.' };
-  const input: IUserKeyInput = { alias, secret: f.secret, allowedDomains: [...f.domains] };
+  const input: IUserKeyInput = { alias, allowedDomains: [...f.domains], nutzung: f.nutzung };
+  if (f.secret) input.secret = f.secret;
+  if (editing) input.id = f.editId!;
+  else if (f.neu) input.neu = true;
+  if (f.nutzung === 'besucher') {
+    const raw = f.limit.trim();
+    if (f.unlimited) input.tageslimitBesucher = 0;
+    else if (!raw) input.tageslimitBesucher = null;
+    else {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 1_000_000) {
+        return { ok: false, field: 'limit', error: 'A whole number from 1 to 1000000, or empty for the default (500). For no limit use the checkbox.' };
+      }
+      input.tageslimitBesucher = n;
+    }
+  } else if (editing) {
+    input.tageslimitBesucher = null;
+  }
   if (f.grants.length) {
     const quota = Number(f.quota);
     if (!f.quota.trim() || !Number.isInteger(quota) || quota < 1 || quota > 1_000_000) {
@@ -72,12 +101,14 @@ export function keyFormInput(f: KeyFormState): KeyFormResult {
     }
     input.kennelGrants = [...f.grants];
     input.quotaPerDay = quota;
+  } else if (editing) {
+    input.kennelGrants = [];
   }
   return { ok: true, input };
 }
 
 /** Server error codes of `/api/keys` in English, keyed to the field they belong to. */
-export type KeyField = 'alias' | 'secret' | 'domains' | 'quota' | 'form';
+export type KeyField = 'alias' | 'secret' | 'domains' | 'quota' | 'limit' | 'form';
 
 export function keyErrorText(status: number, code: string | undefined): { field: KeyField; text: string } {
   switch (code) {
@@ -87,6 +118,14 @@ export function keyErrorText(status: number, code: string | undefined): { field:
     case 'invalid_grants': return { field: 'quota', text: 'Grants are kennel IDs, at most 50.' };
     case 'invalid_quota':
     case 'quota_required': return { field: 'quota', text: 'Granted keys need a daily quota from 1 to 1000000.' };
+    case 'invalid_tageslimit': return { field: 'limit', text: 'A whole number from 1 to 1000000, or empty for the default (500). For no limit use the checkbox.' };
+    case 'invalid_nutzung': return { field: 'form', text: 'Use must be "Only me" or "Also visitors of my kennels".' };
+    case 'mehrere_schluessel': return { field: 'form', text: 'There are several keys under this alias. Edit or remove a specific one.' };
+    case 'zu_viele_schluessel': return { field: 'form', text: 'At most 10 keys per alias.' };
+    case 'alias_unveraenderlich': return { field: 'form', text: "An alias can't be changed. Add a new key instead." };
+    case 'not_found': return { field: 'form', text: 'That key no longer exists. Reload the list.' };
+    case 'invalid_id':
+    case 'invalid_neu': return { field: 'form', text: `Couldn't save the key (${code}).` };
     case 'keystore_disabled': return { field: 'form', text: KEYSTORE_OFF };
     case 'no_identity': return { field: 'form', text: 'Keys belong to a signed-in person. Sign in first.' };
     default: return { field: 'form', text: `Couldn't save the key (${status || 'network'}).` };
@@ -111,4 +150,25 @@ export function grantsLabel(key: Pick<IUserKey, 'kennelGrants' | 'quotaPerDay'>)
   const n = key.kennelGrants?.length ?? 0;
   if (!n) return 'no grants';
   return `${n} kennel${n === 1 ? '' : 's'}${key.quotaPerDay ? ` · ${key.quotaPerDay}/day` : ''}`;
+}
+
+/** `Only me` / `Also visitors of my kennels`. */
+export function nutzungLabel(n: KeyNutzung): string {
+  return n === 'besucher' ? 'Also visitors of my kennels' : 'Only me';
+}
+
+/** Nothing for `Only me`, `No daily limit` for 0, else `50/day for visitors`. */
+export function limitLabel(key: Pick<IUserKey, 'nutzung' | 'tageslimitBesucher'>): string {
+  if (key.nutzung !== 'besucher') return '';
+  if (key.tageslimitBesucher === null || key.tageslimitBesucher === undefined) return 'No limit set — visitors cannot use it; edit to set one';
+  return key.tageslimitBesucher === 0 ? 'No daily limit' : `${key.tageslimitBesucher}/day for visitors`;
+}
+
+/** `used by visitors today: 3 / 50` / `used by visitors today: 3 (no limit)`; nothing for `Only me`. */
+export function besucherLabel(key: Pick<IUserKey, 'nutzung' | 'besucherHeute' | 'tageslimitBesucher'>): string {
+  if (key.nutzung !== 'besucher') return '';
+  const n = key.besucherHeute ?? 0;
+  return key.tageslimitBesucher === 0
+    ? `used by visitors today: ${n} (no limit)`
+    : `used by visitors today: ${n} / ${key.tageslimitBesucher ?? 0}`;
 }

@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import type { HttpErrorResponse } from '@angular/common/http';
 import { UserKeyService } from '../../services/user-key.service';
-import type { IUserKey } from '../../models/user-key.model';
+import type { IUserKey, KeyNutzung } from '../../models/user-key.model';
 import {
   aliasProblem,
   grantProblem,
@@ -13,6 +13,16 @@ import {
 } from '../../utils/user-keys';
 import { SdDrawerComponent } from '../sd-drawer/sd-drawer.component';
 import { SdBannerComponent } from '../sd-banner/sd-banner.component';
+
+/** How the sheet opens: a new alias, another key under a fixed alias, or editing one key. */
+export interface KeyFormPreset {
+  mode: 'new' | 'add' | 'edit';
+  alias?: string;
+  domains?: string[];
+  key?: IUserKey;
+  /** The alias already has keys: a "new" key under it is sent with `neu: true`. */
+  knownAliases?: string[];
+}
 
 /**
  * The add-key sheet (6.4 S9, 6.5 `sd-key-form`): alias with the rule live, the value in a password
@@ -32,6 +42,7 @@ export class SdKeyFormComponent {
   private readonly keys = inject(UserKeyService);
 
   readonly open = input(false);
+  readonly preset = input<KeyFormPreset | null>(null);
   readonly closed = output<void>();
   readonly saved = output<IUserKey>();
 
@@ -43,12 +54,20 @@ export class SdKeyFormComponent {
   readonly grantDraft = signal('');
   readonly grants = signal<string[]>([]);
   readonly quota = signal('');
+  readonly nutzung = signal<KeyNutzung>('nur_ich');
+  readonly limit = signal('500');
+  readonly unlimited = signal(false);
+  readonly mode = signal<'new' | 'add' | 'edit'>('new');
+  readonly editId = signal<string | null>(null);
+  readonly knownAliases = signal<string[]>([]);
   readonly saving = signal(false);
   readonly errors = signal<Partial<Record<KeyField, string>>>({});
 
   readonly aliasHint = computed(() => aliasProblem(this.alias().trim()));
   readonly secretHint = computed(() => secretProblem(this.secret()));
   /** How a dog names the key: `{{key:<alias>}}` inside `keys.fetch`. */
+  readonly aliasLocked = computed(() => this.mode() !== 'new');
+  readonly title = computed(() => (this.mode() === 'edit' ? 'Edit key' : this.mode() === 'add' ? 'Add another key' : 'Add a key'));
   readonly aliasRef = computed(() => `{{key:${this.alias().trim()}}}`);
 
   constructor() {
@@ -66,7 +85,33 @@ export class SdKeyFormComponent {
     this.grantDraft.set('');
     this.grants.set([]);
     this.quota.set('');
+    this.nutzung.set('nur_ich');
+    this.limit.set('500');
+    this.unlimited.set(false);
+    this.mode.set('new');
+    this.editId.set(null);
+    this.knownAliases.set([]);
     this.errors.set({});
+    const p = this.preset();
+    if (!p) return;
+    this.mode.set(p.mode);
+    this.knownAliases.set(p.knownAliases ?? []);
+    if (p.alias) this.alias.set(p.alias);
+    if (p.domains) this.domains.set([...p.domains]);
+    const k = p.key;
+    if (p.mode === 'edit' && k) {
+      this.alias.set(k.alias);
+      this.editId.set(k.id);
+      this.domains.set([...k.allowedDomains]);
+      this.nutzung.set(k.nutzung ?? 'nur_ich');
+      this.unlimited.set(k.nutzung === 'besucher' && k.tageslimitBesucher === 0);
+      this.limit.set(k.tageslimitBesucher ? String(k.tageslimitBesucher) : '500');
+      if (k.kennelGrants?.length) {
+        this.grants.set([...k.kennelGrants]);
+        this.quota.set(k.quotaPerDay ? String(k.quotaPerDay) : '');
+        this.grantsOpen.set(true);
+      }
+    }
   }
 
   /** Enter, comma or blur turns the draft into a chip — or says why it can't. */
@@ -123,6 +168,11 @@ export class SdKeyFormComponent {
       domains: this.domains(),
       grants: this.grants(),
       quota: this.quota(),
+      nutzung: this.nutzung(),
+      limit: this.limit(),
+      unlimited: this.unlimited(),
+      editId: this.editId(),
+      neu: this.mode() === 'add' || (this.mode() === 'new' && this.knownAliases().includes(this.alias().trim())),
     });
     if (!result.ok) {
       this.errors.set({ [result.field]: result.error });

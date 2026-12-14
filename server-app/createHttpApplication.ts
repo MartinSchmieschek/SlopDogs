@@ -1,6 +1,6 @@
 import express, { type Application } from 'express';
 import cookieParser from 'cookie-parser';
-import { type ICacheHandler } from '@martinschmieschek/slopdogs-core';
+import { anmeldungenOf, type ICacheHandler } from '@martinschmieschek/slopdogs-core';
 import { ISerializedDogConfig, SerializedDog, MimicDog, BASE_DOG_PREFIX } from '@martinschmieschek/slopdogs-core/runtime';
 import { IStore } from '../store/IStore';
 import { Controller } from '../api/Controller';
@@ -76,6 +76,7 @@ import { maintainedSeedLineages } from '../seed-data/kennels/maintainedSeedLinea
 import { SeedKeptDogs } from '../seed-data/kennels/seedKeptDogs';
 import { LandingKennels } from '../mcp/auth/landingKennels';
 import { AnmeldungsKatalog } from '../services/anmeldungen/AnmeldungsKatalog';
+import { BaseDogSchluessel } from '../services/schluessel/BaseDogSchluessel';
 import { GoogleOAuthKlient } from '../services/verbindungen/GoogleOAuth';
 import { GoogleVerbindungen } from '../services/verbindungen/GoogleVerbindungen';
 import { VerbindungsStore, type VerbindungsPrisma } from '../services/verbindungen/VerbindungsStore';
@@ -527,6 +528,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         callCounter: input.callCounter,
         runGates,
         verbindungen: googleVerbindungen,
+        // Teil 6: Base-Dogs holen ihren API-Schluessel aus dem Key-Store (eigener, sonst Besucher-Freigabe des Besitzers).
+        schluessel: new BaseDogSchluessel(keyStore),
     });
     // Ergebnis-Cache P2: jede angefragte TTL wird gegen die Cache-Klasse der Crew geprueft (REST, MCP, Import).
     kennelsController.setResultCacheTtlGate(kennelRunHandler.cacheClasses);
@@ -620,6 +623,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Hunde, kann sie aber nicht verdrahten (frueher standen hier hartcodiert leere Arrays).
     // Das Paket (`pack`, P6) haengt an der Klasse — hier, solange die echte Instanz noch da ist;
     // list_nodes sieht danach nur noch das flache Objekt (dieselbe Ableitung wie GET /api/nodes).
+    // Teil 6: welche API-Schluessel ein Base-Dog verlangt (static anmeldung, art apiKey) — fuer list_nodes und den Werkzeugkasten.
+    const schluesselVon = (dog: object): Array<{ alias: string; domains: string[] }> =>
+        anmeldungenOf(dog).flatMap((a) => (a.art === 'apiKey' ? [{ alias: a.alias, domains: [...a.domains] }] : []));
     const baseDogsList: BaseDogInfo[] = allBaseDogs.map((dog) => {
         // Infrastruktur-Dogs tragen ihre Verdrahtungs-Anweisung als statisches Feld an der
         // Klasse (siehe WebSocketChannelRetriever.mcpGuidance). Von dort reist sie bis in
@@ -636,6 +642,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             parentsRequired: dependencyNames((dog as any).required),
             parentsOptional: dependencyNames((dog as any).optional),
             ...(typeof guidance === 'string' && guidance ? { guidance } : {}),
+            ...(schluesselVon(dog).length > 0 ? { schluessel: schluesselVon(dog) } : {}),
             ...(pack ? { pack } : {}),
             // P2.5: npm-Name und Version des Pakets, aus dessen package.json (auch unter node_modules).
             ...(pkg ? { packageName: pkg.name, packageVersion: pkg.version } : {}),

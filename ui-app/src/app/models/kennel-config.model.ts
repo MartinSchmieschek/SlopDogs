@@ -25,6 +25,8 @@ export interface IKennelConfig {
   myRights?: IMyRights;
   /** User.id of the creator. null = no owner (seed, legacy, released): the system's, only maintainers change it. */
   ownerId?: string | null;
+  /** User.id of the owner who confirmed that their visitor keys may be used here; a key only counts while it equals ownerId. */
+  besucherSchluesselVon?: string | null;
   /** Comma-separated User.id list — additional users who may mutate. */
   editors?: string | null;
   /** Comma-separated User.id list — additional users who may read on private entities. */

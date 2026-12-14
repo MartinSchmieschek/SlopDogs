@@ -38,6 +38,21 @@ export function buildWerkzeugkasten(baseDogsList: BaseDogInfo[]): string {
         lines.push('');
     }
 
+    const mitSchluessel = (baseDogsList ?? []).filter((b) => Array.isArray(b.schluessel) && b.schluessel.length > 0);
+    if (mitSchluessel.length > 0) {
+        lines.push(
+            '### Base-Dogs mit API-Schluessel',
+            'Diese Base-Dogs brauchen einen Schluessel unter ihrem Alias. Der Lauf nimmt zuerst den eigenen Schluessel dessen, der ' +
+                'ausfuehrt; sonst einen, den der Kennel-Besitzer fuer Besucher seiner (von ihm bestaetigten) Kennels freigegeben hat (`set_key {…, nutzung: ' +
+                "'besucher'}`, Standard 500 Aufrufe/Tag); sonst scheitert der Dog mit `schluessel_fehlt:<alias>`. Hinterlegen: `set_key " +
+                '{alias, secret, allowedDomains}` (oder Keys & connections). Der Dog sieht den Wert nie. Einen Server-Schluessel gibt es nicht.',
+        );
+        for (const d of mitSchluessel) {
+            for (const k of d.schluessel ?? []) lines.push(`- **${d.name}** — Alias \`${k.alias}\`, Domains ${k.domains.join(', ')}`);
+        }
+        lines.push('');
+    }
+
     lines.push(
         '### Ein Dog bleibt klein',
         'Ein Dog tut EINE benennbare Sache. Kannst du nicht in einem Satz sagen, was er liefert, sind es zwei Dogs. ' +

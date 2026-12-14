@@ -58,6 +58,14 @@ const SOURCE_EXT = /\.(ts|cts|mts|js|cjs|mjs)$/;
 const NOT_CATALOGED = new Map([
     ['container', 'setzen systemd-nspawn/Podman selbst; LocalMode.detectContainer liest es nur als Container-Indiz'],
     ['npm_command', 'setzt npm beim Skriptlauf; postinstall-run.cjs waehlt damit npm ci oder npm install fuer ui-app'],
+    [
+        'SMOKE_NASA_KEY',
+        'nur das Entwickler-Skript scripts/test-round3-dogs.ts (lokaler Smoke-Lauf mit eigenem Schluessel); der Server liest es nie',
+    ],
+    [
+        'SMOKE_COINGECKO_KEY',
+        'nur das Entwickler-Skript scripts/test-round3-dogs.ts (lokaler Smoke-Lauf mit eigenem Schluessel); der Server liest es nie',
+    ],
 ]);
 
 /** Form eines Env-Namens: Grossbuchstaben, Ziffern, Unterstrich (plus die kleingeschriebenen Plattformnamen). */

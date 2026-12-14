@@ -389,3 +389,29 @@
     border-left: 2px solid var(--warn-ink);
   }
 }
+
+// Keys grouped by alias: a heading row with the count, the keys below.
+.kgroup {
+  margin-top: var(--s3);
+}
+
+.kgroup__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding-bottom: var(--s1);
+  border-bottom: 2px solid var(--ink);
+}
+
+.kgroup__title {
+  margin: 0;
+  font: inherit;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.kgroup__hint {
+  margin: var(--s1) 0 0;
+}

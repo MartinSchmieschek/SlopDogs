@@ -37,6 +37,7 @@ import { RunSource, positiveIntFromEnv, type RunGates } from '../../server-app/r
 import { ResultCacheTtl, type ResultCacheTtlValue } from '../../services/kennelCache/ResultCacheTtl';
 import { ResultCacheAdvice, type ResultCacheOwnerNotes } from '../../services/kennelCache/ResultCacheAdvice';
 import type { GoogleVerbindungen, LaufVerbindungsAnbieter } from '../../services/verbindungen/GoogleVerbindungen';
+import type { BaseDogSchluessel, LaufSchluesselAnbieter } from '../../services/schluessel/BaseDogSchluessel';
 
 /** Lead-Yield mit { snapshot, live } — Lobby-Konvention fuer den Socket-Dog. */
 function isLobbyLeadShape(v: any): boolean {
@@ -94,6 +95,11 @@ export interface IKennelRunDeps {
      * Google-Verbindungen der Nutzer (Anmeldung als Baustein). Ohne: jeder Base-Dog bekommt `verbindung() === null`.
      */
     verbindungen?: GoogleVerbindungen;
+    /**
+     * API-Schluessel fuer Base-Dogs (Teil 6): eigener Schluessel des Ausfuehrenden, sonst ein fuer Besucher freigegebener
+     * des Kennel-Besitzers. Ohne: jeder Base-Dog bekommt `schluessel() === null`.
+     */
+    schluessel?: BaseDogSchluessel;
 }
 
 /** Die Auskunft ueber den Ergebnis-Cache: TTL, Klasse und fuer den Besitzer Herabstufung und Hinweis. */
@@ -144,11 +150,35 @@ export class KennelRunHandler {
         this.deps.verbindungen = verbindungen;
     }
 
+    /** Die API-Schluessel fuer Base-Dogs (Teil 6) — createHttpApplication setzt sie ueber die Deps, Tests hier. */
+    useSchluessel(schluessel: BaseDogSchluessel | undefined): void {
+        this.deps.schluessel = schluessel;
+    }
+
     /**
      * Wer einen Lauf ausfuehrt, fuer die Verbindungen: die echte Nutzer-ID, sonst niemand. Der Super-User ohne Nutzer
      * und anonyme Laeufe haben keine Verbindung; einen Rueckgriff auf den Kennel-Besitzer gibt es nicht (anders als bei
      * keys.fetch mit kennelGrants).
      */
+    /** Der Besitzer des Kennels (Nutzer-ID), oder null. */
+    static kennelBesitzer(config: IKennelConfig): string | null {
+        const owner = (config as { ownerId?: unknown }).ownerId;
+        return typeof owner === 'string' && owner.length > 0 ? owner : null;
+    }
+
+    /**
+     * Teil 6 (H1): der Besitzer, dessen Besucher-Schluessel dieser Lauf nehmen darf — nur wenn er den Kennel selbst
+     * bestaetigt hat (`besucherSchluesselVon` = Besitzer; eine Uebertragung leert es) und nur an der Kopfversion
+     * (`?version=` auf eine alte Version bekommt keinen). Lazy: die Kopf-Pruefung kostet eine Abfrage und laeuft erst,
+     * wenn ein Dog ohne eigenen Schluessel des Ausfuehrenden nach einem fragt.
+     */
+    besucherSchluesselBesitzer(config: IKennelConfig): () => Promise<string | null> {
+        const owner = KennelRunHandler.kennelBesitzer(config);
+        const bestaetigt = (config as { besucherSchluesselVon?: unknown }).besucherSchluesselVon;
+        if (!owner || bestaetigt !== owner) return async () => null;
+        return async () => ((await this.deps.kennelsController.isHeadVersion(config)) ? owner : null);
+    }
+
     static ausfuehrenderNutzer(ctx: VmGlobalCapabilityContext | undefined): string | null {
         if (!ctx || ctx.isSuperUser) return null;
         const userId = ctx.userId;
@@ -291,6 +321,7 @@ export class KennelRunHandler {
         const counted = KennelRunHandler.countsInStats(source);
         const trace = new KennelRunTrace();
         let laufAnbieter: LaufVerbindungsAnbieter | null = null;
+        let laufSchluessel: LaufSchluesselAnbieter | null = null;
         try {
             const policy = new DogRunPolicy(config, capabilityCtx);
             const mimicAdopter = await this.createMimicAdopter(config, policy);
@@ -321,8 +352,19 @@ export class KennelRunHandler {
             laufAnbieter = verbindungen
                 ? verbindungen.anbieterFuer(KennelRunHandler.ausfuehrenderNutzer(capabilityCtx), () => policy.verbindungenErlaubt(), keyRun)
                 : null;
+            // Teil 6: API-Schluessel fuer Base-Dogs — eigener vor dem fuer Besucher freigegebenen des Kennel-Besitzers. Kein
+            // persoenlicher Lauf: die Antworten der Dienste haengen nicht am Nutzer (Windy traegt den Fingerabdruck im Cache).
+            const schluesselDienst = this.deps.schluessel;
+            laufSchluessel = schluesselDienst
+                ? schluesselDienst.anbieterFuer({
+                      ausfuehrender: schluesselDienst.ausfuehrenderVon(capabilityCtx),
+                      kennelBesitzer: this.besucherSchluesselBesitzer(config),
+                      run: keyRun,
+                  })
+                : null;
             kennelRun.setBaseDogLaufOptionen({
                 verbindungen: laufAnbieter,
+                schluessel: laufSchluessel,
                 beiPersoenlich: (grund) => keyRun.notePersonalUse(grund),
             });
             if (typeof vmTimeoutMs === 'number' && vmTimeoutMs > 0) {
@@ -371,6 +413,7 @@ export class KennelRunHandler {
         } finally {
             // Verbindungen gelten nur in ihrem Lauf: eine irgendwo festgehaltene wirft ab hier.
             laufAnbieter?.schliesse();
+            laufSchluessel?.schliesse();
             Watchpost.shared?.runEnded(watchToken);
             // genau ein record je begonnenem Lauf — ausser fuer die Doku (openapi.json, D8): sie ist keine Nutzung.
             if (counted) this.deps.callCounter.record(lineageId, source, leadFailed);

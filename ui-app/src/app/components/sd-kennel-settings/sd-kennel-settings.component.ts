@@ -96,6 +96,16 @@ export class SdKennelSettingsComponent {
   readonly view = computed(() => settingsView(this.rights(), this.frozen(), this.landingLocked()));
   readonly editable = computed(() => this.view() === 'edit');
   readonly own = computed(() => !!this.rights()?.own);
+  readonly confirmingKeys = signal(false);
+  /** The owner's visitor keys count here only once the owner confirmed (`besucherSchluesselVon === ownerId`). */
+  readonly keysConfirmed = computed(() => {
+    const k = this.kennel();
+    return !!k?.ownerId && k.besucherSchluesselVon === k.ownerId;
+  });
+  readonly keysNeedConfirm = computed(() => {
+    const k = this.kennel();
+    return this.own() && !!k?.ownerId && k.besucherSchluesselVon !== k.ownerId;
+  });
   readonly lineage = computed(() => this.kennel()?.lineageId || this.kennelId());
   readonly publicPath = computed(() => publicKennelPath(this.lineage()));
   readonly bodyError = computed(() => bodyProblem(this.body()));
@@ -229,6 +239,27 @@ export class SdKennelSettingsComponent {
       error: (err: HttpErrorResponse) => {
         this.saving.set(false);
         this.error.set(`Couldn't save the settings: ${err.error?.error_description ?? err.error?.error ?? err.status}.`);
+      },
+    });
+  }
+
+  /** Owner confirms: their visitor keys may be used in this kennel. The header reloads, the form stays. */
+  confirmVisitorKeys(): void {
+    if (!this.own() || this.confirmingKeys()) return;
+    this.confirmingKeys.set(true);
+    this.error.set(null);
+    this.kennels.confirmVisitorKeys(this.lineage()).subscribe({
+      next: (res) => {
+        this.confirmingKeys.set(false);
+        if (res && res.ok === false) {
+          this.error.set(res.error ?? "Couldn't confirm.");
+          return;
+        }
+        this.ownershipChanged.emit();
+      },
+      error: (err: HttpErrorResponse) => {
+        this.confirmingKeys.set(false);
+        this.error.set(`Couldn't confirm: ${err.error?.error_description ?? err.error?.error ?? err.status}.`);
       },
     });
   }

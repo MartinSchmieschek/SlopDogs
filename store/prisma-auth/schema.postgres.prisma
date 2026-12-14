@@ -83,8 +83,13 @@ model UserKey {
   usedDayStamp   String?                     // YYYY-MM-DD Reset-Marke
   createdAt      DateTime  @default(now())
   lastUsedAt     DateTime?
+  // Teil 6 (Schluessel je Nutzer): mehrere Schluessel je Alias, jeder mit eigener Nutzung. Additiv — alte Zeilen gelten als nur_ich.
+  nutzung            String  @default("nur_ich") // nur_ich | besucher (auch Besucher der eigenen Kennels, nur Base-Dogs)
+  tageslimitBesucher Int?                        // optional: Aufrufe je Tag durch Besucher (Mitternacht Europe/Berlin)
+  besucherHeute      Int     @default(0)         // Besucher-Aufrufe am Tag besucherTag
+  besucherTag        String?                     // YYYY-MM-DD (Europe/Berlin) Reset-Marke des Besucher-Zaehlers
 
-  @@unique([ownerId, alias])
+  @@index([ownerId, alias])
   @@index([ownerId])
 }
 

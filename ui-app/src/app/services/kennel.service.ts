@@ -184,6 +184,11 @@ export class KennelService {
     return this.http.post<ApiResponse<IKennelConfig>>(this.baseUrl, data);
   }
 
+  /** Owner only: allow the owner's visitor keys in this kennel (`PUT` with `{ besucherSchluessel: true }`). */
+  confirmVisitorKeys(id: string): Observable<ApiResponse<IKennelConfig>> {
+    return this.http.put<ApiResponse<IKennelConfig>>(`${this.baseUrl}/${encodeURIComponent(id)}`, { besucherSchluessel: true });
+  }
+
   update(id: string, data: Partial<IKennelConfig>): Observable<ApiResponse<IKennelConfig>> {
     return this.http.put<ApiResponse<IKennelConfig>>(`${this.baseUrl}/${encodeURIComponent(id)}`, data);
   }

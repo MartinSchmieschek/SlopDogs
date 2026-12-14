@@ -39,6 +39,9 @@ model Dog {
   // Ergebnis-Cache (PLAN-KENNEL-CACHE E6): TTL in Sekunden (0/NULL = aus) und Schalter fuer "unendlich" — kein Sentinel.
   resultCacheTtlSec    Int?
   resultCacheInfinite  Boolean  @default(false)
+  // Teil 6 (H1): wer Besucher-Schluessel fuer diesen Kennel bestaetigt hat (User.id). Gilt nur, solange es der Besitzer
+  // ist und nur an der Kopfversion; eigenes Anlegen/Speichern setzt es, jede Uebertragung leert es. Additiv.
+  besucherSchluesselVon String?
   createdAt            DateTime? @default(now())
   updatedAt            DateTime?
 
@@ -375,8 +378,13 @@ model UserKey {
   usedDayStamp   String?                     // YYYY-MM-DD Reset-Marke
   createdAt      DateTime  @default(now())
   lastUsedAt     DateTime?
+  // Teil 6 (Schluessel je Nutzer): mehrere Schluessel je Alias, jeder mit eigener Nutzung. Additiv — alte Zeilen gelten als nur_ich.
+  nutzung            String  @default("nur_ich") // nur_ich | besucher (auch Besucher der eigenen Kennels, nur Base-Dogs)
+  tageslimitBesucher Int?                        // optional: Aufrufe je Tag durch Besucher (Mitternacht Europe/Berlin)
+  besucherHeute      Int     @default(0)         // Besucher-Aufrufe am Tag besucherTag
+  besucherTag        String?                     // YYYY-MM-DD (Europe/Berlin) Reset-Marke des Besucher-Zaehlers
 
-  @@unique([ownerId, alias])
+  @@index([ownerId, alias])
   @@index([ownerId])
 }
 
