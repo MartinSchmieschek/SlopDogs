@@ -10,6 +10,8 @@ export class HealthRouteHandler {
         private readonly version: ServerVersion,
         private readonly mode: ServerMode,
         private readonly uptimeSec: () => number = () => Math.round(process.uptime()),
+        /** Was die App-Config gebaut hat: `dateien` nur mit dem Drive-Base-Dog (die UI blendet sonst den Tab aus). */
+        private readonly funktionen: { dateien: boolean } = { dateien: true },
     ) {}
 
     /** VOR ConfigRouteHandler registrieren — sonst antwortet `/api/:subpath` fuer `health`. */
@@ -25,6 +27,7 @@ export class HealthRouteHandler {
             stage: this.version.stage(),
             mode: this.mode,
             uptimeSec: this.uptimeSec(),
+            funktionen: this.funktionen,
         });
     }
 }

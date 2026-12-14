@@ -2,6 +2,8 @@
 // Every call runs as the signed-in MCP user with THEIR OWN Google connection (scope drive.file, folder "SlopDogs");
 // there is no fallback to anyone else's connection. REST mirrors these tools (api/routes/DateienRouteHandler.ts)
 // through the same DriveDateien service — one rule set, two doors. No tool ever returns a token.
+// Sharing also shares the file in Drive itself ("anyone with the link"), so /f/ keeps serving it when the connection
+// expires. When the connection probably expires within 24 h, every successful answer carries `verbindungHinweis`.
 
 import { DateiFehler, type DriveDateien } from '../../services/dateien/DriveDateien';
 import { GoogleOAuthKlient } from '../../services/verbindungen/GoogleOAuth';
@@ -12,6 +14,11 @@ const VERBINDEN_HINWEIS =
     'Open the connect link in a browser where you are signed in to SlopDogs, approve Google Drive access (drive.file), then retry. ' +
     'In Google’s test mode the connection expires after 7 days and must be reconnected.';
 
+/** What stays and what needs the connection — the same sentence in every tool description. */
+const OEFFENTLICH_BLEIBT =
+    'Shared (public) files stay reachable at their /f/ address even when your Google connection expires; ' +
+    'uploading, deleting and sharing/unsharing still need the connection.';
+
 /** The signed-in user and the service, or a tool error; DateiFehler become `code: message` with the connect link. */
 async function asDateiTool(ctx: AuthCtx, deps: ToolDeps, action: (dateien: DriveDateien, userId: string) => Promise<unknown>) {
     const dateien = deps.dateien;
@@ -19,7 +26,17 @@ async function asDateiTool(ctx: AuthCtx, deps: ToolDeps, action: (dateien: Drive
     const userId = ctx.user?.id;
     if (!userId) return fail('no_identity: Files belong to a signed-in user — sign in (OAuth or personal access token).');
     try {
-        return ok(await action(dateien, userId));
+        const ergebnis = await action(dateien, userId);
+        const ablauf = await dateien.ablaufHinweis(userId);
+        if (ablauf && ergebnis && typeof ergebnis === 'object' && !Array.isArray(ergebnis)) {
+            return ok({
+                ...(ergebnis as Record<string, unknown>),
+                verbindungHinweis:
+                    `Your Google connection probably expires at ${ablauf.laeuftVoraussichtlichAb} (estimate: Google’s test mode lets connections expire). ` +
+                    `Reconnect before then: ${ablauf.verbindenUrl} — ${OEFFENTLICH_BLEIBT}`,
+            });
+        }
+        return ok(ergebnis);
     } catch (err) {
         const fehler = DateiFehler.aus(err);
         if (fehler.verbindenPfad) {
@@ -47,7 +64,8 @@ export function getDateienTools(): ToolDef[] {
             description:
                 'Lists YOUR files in the folder "SlopDogs" of your own Google Drive (scope drive.file: SlopDogs only sees files it created), newest first: ' +
                 'id (Drive id), name, mimeType, groesse (bytes), geaendert, and oeffentlich (the public https://…/f/<id> address if shared, else null). ' +
-                'Paged: pass naechsteSeite as seite. Needs your own Google connection; without one (or expired) the error carries the connect link.',
+                'Paged: pass naechsteSeite as seite. Needs your own Google connection; without one (or expired) the error carries the connect link. ' +
+                OEFFENTLICH_BLEIBT,
             inputSchema: {
                 type: 'object',
                 additionalProperties: false,
@@ -64,8 +82,10 @@ export function getDateienTools(): ToolDef[] {
             description:
                 'Stores a file in YOUR Google Drive folder "SlopDogs" from base64 content — up to 3 MB decoded (the JSON limit is 5 MB; for larger files use dateien_hochladen_adresse, max 25 MB). ' +
                 'name (1-255 chars), mimeType (e.g. image/png; default application/octet-stream), optional ersetzeId (Drive id of one of your files: replaces its content, ' +
-                'its public address stays) and freigeben:true (share at once; the answer then carries oeffentlich = https://…/f/<id>, usable as <img src> on kennel pages, also for anonymous visitors). ' +
-                'Writes only with your own connection; kennel runs can never write files.',
+                'its public address stays) and freigeben:true (upload as public: shares at once, also in Drive itself as "anyone with the link"; the answer then carries ' +
+                'oeffentlich = https://…/f/<id>, usable as <img src>/<audio>/model URL on kennel pages, also for anonymous visitors). ' +
+                'Writes only with your own connection; kennel runs can never write files. ' +
+                OEFFENTLICH_BLEIBT,
             inputSchema: {
                 type: 'object',
                 required: ['name', 'inhaltBase64'],
@@ -75,7 +95,10 @@ export function getDateienTools(): ToolDef[] {
                     mimeType: { type: 'string', description: 'content type, e.g. image/png, text/plain, audio/mpeg' },
                     inhaltBase64: { type: 'string', description: 'the file content, base64 (max 3 MB decoded)' },
                     ersetzeId: { type: 'string', description: 'optional: Drive id of your file whose content is replaced' },
-                    freigeben: { type: 'boolean', description: 'optional: share publicly right away' },
+                    freigeben: {
+                        type: 'boolean',
+                        description: 'optional: upload as public — share right away (stays reachable without your connection)',
+                    },
                 },
             },
             handler: async (args, ctx, deps) =>
@@ -100,7 +123,9 @@ export function getDateienTools(): ToolDef[] {
             description:
                 'Returns a one-time upload address for a larger file (up to 25 MB) into YOUR Drive folder "SlopDogs": PUT the raw bytes to uploadUrl with the file’s Content-Type ' +
                 '(e.g. `curl -T bild.png -H "Content-Type: image/png" <uploadUrl>`). Valid 10 minutes, once, bound to you and to name (and ersetzeId if given); ' +
-                'the token in the address is the permission, keep it private. freigeben:true shares the file after the upload. Over 25 MB the upload is refused (413) and nothing stays in Drive.',
+                'the token in the address is the permission, keep it private. freigeben:true uploads as public: the file is shared after the upload (also in Drive itself). ' +
+                'Over 25 MB the upload is refused (413) and nothing stays in Drive. ' +
+                OEFFENTLICH_BLEIBT,
             inputSchema: {
                 type: 'object',
                 required: ['name'],
@@ -108,7 +133,7 @@ export function getDateienTools(): ToolDef[] {
                 properties: {
                     name: { type: 'string', description: 'file name' },
                     ersetzeId: { type: 'string', description: 'optional: Drive id of your file whose content is replaced' },
-                    freigeben: { type: 'boolean', description: 'optional: share publicly after the upload' },
+                    freigeben: { type: 'boolean', description: 'optional: upload as public — share right after the upload' },
                 },
             },
             handler: async (args, ctx, deps) =>
@@ -121,8 +146,10 @@ export function getDateienTools(): ToolDef[] {
             name: 'dateien_freigeben',
             description:
                 'Shares (an:true) or unshares (an:false) one of YOUR files. Shared: anyone can load it at oeffentlich = https://…/f/<random id> without login ' +
-                '(images, audio, video and text inline; PDF, HTML, SVG, scripts and unknown types only as download). Unshared: /f/ answers 404 at once (clients may cache up to 60 s). ' +
-                'The public id is random, never the Drive id.',
+                '(images, audio, video and text inline; PDF, HTML, SVG, scripts and unknown types only as download). Sharing also sets "anyone with the link" on the file in your Drive, ' +
+                'so /f/ serves it without your Google connection; unsharing removes that again. Unshared: /f/ answers 404 at once (clients may cache up to 60 s). ' +
+                'If Drive refuses either step, nothing changes and the error says so. The public id is random, never the Drive id. ' +
+                OEFFENTLICH_BLEIBT,
             inputSchema: {
                 type: 'object',
                 required: ['datei', 'an'],
@@ -139,7 +166,7 @@ export function getDateienTools(): ToolDef[] {
         {
             name: 'dateien_loeschen',
             description:
-                'Deletes one of YOUR files: moves it to the trash of your Google Drive (restorable there for 30 days) and removes its public address. ' +
+                'Deletes one of YOUR files: removes its public address and the Drive sharing, then moves it to the trash of your Google Drive (restorable there for 30 days). ' +
                 'Unknown ids and files of others answer the same: nicht_gefunden.',
             inputSchema: {
                 type: 'object',

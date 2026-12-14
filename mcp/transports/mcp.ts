@@ -25,6 +25,7 @@ import { getKeyTools } from '../tools/keys';
 import { getDateienTools } from '../tools/dateien';
 import { getMyPagesTools } from '../tools/myPages';
 import { getSnapshotTools } from '../tools/snapshots';
+import { DateiDienstQuelle } from '../../services/dateien/DateiDienstQuelle';
 import { type ToolDeps, type ToolDef, unknownArgsRefusal } from '../tools/types';
 import type { AuthCtx } from '../auth/middleware';
 import { buildMcpInitializeInstructions } from '../spuren-brief';
@@ -186,7 +187,8 @@ export function createMcpRouter(deps: ToolDeps): Router {
         ...getSnapshotTools(),
         ...getAclTools(),
         ...getKeyTools(),
-        ...getDateienTools(),
+        // Nur wenn die App-Config den Drive-Base-Dog laedt (createHttpApplication setzt deps.dateien nur dann).
+        ...(deps.dateien ? getDateienTools() : []),
         ...getMyPagesTools(),
         ...getMetaTools(),
     ];
@@ -240,7 +242,8 @@ export function createMcpRouter(deps: ToolDeps): Router {
             return;
         }
 
-        const skillContent = await loadSkill(deps.projectRoot);
+        const skill = await loadSkill(deps.projectRoot);
+        const skillContent = deps.dateien ? skill : DateiDienstQuelle.ohneDateiAbschnitte(skill);
         const server = buildServer(tools, ctx, deps, skillContent, loadPackageVersion(deps.projectRoot));
         const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: undefined, // stateless

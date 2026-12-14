@@ -2,6 +2,7 @@
 // For those who seek the truth, the README awaits in luminous plain text.
 import fs from 'fs';
 import path from 'path';
+import { DateiDienstQuelle } from '../../services/dateien/DateiDienstQuelle';
 
 export class ReadmeRouteHandler {
     // Dev (ts-node): rootDir ist der Repo-Root — README.md liegt direkt daneben.
@@ -10,7 +11,11 @@ export class ReadmeRouteHandler {
     // probieren (gleiches Muster wie loadSkill im MCP-Router).
     private candidatePaths: string[];
 
-    constructor(rootDir: string) {
+    /** `mitDateien` false: ohne die Abschnitte zur Dateifunktion (die Config laedt keinen Drive-Dog). */
+    constructor(
+        rootDir: string,
+        private readonly mitDateien = true,
+    ) {
         this.candidatePaths = [path.join(rootDir, 'README.md'), path.join(rootDir, '..', 'README.md')];
     }
 
@@ -22,7 +27,8 @@ export class ReadmeRouteHandler {
     private handleGet(_req: any, res: any): void {
         for (const p of this.candidatePaths) {
             try {
-                const content = fs.readFileSync(p, 'utf-8');
+                const roh = fs.readFileSync(p, 'utf-8');
+                const content = this.mitDateien ? roh : DateiDienstQuelle.ohneDateiAbschnitte(roh);
                 res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
                 res.send(content);
                 return;

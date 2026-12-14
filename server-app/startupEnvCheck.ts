@@ -795,6 +795,15 @@ const SERVER_ENV_CATALOG: readonly EnvVarSpec[] = [
         defaultValue: '—',
         consequence: 'keine Rotation',
     },
+    {
+        name: 'GOOGLE_VERBINDUNG_GUELTIG_TAGE',
+        section: 'features',
+        since: 'Drive',
+        purpose:
+            'Tage, die eine Google-Verbindung nach dem Verbinden voraussichtlich gilt (Testmodus der Google-App: 7); 0 = kein Ablauf bekannt (In Produktion)',
+        defaultValue: '7',
+        consequence: 'Default 7; ein ungueltiger Wert (keine ganze Zahl >= 0) gilt als 7 — Vorwarnung 24 h vor dem Ablauf',
+    },
 
     // --- 4. Integrationen -------------------------------------------------------------------------
     // Kommen aus den Dog-Paketen (P2.7): jedes Paket, das Env-Variablen liest, exportiert sie unter <paket>/env.

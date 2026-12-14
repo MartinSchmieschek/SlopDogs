@@ -13,6 +13,7 @@ import type { IVerbindungsAnbieter, VerbindungsAnfrageAnAnbieter } from '@martin
 import type { KeyRunState } from '../keysCapability';
 import { GoogleOAuthKlient, GoogleRechte, VerbindungsFehler, type FetchFn } from './GoogleOAuth';
 import type { VerbindungsSicht, VerbindungsStore } from './VerbindungsStore';
+import { VerbindungsAblauf, type VerbindungsAblaufSicht } from './VerbindungsAblauf';
 
 interface GecachterToken {
     token: string;
@@ -32,6 +33,8 @@ export interface GoogleVerbindungenOptionen {
     /** `fetch` fuer die Aufrufe der Dogs (Tests: ein Mock). */
     fetch?: FetchFn;
     now?: () => number;
+    /** Wie lange eine Verbindung voraussichtlich gilt (Default: aus GOOGLE_VERBINDUNG_GUELTIG_TAGE). */
+    ablauf?: VerbindungsAblauf;
 }
 
 export class GoogleVerbindungen {
@@ -52,6 +55,7 @@ export class GoogleVerbindungen {
     readonly #generation = new Map<string, number>();
     private readonly fetchFn: FetchFn;
     private readonly now: () => number;
+    private readonly ablaufRegel: VerbindungsAblauf;
 
     constructor(
         private readonly store: VerbindungsStore,
@@ -60,6 +64,7 @@ export class GoogleVerbindungen {
     ) {
         this.fetchFn = optionen.fetch ?? ((url, init) => fetch(url, init));
         this.now = optionen.now ?? Date.now;
+        this.ablaufRegel = optionen.ablauf ?? VerbindungsAblauf.ausEnv();
     }
 
     /** Ohne Client-ID/Secret oder ohne Master-Key: kein Verbinden, keine Verbindungen. */
@@ -74,6 +79,12 @@ export class GoogleVerbindungen {
     async status(userId: string): Promise<VerbindungsSicht | null> {
         if (!this.store.aktiv) return null;
         return this.store.finde(userId, 'google');
+    }
+
+    /** Seit wann verbunden und wann die Verbindung voraussichtlich ablaeuft; null ohne Verbindung (oder ohne Master-Key). */
+    async ablauf(userId: string): Promise<VerbindungsAblaufSicht | null> {
+        const sicht = await this.status(userId);
+        return sicht ? this.ablaufRegel.fuer(sicht.createdAt, this.now()) : null;
     }
 
     /**

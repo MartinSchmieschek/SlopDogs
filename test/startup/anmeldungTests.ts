@@ -39,6 +39,7 @@ import { AnmeldungsKatalog } from '../../services/anmeldungen/AnmeldungsKatalog'
 import { GOOGLE_ENDPUNKTE, GoogleOAuthKlient, VerbindungsFehler, type FetchFn } from '../../services/verbindungen/GoogleOAuth';
 import { GoogleVerbindungen } from '../../services/verbindungen/GoogleVerbindungen';
 import { VerbindungsStore } from '../../services/verbindungen/VerbindungsStore';
+import { VerbindungsAblauf } from '../../services/verbindungen/VerbindungsAblauf';
 import { KennelFingerprints } from '../../services/kennelCache/KennelFingerprint';
 import { KennelResultCache } from '../../services/kennelCache/KennelResultCache';
 import type { KennelResultEntry } from '../../services/kennelCache/KennelResultStore';
@@ -243,7 +244,8 @@ class Welt {
     readonly store: VerbindungsStore;
     readonly google: GoogleVerbindungen;
 
-    constructor(prisma: PrismaClient, keyring: MasterKeyring, alleTokens: Set<string>, now?: () => number) {
+    /** Mit `ablauf` teilen auch Store und Verbindungen die Uhr `now` (verbundenSeit) — sonst nur die Verbindungen. */
+    constructor(prisma: PrismaClient, keyring: MasterKeyring, alleTokens: Set<string>, now?: () => number, ablauf?: VerbindungsAblauf) {
         this.attrappe = new GoogleAttrappe(alleTokens);
         this.oauth = new GoogleOAuthKlient(
             {
@@ -253,8 +255,12 @@ class Welt {
             },
             this.attrappe.fetch,
         );
-        this.store = new VerbindungsStore(prisma, keyring);
-        this.google = new GoogleVerbindungen(this.store, this.oauth, { fetch: this.attrappe.fetch, ...(now ? { now } : {}) });
+        this.store = new VerbindungsStore(prisma, keyring, ablauf && now ? now : undefined);
+        this.google = new GoogleVerbindungen(this.store, this.oauth, {
+            fetch: this.attrappe.fetch,
+            ...(now ? { now } : {}),
+            ...(ablauf ? { ablauf } : {}),
+        });
     }
 
     /** Eine Verbindung direkt ablegen (ohne Callback); der Refresh-Token kommt aus der Attrappe. */
@@ -441,6 +447,16 @@ export class AnmeldungTests {
                 this.rotationFall(),
             );
             await this.check('Anmeldung: Konto vergessen loescht alle Verbindungen, widerruft best effort', () => this.vergissNutzerFall());
+            await this.check('Anmeldung: Ablauf-Vorwarnung 24 h vor dem Ablauf, nie bei gueltigTage 0, Env-Wert ungueltig = 7', () =>
+                this.ablaufRegelFall(),
+            );
+            await this.check('Anmeldung: Neu-Verbinden setzt verbundenSeit zurueck, Hinweis danach nicht mehr faellig', () =>
+                this.ablaufZuruecksetzenFall(),
+            );
+            await this.check(
+                'Anmeldung: GET /api/anmeldungen und list_keys tragen verbundenSeit, laeuftVoraussichtlichAb, ablaufHinweis',
+                () => this.ablaufAnzeigeFall(),
+            );
             // Zuletzt: alle Antworten und Log-Zeilen der Suite liegen vor.
             await this.check('Anmeldung: kein Token in REST, list_keys, Redirect, Log oder Verbindungsobjekt', () => this.leckFall());
         } finally {
@@ -1395,6 +1411,128 @@ export class AnmeldungTests {
             throw new Error(`unlesbar: ${JSON.stringify(ergebnisK)}`);
         const leer = await welt.google.vergissNutzer(`${AnmeldungTests.PREFIX}16-nie`);
         if (leer.geloescht !== 0 || leer.widerrufen) throw new Error(`ohne Verbindung: ${JSON.stringify(leer)}`);
+    }
+
+    // --- Vorwarnung vor dem Ablauf der Verbindung ---
+
+    private static readonly TAG_MS = 24 * 60 * 60 * 1000;
+    private static readonly MINUTE_MS = 60 * 1000;
+
+    /** Eine Welt mit eigener Uhr (Store und Verbindungen teilen sie) und einer Ablauf-Regel — nie die echte Uhr. */
+    private weltMitUhr(gueltigTage: number, start: number): { welt: Welt; uhr: { ms: number } } {
+        const uhr = { ms: start };
+        const welt = new Welt(this.prisma, this.keyring, this.alleTokens, () => uhr.ms, new VerbindungsAblauf(gueltigTage));
+        return { welt, uhr };
+    }
+
+    private async ablaufRegelFall(): Promise<void> {
+        const T = AnmeldungTests.TAG_MS;
+        const t0 = Date.UTC(2030, 0, 1);
+        const sieben = new VerbindungsAblauf(7);
+        const knapp = sieben.fuer(new Date(t0), t0 + 6 * T + AnmeldungTests.MINUTE_MS);
+        if (!knapp.hinweisFaellig) throw new Error(`6 Tage + 1 min: Hinweis muesste faellig sein: ${JSON.stringify(knapp)}`);
+        if (knapp.laeuftVoraussichtlichAb !== new Date(t0 + 7 * T).toISOString() || knapp.verbundenSeit !== new Date(t0).toISOString())
+            throw new Error(`Zeitpunkte: ${JSON.stringify(knapp)}`);
+        if (sieben.fuer(new Date(t0).toISOString(), t0 + 5 * T).hinweisFaellig)
+            throw new Error('nach 5 Tagen darf noch kein Hinweis faellig sein');
+        if (sieben.fuer(new Date(t0), t0 + 6 * T - 1).hinweisFaellig)
+            throw new Error('vor dem 24-h-Vorlauf darf kein Hinweis faellig sein');
+        if (!sieben.fuer(new Date(t0), t0 + 6 * T).hinweisFaellig) throw new Error('genau 24 h vor dem Ablauf ist der Hinweis faellig');
+        if (!sieben.fuer(new Date(t0), t0 + 30 * T).hinweisFaellig) throw new Error('nach dem Ablauf bleibt der Hinweis faellig');
+        const null0 = new VerbindungsAblauf(0).fuer(new Date(t0), t0 + 30 * T);
+        if (null0.laeuftVoraussichtlichAb !== null || null0.hinweisFaellig) throw new Error(`gueltigTage 0: ${JSON.stringify(null0)}`);
+        const ausEnv = (wert: string | undefined): number =>
+            VerbindungsAblauf.ausEnv({ GOOGLE_VERBINDUNG_GUELTIG_TAGE: wert } as NodeJS.ProcessEnv).gueltigTage;
+        const erwartet: Array<[string | undefined, number]> = [
+            [undefined, 7],
+            ['', 7],
+            ['0', 0],
+            ['3', 3],
+            [' 14 ', 14],
+            ['-1', 7],
+            ['2.5', 7],
+            ['abc', 7],
+        ];
+        for (const [wert, soll] of erwartet) {
+            if (ausEnv(wert) !== soll)
+                throw new Error(`GOOGLE_VERBINDUNG_GUELTIG_TAGE=${String(wert)} ergab ${ausEnv(wert)}, erwartet ${soll}`);
+        }
+    }
+
+    private async ablaufZuruecksetzenFall(): Promise<void> {
+        const T = AnmeldungTests.TAG_MS;
+        const t0 = Date.UTC(2030, 0, 1);
+        const { welt, uhr } = this.weltMitUhr(7, t0);
+        const user = `${AnmeldungTests.PREFIX}ablauf-1`;
+        await welt.verbunden(user);
+        const erst = await welt.google.ablauf(user);
+        if (!erst || erst.verbundenSeit !== new Date(t0).toISOString() || erst.hinweisFaellig)
+            throw new Error(`frisch verbunden: ${JSON.stringify(erst)}`);
+        uhr.ms = t0 + 5 * T;
+        if ((await welt.google.ablauf(user))?.hinweisFaellig) throw new Error('nach 5 Tagen kein Hinweis');
+        uhr.ms = t0 + 6.5 * T;
+        if (!(await welt.google.ablauf(user))?.hinweisFaellig) throw new Error('nach 6,5 Tagen Hinweis faellig');
+        // Ersetzen der bestehenden Verbindung setzt den Zeitpunkt zurueck.
+        await welt.verbunden(user);
+        const neu = await welt.google.ablauf(user);
+        if (!neu || neu.verbundenSeit !== new Date(t0 + 6.5 * T).toISOString() || neu.hinweisFaellig)
+            throw new Error(`nach Neu-Verbinden: ${JSON.stringify(neu)}`);
+        if (neu.laeuftVoraussichtlichAb !== new Date(t0 + 13.5 * T).toISOString())
+            throw new Error(`Ablauf: ${neu.laeuftVoraussichtlichAb}`);
+        if ((await welt.google.ablauf(`${AnmeldungTests.PREFIX}ablauf-ohne`)) !== null) throw new Error('ohne Verbindung muss null kommen');
+        // gueltigTage 0: nie ein Ablauf, auch nach 30 Tagen.
+        const { welt: ohne, uhr: uhr0 } = this.weltMitUhr(0, t0);
+        const user0 = `${AnmeldungTests.PREFIX}ablauf-0`;
+        await ohne.verbunden(user0);
+        uhr0.ms = t0 + 30 * T;
+        const sicht0 = await ohne.google.ablauf(user0);
+        if (!sicht0 || sicht0.laeuftVoraussichtlichAb !== null || sicht0.hinweisFaellig)
+            throw new Error(`gueltigTage 0: ${JSON.stringify(sicht0)}`);
+    }
+
+    private async ablaufAnzeigeFall(): Promise<void> {
+        const T = AnmeldungTests.TAG_MS;
+        const t0 = Date.UTC(2030, 0, 1);
+        const { welt, uhr } = this.weltMitUhr(7, t0);
+        const user = `${AnmeldungTests.PREFIX}ablauf-2`;
+        await welt.verbunden(user);
+        uhr.ms = t0 + 6.5 * T;
+        const auskunft = await this.katalog.auskunftFuer(user, { keyStore: this.keyStore, keyOwner: user, google: welt.google });
+        const v = auskunft.google.verbindung;
+        if (
+            !v ||
+            v.verbundenSeit !== new Date(t0).toISOString() ||
+            v.laeuftVoraussichtlichAb !== new Date(t0 + 7 * T).toISOString() ||
+            !v.ablaufHinweis
+        )
+            throw new Error(`Katalog-Auskunft: ${JSON.stringify(v)}`);
+        const liste = getKeyTools().find((t) => t.name === 'list_keys');
+        if (!liste) throw new Error('list_keys fehlt');
+        const deps: ToolDeps = {
+            ...this.deps.toolDepsFor(this.handler(welt.google)),
+            keyStore: this.keyStore,
+            anmeldungen: { katalog: this.katalog, google: welt.google },
+        };
+        const ctx: AuthCtx = { user: { id: user, email: `${user}@test.invalid`, name: null }, isSuperUser: false };
+        const text = String((await liste.handler({}, ctx, deps)).content[0]?.text ?? '');
+        this.ausgaben.push(text);
+        const g = (JSON.parse(text) as { verbindungen: { google: Record<string, unknown> } }).verbindungen.google;
+        if (
+            g.verbundenSeit !== new Date(t0).toISOString() ||
+            g.laeuftVoraussichtlichAb !== new Date(t0 + 7 * T).toISOString() ||
+            g.ablaufHinweis !== true
+        )
+            throw new Error(`list_keys Ablauf: ${JSON.stringify(g)}`);
+        const hinweis = String(g.ablaufHinweisText ?? '');
+        if (!hinweis.includes(String(g.laeuftVoraussichtlichAb)) || !hinweis.includes(AnmeldungsKatalog.VERBINDEN_PFAD_GOOGLE))
+            throw new Error(`list_keys Hinweistext: ${hinweis}`);
+        // Vor dem Vorlauf: Felder da, kein Hinweis.
+        uhr.ms = t0 + 2 * T;
+        const frueh = await this.katalog.auskunftFuer(user, { keyStore: this.keyStore, keyOwner: user, google: welt.google });
+        if (frueh.google.verbindung?.ablaufHinweis !== false) throw new Error('nach 2 Tagen darf ablaufHinweis nicht gesetzt sein');
+        const textFrueh = String((await liste.handler({}, ctx, deps)).content[0]?.text ?? '');
+        const gFrueh = (JSON.parse(textFrueh) as { verbindungen: { google: Record<string, unknown> } }).verbindungen.google;
+        if (gFrueh.ablaufHinweis !== false || 'ablaufHinweisText' in gFrueh) throw new Error(`list_keys frueh: ${JSON.stringify(gFrueh)}`);
     }
 
     private welt(now?: () => number): Welt {

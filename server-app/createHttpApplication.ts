@@ -86,6 +86,7 @@ import { OeffentlicheDateiHandler } from '../api/routes/OeffentlicheDateiHandler
 import { DriveDateien } from '../services/dateien/DriveDateien';
 import { DateiFreigaben, type DateiFreigabePrisma } from '../services/dateien/DateiFreigaben';
 import { HochladeTokens } from '../services/dateien/HochladeTokens';
+import { DateiDienstQuelle } from '../services/dateien/DateiDienstQuelle';
 
 export type CreateHttpApplicationInput = {
     nodeEnv: string;
@@ -288,8 +289,14 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     const compression = ResponseCompression.fromEnv();
     if (compression) app.use(compression.middleware());
 
+    // Dateien nur, wenn die App-Config den Drive-Base-Dog laedt: der Dienst haengt an seiner Klasse
+    // (DriveDateienRetriever.dateiDienst), der Server importiert dogs-drive nie selbst. Ohne ihn: keine /api/dateien,
+    // kein /f/, keine dateien_*-Werkzeuge, kein Files-Tab — der Rest laeuft unveraendert.
+    const packs = BaseDogPacks.fromLoadedModules();
+    const dateiDienst = DateiDienstQuelle.ausBaseDogs(baseDogsMap.values(), (dog) => packs.packageOf(dog));
     // Der Upload-Weg (PUT /api/dateien/hochladen/:token) liest seinen Body selbst als Strom — kein Parser davor.
-    app.use(DateienRouteHandler.ohneRohUpload(express.json({ limit: '5mb' })));
+    const ohneRohUpload = (parser: express.RequestHandler) => (dateiDienst ? DateienRouteHandler.ohneRohUpload(parser) : parser);
+    app.use(ohneRohUpload(express.json({ limit: '5mb' })));
 
     const authLease = openPrismaAuthClient(input.prismaClients);
     const authPrisma = authLease.client;
@@ -301,20 +308,22 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Anmeldung als Baustein: was die geladenen Base-Dogs verlangen (static anmeldung), und die Google-Verbindungen der
     // Nutzer — Refresh-Token verschluesselt mit dem Master-Key des Key-Stores, Access-Token nur im RAM. Client-ID und
     // Secret wie beim Login (GOOGLE_OAUTH_*); fehlen sie oder der Master-Key, gibt es kein Verbinden.
-    const packs = BaseDogPacks.fromLoadedModules();
     const anmeldungsKatalog = AnmeldungsKatalog.ausBaseDogs(allBaseDogs, (dog) => packs.packageOf(dog));
     const googleVerbindungen = new GoogleVerbindungen(
         new VerbindungsStore(authPrisma as unknown as VerbindungsPrisma, keyStore.masterKeyring),
         localMode ? null : GoogleOAuthKlient.fromEnv(),
     );
     // Dateien im eigenen Drive (Teil 3): Freigaben in DateiFreigabe (Wahrheit fuer /f/), Upload-Tokens nur im RAM.
-    const driveDateien = new DriveDateien(
-        googleVerbindungen,
-        new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
-        new HochladeTokens(),
-    );
+    const driveDateien = dateiDienst
+        ? new DriveDateien(
+              dateiDienst,
+              googleVerbindungen,
+              new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
+              new HochladeTokens(),
+          )
+        : null;
     app.use(cookieParser());
-    app.use(DateienRouteHandler.ohneRohUpload(express.urlencoded({ extended: false, limit: '1mb' })));
+    app.use(ohneRohUpload(express.urlencoded({ extended: false, limit: '1mb' })));
     app.use(createSessionMiddleware());
     app.use(createAuthContextMiddleware(authPrisma, { localUser }));
     // PAT-Ausgabe/-Widerruf, OAuth-Zustimmung und PUT /api/my-pages mit Session nur von eigenen Seiten — die Origin-Regel von CORS.
@@ -458,11 +467,13 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
 
     const nodesRouteHandler = new NodesRouteHandler(registry, allBaseDogs, dogStats);
     nodesRouteHandler.registerRoutes(app);
-    const readmeRouteHandler = new ReadmeRouteHandler(serverRootDir);
+    const readmeRouteHandler = new ReadmeRouteHandler(serverRootDir, driveDateien !== null);
     readmeRouteHandler.registerRoutes(app);
     // Version und Lebenszeichen (oeffentlich, ohne DB) VOR /api/:subpath; derselbe Versionsblock steht in health_check.
     const serverVersion = new ServerVersion(serverRootDir);
-    new HealthRouteHandler(serverVersion, ServerVersion.modeOf(nodeEnv, input.localMode === true)).registerRoutes(app);
+    new HealthRouteHandler(serverVersion, ServerVersion.modeOf(nodeEnv, input.localMode === true), undefined, {
+        dateien: driveDateien !== null,
+    }).registerRoutes(app);
 
     // Landing-Daten (P4) VOR /api/:subpath — sonst antwortet dort der Controller-404. Keine Bremse.
     // P4b: provenDogs aus denselben Kopfversionen und demselben Dog-Memo wie list_nodes.
@@ -480,8 +491,11 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Anmeldung als Baustein: /api/anmeldungen und /api/verbindungen/google — ebenfalls VOR /api/:subpath.
     new VerbindungenRouteHandler(anmeldungsKatalog, keyStore, googleVerbindungen, sameOriginGuard).registerRoutes(app);
     // Dateien: /api/dateien… (angemeldet, eigene Verbindung) und /f/:publicId (oeffentlich) — ebenfalls VOR /api/:subpath.
-    new DateienRouteHandler(driveDateien, sameOriginGuard).registerRoutes(app);
-    new OeffentlicheDateiHandler(driveDateien).registerRoutes(app);
+    // Ohne Drive-Dog in der Config nicht montiert: /api/dateien… antwortet dann der Controller-404, /f/ die SPA-404.
+    if (driveDateien) {
+        new DateienRouteHandler(driveDateien, sameOriginGuard).registerRoutes(app);
+        new OeffentlicheDateiHandler(driveDateien).registerRoutes(app);
+    }
     // Eigene Seiten: /api/my-pages — ebenfalls VOR /api/:subpath.
     new MyPagesRouteHandler(myPages, sameOriginGuard).registerRoutes(app);
     // Beta (SLOPDOGS_STAGE=beta, Beta-Keys): /api/beta, /api/beta/keys, /api/beta/keys/:id — ebenfalls VOR /api/:subpath.
@@ -671,7 +685,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         dogStats,
         keyStore,
         anmeldungen: { katalog: anmeldungsKatalog, google: googleVerbindungen },
-        dateien: driveDateien,
+        dateien: driveDateien ?? undefined,
         myPages,
         runGates,
         seededKennelDelete,
