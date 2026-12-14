@@ -23,7 +23,7 @@ export interface IKennelConfig {
   frozen?: boolean;
   /** P3.5: what the caller may do with this kennel — missing on a server before P3.5. */
   myRights?: IMyRights;
-  /** User.id of the creator. null = community-owned (legacy / system). */
+  /** User.id of the creator. null = no owner (seed, legacy, released): the system's, only maintainers change it. */
   ownerId?: string | null;
   /** Comma-separated User.id list — additional users who may mutate. */
   editors?: string | null;

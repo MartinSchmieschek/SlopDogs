@@ -21,12 +21,13 @@
 //                   (dogIds and parents, transitive — services/LandingDogLock.ts).
 //
 // Implicit rules
-//   ownerId = null              → community: any logged-in user reads + mutates; OWN only super-user
+//   ownerId = null              → system (seeds, legacy, released): any logged-in user reads; only maintainers
+//                                 (SLOPDOGS_MAINTAINER_EMAILS) and the super-user mutate it or hold OWN
 //   visibility === "public"     → anyone (including anonymous) reads + runs
 //   visibility === "run-only"   → anyone runs; owner + editors + viewers read
 //   visibility === "private"    → owner + editors + viewers read, runners run
 //   null visibility             → community: public; owned: private (fail-closed)
-//   mutations                   → only owner + editors + super-user (+ community for null-owner)
+//   mutations                   → only owner + editors + super-user (null-owner: maintainers + super-user)
 
 import type { AuthCtx } from './middleware';
 import { LandingKennels } from './landingKennels';
@@ -112,7 +113,10 @@ export function effectiveVisibility(k: AclEntity): Visibility {
     return isCommunityOwned(k) ? 'public' : 'private';
 }
 
-/** True when the entity is community-editable (no owner, treated as shared). */
+/**
+ * True when the entity has no owner — a seed, a legacy row or a released entity. It belongs to the system:
+ * everyone signed in reads it, only maintainers change it ({@link canMutate}).
+ */
 export function isCommunityOwned(k: AclEntity): boolean {
     return k.ownerId === null || k.ownerId === undefined;
 }
@@ -217,6 +221,18 @@ export function landingRefusesCreate(kennelId: unknown, ctx: AuthCtx | undefined
     return LandingKennels.isProtected(kennelId) && !isMaintainer(ctx);
 }
 
+/**
+ * Weist die Systemregel diesen Aufrufer ab? Eine Entitaet ohne Besitzer aendert nur ein Maintainer (oder der Super-User).
+ * Fuer Texte: die Landing-Sperre (eigener Code) und frozen gehen vor.
+ */
+export function systemOwnedRefuses(k: AclEntity | null | undefined, ctx: AuthCtx | undefined): boolean {
+    return !!k && isCommunityOwned(k) && !ctx?.isSuperUser && !isMaintainer(ctx);
+}
+
+/** Warum ein Nicht-Maintainer eine Entitaet ohne Besitzer nicht aendert — fuer REST- und MCP-Antworten. */
+export const SYSTEM_OWNED_MESSAGE =
+    'This has no owner: it belongs to the system, and only a maintainer (SLOPDOGS_MAINTAINER_EMAILS) can change it. Copy it to make your own.';
+
 /** Der Sperrgrund einer Entitaet oder null (unabhaengig vom Aufrufer — fuer Maintainer steht `landing` als Hinweis). */
 export function lockOf(k: AclEntity | null | undefined): LockReason | null {
     if (isLandingLocked(k)) return 'landing';
@@ -237,30 +253,28 @@ export function canMutate(k: AclEntity | null, ctx: AuthCtx | undefined): boolea
     if (ctx?.isSuperUser) return true;
     if (!ctx?.user) return false;
     if (!k) return true; // create: any logged-in user may create new
+    if (isCommunityOwned(k)) return isMaintainer(ctx); // no owner → system: only maintainers, never any user
     if (k.ownerId === ctx.user.id) return true;
-    if (isCommunityOwned(k)) return true; // legacy unowned → community-editable
-    const editors = parseList(k.editors);
-    if (editors.includes(ctx.user.id)) return true;
-    return false;
+    return parseList(k.editors).includes(ctx.user.id);
 }
 
 /**
  * OWN: manage the ACL, change visibility, transfer ownership, freeze/unfreeze.
- * Owner and super-user. A community entity (ownerId null) belongs to nobody — its OWN
- * right is the super-user's (8.16): logged-in users keep editing it, but nobody claims it.
+ * Owner and super-user. An entity without owner belongs to the system — its OWN right is the
+ * maintainers' and the super-user's (8.16): no other user claims it or hands it on.
  */
 export function canManageAcl(k: AclEntity, ctx: AuthCtx | undefined): boolean {
     if (isLandingLocked(k)) return isMaintainer(ctx);
     if (ctx?.isSuperUser) return true;
     if (!ctx?.user) return false;
-    if (isCommunityOwned(k)) return false;
+    if (isCommunityOwned(k)) return isMaintainer(ctx);
     return k.ownerId === ctx.user.id;
 }
 
 /** Owner, editors, super-user: they see who else has access (ACL lists, e-mails). */
 export function seesCollaborators(k: AclEntity, ctx: AuthCtx | undefined): boolean {
     if (ctx?.isSuperUser) return true;
-    if (isLandingLocked(k) && isMaintainer(ctx)) return true; // wer die ACL pflegt, sieht sie
+    if ((isLandingLocked(k) || isCommunityOwned(k)) && isMaintainer(ctx)) return true; // wer die ACL pflegt, sieht sie
     if (!ctx?.user) return false;
     if (k.ownerId === ctx.user.id) return true;
     return parseList(k.editors).includes(ctx.user.id);

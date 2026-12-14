@@ -17,6 +17,9 @@ import {
     applyCreateDefaults,
     runView,
     withMyRights,
+    systemOwnedRefuses,
+    SYSTEM_OWNED_MESSAGE,
+    type AclEntity,
 } from '../../mcp/auth/visibility';
 import { LandingKennels } from '../../mcp/auth/landingKennels';
 import { canMutateNode } from '../../mcp/auth/permissions';
@@ -130,7 +133,7 @@ export class ConfigRouteHandler {
         this.seededDelete = seededDelete;
     }
 
-    /** True if subpath==='nodes' and the user can mutate this node (owner / editor / community / super). */
+    /** True if the user can mutate this kennel or node (owner / editor / super; no owner: maintainer). */
     private async canMutateForSubpath(subpath: string, entity: any, req: Request): Promise<boolean> {
         if (subpath === 'nodes' && this.kennelStore) {
             return await canMutateNode(entity, req.ctx, this.kennelStore);
@@ -168,7 +171,14 @@ export class ConfigRouteHandler {
         return true;
     }
 
-    /** Die Antwort auf eine verweigerte Mutation: 404 fuer Nicht-Leser, sonst 403 (auch locked_landing) bzw. 409 (frozen). */
+    /** 403 system_owned: ohne Besitzer aendert nur ein Maintainer (oder der Super-User) — true, wenn geantwortet wurde. */
+    private static sendSystemOwned(res: Response, entity: AclEntity, req: Request): boolean {
+        if (!systemOwnedRefuses(entity, req.ctx)) return false;
+        res.status(403).json({ error: 'system_owned', error_description: SYSTEM_OWNED_MESSAGE });
+        return true;
+    }
+
+    /** Die Antwort auf eine verweigerte Mutation: 404 fuer Nicht-Leser, sonst 403 (auch locked_landing, system_owned) bzw. 409 (frozen). */
     private static sendMutationRefused(res: Response, entity: any, req: Request, id: string, notAllowed: string): void {
         if (!canRead(entity, req.ctx)) {
             res.status(404).json({ error: `Entity mit ID ${id} nicht gefunden` });
@@ -179,6 +189,7 @@ export class ConfigRouteHandler {
             res.status(409).json({ error: 'frozen', error_description: 'Frozen. Unfreeze it first.' });
             return;
         }
+        if (ConfigRouteHandler.sendSystemOwned(res, entity, req)) return;
         res.status(403).json({ error: notAllowed });
     }
 
@@ -421,7 +432,7 @@ export class ConfigRouteHandler {
                 return;
             }
 
-            // Edit-rights check — owner / editors / community / kennel-owner-bypass.
+            // Edit-rights check — owner / editors / super-user; a dog without owner only a maintainer.
             const existing = await controller.getById(String(id));
             if (existing.ok && existing.data) {
                 const allowed = this.kennelStore
@@ -673,6 +684,7 @@ export class ConfigRouteHandler {
             res.status(409).json({ error: 'frozen', error_description: 'Frozen. Unfreeze it first.' });
             return;
         }
+        if (ConfigRouteHandler.sendSystemOwned(res, entity, req)) return;
         res.status(403).json({
             error: 'forbidden',
             error_description: `Not allowed to delete this ${subpath === 'kennels' ? 'kennel' : 'dog'}.`,
