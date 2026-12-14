@@ -65,10 +65,27 @@ export class KeyRunState {
         return state ?? EMPTY_RUN;
     }
 
-    /** Einen benutzten Wert merken — roh, URL-kodiert und JSON-escaped, wie er in Ausgaben auftaucht. */
+    /**
+     * Einen benutzten Wert merken — in den Formen, in denen ein Anbieter ihn spiegeln kann: roh, URL-kodiert (auch mit
+     * kleinen Hex-Ziffern und `+` fuer Leerzeichen), JSON-escaped (auch mit `\/` und `\uXXXX` fuer jedes Sonderzeichen),
+     * HTML-Entities und Base64 (Basic-Auth-Echo).
+     */
     remember(secret: string): void {
         if (typeof secret !== 'string' || secret.length < SCRUB_MIN) return;
-        for (const v of [secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]) this.variants.add(v);
+        const url = encodeURIComponent(secret);
+        const json = JSON.stringify(secret).slice(1, -1);
+        const varianten = [
+            secret,
+            url,
+            url.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+            url.replace(/%20/g, '+'),
+            json,
+            json.replace(/\//g, '\\/'),
+            [...secret].map((c) => (/^[A-Za-z0-9]$/.test(c) ? c : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)).join(''),
+            secret.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+            Buffer.from(secret, 'utf8').toString('base64'),
+        ];
+        for (const v of varianten) if (v.length >= SCRUB_MIN) this.variants.add(v);
         this.ordered = null;
     }
 
@@ -148,7 +165,7 @@ export class KeyRunState {
 const EMPTY_RUN = new KeyRunState();
 
 /** Ein aufgeloester Schluessel — Zeile plus Klartext, nur im Speicher des Laufs. */
-interface ResolvedKey {
+export interface ResolvedKey {
     row: UserKeyRow;
     secret: string;
 }
@@ -161,6 +178,33 @@ export interface KeysOutboundRequest {
     headers: Record<string, string>;
     body?: string;
     timeoutMs: number;
+    /** Abbruch durch den Aufrufer (Base-Dog-Schluessel, Teil 6); keys.fetch setzt keinen. */
+    signal?: AbortSignal;
+}
+
+/** Die Argumente eines Aufrufs in fester Form (URL-Text mit Platzhaltern, Methode, String-Header, String-Body). */
+export interface KeysParsedRequest {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+}
+
+/** Wie ein Abruf mit eingesetzten Schluesseln laufen soll (keys.fetch und Base-Dog-Schluessel teilen ihn). */
+export interface KeysAbrufOptionen {
+    /** Zusaetzlich zur Allowlist jedes Schluessels: auch diese Liste muss den Host erlauben (die Domains des Dogs). */
+    auchErlaubtDurch?: readonly string[];
+    /** Base-Dog-Schluessel: nur Port 443 und keine Zugangsdaten in der URL. */
+    streng?: boolean;
+    /**
+     * Nach allen Ziel-Pruefungen, vor dem Einsetzen: Kontingente buchen. Liefert einen Fehlercode (Abbruch, nichts
+     * gesendet) oder null.
+     */
+    kontingent: () => Promise<string | null>;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    /** Fehlertexte beginnen mit diesem Namen (`keys.fetch`, `schluessel.fetch`). */
+    name: string;
 }
 
 /** Was keys.fetch zurueckgibt (Header gefiltert, Body als Text). */
@@ -205,6 +249,7 @@ export const nodeKeysNetwork: KeysNetwork = {
                         if (options && options.all) cb(null, [{ address, family }]);
                         else cb(null, address, family);
                     },
+                    ...(request.signal ? { signal: request.signal } : {}),
                 },
                 (res) => {
                     const encoding = String(res.headers['content-encoding'] || '').toLowerCase();
@@ -246,7 +291,7 @@ export const nodeKeysNetwork: KeysNetwork = {
 };
 
 /** Ein Fehler von keys.fetch — der Text wird zur Dog-Fehlermeldung und traegt nie einen Wert. */
-class KeysFetchError extends Error {}
+export class KeysFetchError extends Error {}
 
 /**
  * Die Capability `keys`: je Dog-Lauf ein Bundle {fetch, list}, gebunden an den Kontext des Dogs.
@@ -305,72 +350,114 @@ export class KeysCapability {
         const aliases = KeysCapability.aliasesIn(request);
         if (aliases.length === 0)
             throw new KeysFetchError('keys.fetch needs at least one {{key:<alias>}} placeholder — use fetch for calls without a key');
-        KeysCapability.assertNoPlaceholderInHost(request.url);
+        const host = KeysCapability.hostOhnePlatzhalter(request.url, 'keys.fetch');
         if (!this.store.enabled) throw new KeysFetchError('keys_unavailable');
 
-        // 1.+2. Runner-Identitaet, Aliase aufloesen (Memo je Lauf).
+        // 1.+2. Runner-Identitaet, Aliase aufloesen (Memo je Lauf). Mehrere Schluessel je Alias: der aelteste, der den
+        // Ziel-Host erlaubt (KeyStoreService.findRow).
         const resolvedKeys = new Map<string, ResolvedKey>();
-        for (const alias of aliases) resolvedKeys.set(alias, await this.resolve(ctx, run, alias));
+        for (const alias of aliases) resolvedKeys.set(alias, await this.resolve(ctx, run, alias, host));
 
-        // Ersetzen: URL-kodiert in der URL, roh in Header-Werten und Body.
+        // 3.-7. Ziel pruefen, Quota je Key (atomar in der Datenbank), ersetzen, senden, bereinigen.
+        return KeysCapability.abrufMitSchluesseln(this.store, this.network, run, request, resolvedKeys, {
+            name: 'keys.fetch',
+            timeoutMs: KeysCapability.timeoutMs(),
+            kontingent: async () => {
+                for (const { row } of resolvedKeys.values()) {
+                    if (!(await this.store.consumeQuota(row))) return 'quota_exceeded';
+                }
+                return null;
+            },
+        });
+    }
+
+    /**
+     * Der gemeinsame Abruf mit eingesetzten Schluesseln (keys.fetch und Base-Dog-Schluessel, Teil 6): ersetzen
+     * (URL-kodiert in der URL, roh in Header-Werten und Body), nur https, Host gegen die Allowlist JEDES Schluessels (und
+     * `auchErlaubtDurch`), Aufloesung gegen private Netze und gepinnt (kein DNS-Rebinding), Kontingent, keine Umleitung
+     * (der Status kommt zurueck, gefolgt wird nie), Antwort ohne Set-Cookie/Authorization und ohne jeden benutzten Wert.
+     * Jeder Fehlertext ist bereinigt.
+     */
+    static async abrufMitSchluesseln(
+        store: KeyStoreService,
+        network: KeysNetwork,
+        run: KeyRunState,
+        request: KeysParsedRequest,
+        resolvedKeys: ReadonlyMap<string, ResolvedKey>,
+        optionen: KeysAbrufOptionen,
+    ): Promise<KeysFetchResult> {
+        const name = optionen.name;
         const substitute = (text: string, encode: boolean) =>
             text.replace(PLACEHOLDER_RX, (_m, alias: string) => {
-                const secret = resolvedKeys.get(alias)!.secret;
-                return encode ? encodeURIComponent(secret) : secret;
+                const resolved = resolvedKeys.get(alias);
+                if (!resolved) throw new KeysFetchError(`${name}: placeholder for an alias this call does not hold`);
+                return encode ? encodeURIComponent(resolved.secret) : resolved.secret;
             });
         let url: URL;
         try {
             url = new URL(substitute(request.url, true));
-        } catch {
-            throw new KeysFetchError('keys.fetch: invalid url');
+        } catch (err) {
+            if (err instanceof KeysFetchError) throw err;
+            throw new KeysFetchError(`${name}: invalid url`);
         }
-        if (url.protocol !== 'https:') throw new KeysFetchError('keys.fetch: https only');
+        if (url.protocol !== 'https:') throw new KeysFetchError(`${name}: https only`);
+        if (optionen.streng && url.port && url.port !== '443') throw new KeysFetchError(`${name}: only the standard port 443`);
+        if (optionen.streng && (url.username || url.password)) throw new KeysFetchError(`${name}: no credentials in the url`);
 
-        // 3. Zieldomain gegen die Allowlist JEDES Keys; dann die Aufloesung gegen private Netze.
+        // Zieldomain gegen die Allowlist JEDES Keys (und die Domains des Dogs); dann die Aufloesung gegen private Netze.
         const hostname = url.hostname.toLowerCase();
         for (const { row } of resolvedKeys.values()) {
             if (!hostAllowedBy(hostname, KeyStoreService.allowedDomainsOf(row))) throw new KeysFetchError('domain_not_allowed');
         }
+        if (optionen.auchErlaubtDurch && !hostAllowedBy(hostname, optionen.auchErlaubtDurch))
+            throw new KeysFetchError('domain_not_allowed');
         let addresses: string[];
         try {
-            addresses = isIP(hostname) ? [hostname] : await this.network.resolve(hostname);
+            addresses = isIP(hostname) ? [hostname] : await network.resolve(hostname);
         } catch {
-            throw new KeysFetchError('keys.fetch: host not found');
+            throw new KeysFetchError(`${name}: host not found`);
         }
         if (addresses.length === 0 || addresses.some((a) => isPrivateNetworkAddress(a))) throw new KeysFetchError('domain_not_allowed');
 
-        // 4. Quota je Key, atomar in der Datenbank.
-        for (const { row } of resolvedKeys.values()) {
-            if (!(await this.store.consumeQuota(row))) throw new KeysFetchError('quota_exceeded');
+        // Kontingente (Quota je Key, Besucher-Limit), atomar in der Datenbank.
+        // Ein Fehler der Datenbank geht nie mit seinem Text hinaus (er nennt Host und Port des DB-Servers).
+        let kontingent: string | null;
+        try {
+            kontingent = await optionen.kontingent();
+        } catch {
+            kontingent = 'kontingent_fehler';
         }
+        if (kontingent) throw new KeysFetchError(kontingent);
 
-        // 6. (vorgezogen) Die Werte gehoeren ab jetzt zum Scrub des Laufs.
+        // Die Werte gehoeren ab jetzt zum Scrub des Laufs.
         for (const { secret } of resolvedKeys.values()) run.remember(secret);
 
-        // 5. Der Aufruf — Host, Timeout wie die VM, keine Umleitungen.
+        // Der Aufruf — Host, Timeout, keine Umleitungen.
         const headers: Record<string, string> = {};
-        for (const [name, value] of Object.entries(request.headers)) headers[name] = substitute(value, false);
+        for (const [headerName, value] of Object.entries(request.headers)) headers[headerName] = substitute(value, false);
         let response: KeysFetchResult;
         try {
-            response = await this.network.send({
+            response = await network.send({
                 url,
                 address: addresses[0],
                 method: request.method,
                 headers,
                 body: request.body === undefined ? undefined : substitute(request.body, false),
-                timeoutMs: KeysCapability.timeoutMs(),
+                timeoutMs: optionen.timeoutMs,
+                ...(optionen.signal ? { signal: optionen.signal } : {}),
             });
         } catch (err) {
-            // 7. Fehlertext ohne Wert.
-            throw new KeysFetchError(`keys.fetch failed: ${run.scrubText(String((err as Error)?.message ?? err))}`);
+            // Nur eine feste Kategorie — nie der Text des Netz-Stacks: der nennt Adresse und Port (Port-Scan-Orakel) und
+            // koennte Teile der Anfrage tragen.
+            throw new KeysFetchError(`${name} failed: ${KeysCapability.netzFehlerArt(err, optionen.signal)}`);
         }
         const now = new Date();
-        await Promise.all([...resolvedKeys.values()].map(({ row }) => this.store.touch(row.id, now)));
+        await Promise.all([...resolvedKeys.values()].map(({ row }) => store.touch(row.id, now)));
 
         const outHeaders: Record<string, string> = {};
-        for (const [name, value] of Object.entries(response.headers ?? {})) {
-            if (DROPPED_RESPONSE_HEADERS.has(name.toLowerCase())) continue;
-            outHeaders[name.toLowerCase()] = run.scrubText(String(value));
+        for (const [headerName, value] of Object.entries(response.headers ?? {})) {
+            if (DROPPED_RESPONSE_HEADERS.has(headerName.toLowerCase())) continue;
+            outHeaders[headerName.toLowerCase()] = run.scrubText(String(value));
         }
         return { status: response.status, headers: outHeaders, body: run.scrubText(String(response.body ?? '')) };
     }
@@ -390,18 +477,20 @@ export class KeysCapability {
      * Einen Alias aufloesen: zuerst der Runner (seine eigenen Keys), dann ein Key, den der Kennel-Owner
      * diesem Kennel freigegeben hat — sonst der passende Fehler.
      */
-    private async resolve(ctx: VmGlobalCapabilityContext, run: KeyRunState, alias: string): Promise<ResolvedKey> {
+    private async resolve(ctx: VmGlobalCapabilityContext, run: KeyRunState, alias: string, host: string): Promise<ResolvedKey> {
         const runner = this.runnerOf(ctx);
         const grantOwner = this.grantOwnerOf(ctx);
         const decrypted = (row: UserKeyRow | null): ResolvedKey | null => (row ? { row, secret: this.store.decrypt(row) } : null);
         if (runner) {
-            const own = await run.resolveOnce(`${runner}\u0000${alias}`, async () => decrypted(await this.store.findRow(runner, alias)));
+            const own = await run.resolveOnce(`${runner}\u0000${alias}\u0000${host}`, async () =>
+                decrypted(await this.store.findRow(runner, alias, host)),
+            );
             if (own) return own;
         }
         if (grantOwner) {
             const kennel = ctx.kennelLineageId as string;
-            const granted = await run.resolveOnce(`grant\u0000${grantOwner}\u0000${kennel}\u0000${alias}`, async () =>
-                decrypted(await this.store.findGrantedRow(grantOwner, alias, kennel)),
+            const granted = await run.resolveOnce(`grant\u0000${grantOwner}\u0000${kennel}\u0000${alias}\u0000${host}`, async () =>
+                decrypted(await this.store.findGrantedRow(grantOwner, alias, kennel, host)),
             );
             if (granted) return granted;
         }
@@ -409,12 +498,9 @@ export class KeysCapability {
     }
 
     /** Die Argumente des Dogs in eine feste Form: URL-Text, Methode, String-Header, String-Body. */
-    private static parseRequest(
-        rawUrl: unknown,
-        rawOpts: unknown,
-    ): { url: string; method: string; headers: Record<string, string>; body?: string } {
+    static parseRequest(rawUrl: unknown, rawOpts: unknown, name = 'keys.fetch'): KeysParsedRequest {
         if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 8192)
-            throw new KeysFetchError('keys.fetch: url must be a string');
+            throw new KeysFetchError(`${name}: url must be a string`);
         const opts = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {}) as Record<string, unknown>;
         const method = typeof opts.method === 'string' && /^[A-Za-z]{1,16}$/.test(opts.method) ? opts.method.toUpperCase() : 'GET';
         const headers: Record<string, string> = {};
@@ -430,11 +516,31 @@ export class KeysCapability {
             body = JSON.stringify(opts.body);
             if (!headers['content-type']) headers['content-type'] = 'application/json';
         }
-        if (body !== undefined && body.length > MAX_REQUEST_BODY) throw new KeysFetchError('keys.fetch: body too large');
+        if (body !== undefined && body.length > MAX_REQUEST_BODY) throw new KeysFetchError(`${name}: body too large`);
         return { url: rawUrl, method, headers, ...(body !== undefined ? { body } : {}) };
     }
 
-    private static aliasesIn(request: { url: string; headers: Record<string, string>; body?: string }): string[] {
+    /** Die Art eines Netzfehlers ohne Adresse, Port oder Text: timeout, aborted, response_too_large, tls_error, network_error. */
+    static netzFehlerArt(err: unknown, signal?: AbortSignal): string {
+        if (signal?.aborted) return 'aborted';
+        const e = err as { name?: unknown; code?: unknown; message?: unknown } | null;
+        const code = typeof e?.code === 'string' ? e.code : '';
+        const message = typeof e?.message === 'string' ? e.message : '';
+        if (e?.name === 'AbortError' || code === 'ETIMEDOUT' || /^timeout after \d+ ms$/.test(message)) return 'timeout';
+        if (/^response larger than \d+ bytes$/.test(message)) return 'response_too_large';
+        if (/^(ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED)/.test(code)) return 'tls_error';
+        return 'network_error';
+    }
+
+    /** Wie oft ein Platzhalter (gleich welcher Alias) in URL, Kopfzeilen-Werten und Body steht. */
+    static platzhalterAnzahl(request: KeysParsedRequest): number {
+        let n = 0;
+        for (const text of [request.url, ...Object.values(request.headers), request.body ?? ''])
+            n += [...text.matchAll(PLACEHOLDER_RX)].length;
+        return n;
+    }
+
+    static aliasesIn(request: KeysParsedRequest): string[] {
         const found = new Set<string>();
         for (const text of [request.url, ...Object.values(request.headers), request.body ?? '']) {
             for (const m of text.matchAll(PLACEHOLDER_RX)) found.add(m[1]);
@@ -442,20 +548,24 @@ export class KeysCapability {
         return [...found];
     }
 
-    /** Ein Platzhalter im Host-Teil wuerde den Wert in DNS-Anfragen tragen — verboten. */
-    private static assertNoPlaceholderInHost(rawUrl: string): void {
+    /**
+     * Ein Platzhalter im Host-Teil wuerde den Wert in DNS-Anfragen tragen — verboten. Liefert den Ziel-Host (ohne Wert),
+     * nach dem die Aufloesung unter mehreren Schluesseln waehlt.
+     */
+    static hostOhnePlatzhalter(rawUrl: string, name: string): string {
         let probe: URL;
         try {
             probe = new URL(rawUrl.replace(PLACEHOLDER_RX, 'keyplaceholder'));
         } catch {
-            throw new KeysFetchError('keys.fetch: invalid url');
+            throw new KeysFetchError(`${name}: invalid url`);
         }
         if (/keyplaceholder/.test(`${probe.username}${probe.password}${probe.host}`)) {
-            throw new KeysFetchError('keys.fetch: {{key:…}} is not allowed in the host part of the url');
+            throw new KeysFetchError(`${name}: {{key:…}} is not allowed in the host part of the url`);
         }
+        return probe.hostname.toLowerCase();
     }
 
-    private static timeoutMs(): number {
+    static timeoutMs(): number {
         return Number(envFirst('SLOPDOGS_VM_TIMEOUT_MS', 'DATADOGS_VM_TIMEOUT_MS')) || 10_000;
     }
 }

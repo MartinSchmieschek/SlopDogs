@@ -7,7 +7,7 @@
 // Gruppiert wird je Baustein: alle google-Anforderungen sind EINE Verbindung (die Rechte vereinigt), apiKey je Alias.
 import { anmeldungenOf } from '@martinschmieschek/slopdogs-core';
 import type { DogPackage } from '../BaseDogPacks';
-import { hostAllowedBy, type KeyStoreService } from '../KeyStoreService';
+import { domainGedeckt, type KeyStoreService, type KeyView } from '../KeyStoreService';
 import { GoogleRechte } from '../verbindungen/GoogleOAuth';
 import type { GoogleVerbindungen } from '../verbindungen/GoogleVerbindungen';
 
@@ -47,8 +47,10 @@ export type AnforderungsStand = Anforderung & {
     fehlendeRechte?: string[];
     /** google: das verbundene Konto. */
     kontoMail?: string | null;
-    /** apiKey: Domains, die der vorhandene Key nicht abdeckt (Hinweis, erfuellt bleibt true). */
+    /** apiKey: Domains, die keiner der vorhandenen Keys abdeckt (Hinweis, erfuellt bleibt true). */
     fehlendeDomains?: string[];
+    /** apiKey (Teil 6): die eigenen Schluessel unter dem Alias, maskiert, aelteste zuerst (so waehlt der Lauf). */
+    schluessel?: KeyView[];
 };
 
 /** Was die Account-Seite, GET /api/anmeldungen und list_keys zeigen. Nie ein Token, nie ein Refresh-Token. */
@@ -130,7 +132,8 @@ export class AnmeldungsKatalog {
 
     /**
      * Der Stand fuer einen Aufrufer. Anonym: nur die Anforderungen. Angemeldet: erfuellt je Anforderung — google,
-     * wenn die eigene Verbindung alle Rechte traegt; apiKey, wenn ein eigener Key mit dem Alias da ist.
+     * wenn die eigene Verbindung alle Rechte traegt; apiKey, wenn ein eigener Key mit dem Alias da ist (Teil 6: dazu die Liste
+     * der eigenen Schluessel unter dem Alias).
      */
     async auskunftFuer(
         userId: string | null,
@@ -153,11 +156,14 @@ export class AnmeldungsKatalog {
                     kontoMail: verbindung?.kontoMail ?? null,
                 };
             }
-            const key = keys.find((k) => k.alias === a.alias);
+            const eigene = keys.filter((k) => k.alias === a.alias);
             return {
                 ...AnmeldungsKatalog.kopie(a),
-                erfuellt: !!key,
-                ...(key ? { fehlendeDomains: a.domains.filter((d) => !AnmeldungsKatalog.deckt(key.allowedDomains, d)) } : {}),
+                erfuellt: eigene.length > 0,
+                ...(eigene.length > 0
+                    ? { fehlendeDomains: a.domains.filter((d) => !eigene.some((k) => domainGedeckt(k.allowedDomains, d))) }
+                    : {}),
+                schluessel: eigene,
             };
         });
         return {
@@ -179,12 +185,6 @@ export class AnmeldungsKatalog {
                 },
             },
         };
-    }
-
-    /** Deckt die Allowlist eines Keys diese Domain? Eine Wildcard nur durch dieselbe Wildcard. */
-    private static deckt(erlaubt: string[], domain: string): boolean {
-        if (erlaubt.includes(domain)) return true;
-        return !domain.startsWith('*.') && hostAllowedBy(domain, erlaubt);
     }
 
     private static kopie(a: Anforderung): Anforderung {

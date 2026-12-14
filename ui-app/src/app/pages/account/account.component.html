@@ -214,8 +214,13 @@
                         @for (x of r.fehlendeDomains; track x) { <span class="sd-data">{{ x }}</span>{{ $last ? '' : ', ' }} }
                       </p>
                     }
+                    @if (r.schluessel?.length) {
+                      <p class="req__what sd-small sd-muted">{{ r.schluessel!.length }} own {{ r.schluessel!.length === 1 ? 'key' : 'keys' }}
+                        under <span class="sd-data">{{ r.alias }}</span>@if (sharedWithVisitors(r)) { · shared with visitors }
+                      </p>
+                    }
                     <div class="req__actions">
-                      <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="r.erfuellt === false" (click)="setKeyFor(r)">Set key</button>
+                      <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="r.erfuellt === false" (click)="setKeyFor(r)">{{ r.schluessel?.length ? 'Add key' : 'Set key' }}</button>
                     </div>
                   }
 
@@ -252,20 +257,29 @@
             @default {
               <div class="head">
                 <p class="sd-small sd-muted">Each key goes only to the domains you allow. Only its last four characters are ever shown.</p>
-                <button type="button" class="sd-btn sd-btn--primary" (click)="keyFormOpen.set(true)">+ Add key</button>
+                <button type="button" class="sd-btn sd-btn--primary" (click)="openKeyForm()">+ Add key</button>
               </div>
               @if (keyError()) { <sd-banner [text]="keyError()!" /> }
-              <div role="list" aria-label="Keys">
-                @for (k of keys(); track k.alias; let i = $index) {
-                  <sd-key-row [key]="k" [index]="i" [busy]="keyBusy() === k.alias" (remove)="deleteKey($event)" />
-                } @empty {
-                  <p class="empty">No keys yet.</p>
-                }
-              </div>
+              @for (g of keyGroups(); track g.alias) {
+                <section class="kgroup" [attr.aria-label]="'Keys for ' + g.alias">
+                  <div class="kgroup__head">
+                    <h4 class="kgroup__title"><span class="sd-data">{{ g.alias }}</span> <span class="sd-muted sd-small">{{ g.keys.length }} {{ g.keys.length === 1 ? 'key' : 'keys' }}</span></h4>
+                    <button type="button" class="sd-btn sd-btn--sm" (click)="addKeyTo(g.alias)">+ Add key</button>
+                  </div>
+                  @if (g.keys.length > 1) { <p class="sd-small sd-muted kgroup__hint">Runs use the first key that fits.</p> }
+                  <div role="list" [attr.aria-label]="'Keys for ' + g.alias">
+                    @for (k of g.keys; track k.id; let i = $index) {
+                      <sd-key-row [key]="k" [index]="i" [busy]="keyBusy() === k.id" (remove)="deleteKey($event)" (edit)="editKey($event)" />
+                    }
+                  </div>
+                </section>
+              } @empty {
+                <p class="empty">No keys yet.</p>
+              }
             }
           }
         </section>
-        <sd-key-form [open]="keyFormOpen()" (closed)="keyFormOpen.set(false)" (saved)="onKeySaved($event)" />
+        <sd-key-form [open]="keyFormOpen()" [preset]="keyPreset()" (closed)="keyFormOpen.set(false)" (saved)="onKeySaved($event)" />
       }
 
       @case ('files') {

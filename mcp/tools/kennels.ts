@@ -161,6 +161,18 @@ function spurenReport(task: unknown, nodes: unknown, dogIds: unknown) {
  * Jeder ergaenzte Dog traegt einen englischen Knoten-Kommentar (warum er da ist, wozu er dient),
  * damit die Spuren ihn nicht als unkommentiert melden -- Kommentare des Agenten bleiben unangetastet.
  */
+/**
+ * Teil 6 (H1): Wer einen Kennel anlegt und sein Besitzer ist, bestaetigt damit die Besucher-Schluessel. Legt der
+ * Super-User fuer jemand anderen an, bestaetigt niemand — der Besitzer tut es selbst (update_kennel).
+ */
+function mitBesucherBestaetigung<T extends { ownerId?: string | null }>(
+    input: T,
+    ctx: AuthCtx | undefined,
+): T & { besucherSchluesselVon: string | null } {
+    const selbst = ctx?.user?.id ?? null;
+    return { ...input, besucherSchluesselVon: selbst && input.ownerId === selbst ? selbst : null };
+}
+
 export class PflichtEltern {
     readonly dogIds: string[];
     private readonly ergaenzungen: Array<{ id: string; requiredBy: string[]; purpose?: string }>;
@@ -600,7 +612,10 @@ export function getKennelTools(): ToolDef[] {
                 const offending = await firstUnreferenceableDog(args.dogIds, ctx, deps);
                 if (offending) return fail(offending);
                 const pflicht = new PflichtEltern(Array.isArray(args.dogIds) ? args.dogIds : [], deps.baseDogsList);
-                const input = applyCreateDefaults({ ...args, dogIds: pflicht.dogIds, nodes: pflicht.kommentiere(args.nodes) }, ctx);
+                const input = mitBesucherBestaetigung(
+                    applyCreateDefaults({ ...args, dogIds: pflicht.dogIds, nodes: pflicht.kommentiere(args.nodes) }, ctx),
+                    ctx,
+                );
                 const result = await deps.kennelsController.create(input);
                 if (!result.ok) return fail(result.error ?? 'create failed');
                 const d = result.data as any;
@@ -744,6 +759,13 @@ export function getKennelTools(): ToolDef[] {
                     defaultQuery: { type: 'object', additionalProperties: { type: 'string' } },
                     defaultBody: {},
                     visibility: { type: 'string', enum: [...VISIBILITIES] },
+                    besucherSchluessel: {
+                        type: 'boolean',
+                        enum: [true],
+                        description:
+                            "owner only: confirm that base dogs in this kennel may use your keys shared for visitors (set_key nutzung 'besucher'). " +
+                            'Any update by the owner confirms too; a transfer of the kennel clears it. Editors keep it: base dogs an editor adds use the confirmed visitor keys too, up to their daily limit.',
+                    },
                     ...RESULT_CACHE_TTL_FIELD,
                     ...KENNEL_TRACE_FIELDS,
                 },
@@ -774,7 +796,16 @@ export function getKennelTools(): ToolDef[] {
                     deps.baseDogsList,
                 );
                 const nodes = pflicht.kommentiere(args.nodes !== undefined ? args.nodes : existing.data.nodes);
-                const result = await deps.kennelsController.save({ ...args, id, dogIds: pflicht.dogIds, nodes } as any);
+                // Teil 6 (H1): speichert der Besitzer selbst, bestaetigt er die Besucher-Schluessel; sonst nie.
+                const { besucherSchluessel: schalter, ...rest } = args;
+                const besitzer = (existing.data as { ownerId?: string | null }).ownerId ?? null;
+                const selbst = ctx?.user?.id ?? null;
+                if (schalter !== undefined && schalter !== true) return fail('besucherSchluessel only takes true (confirm)');
+                if (schalter === true && !(besitzer && selbst === besitzer)) {
+                    return fail('Only the owner may confirm visitor keys for this kennel');
+                }
+                const bestaetigung = besitzer && selbst === besitzer ? { besucherSchluesselVon: besitzer } : {};
+                const result = await deps.kennelsController.save({ ...rest, id, dogIds: pflicht.dogIds, nodes, ...bestaetigung } as any);
                 if (!result.ok) return fail(result.error ?? 'update failed');
                 const d = result.data as any;
                 return ok({
@@ -1301,7 +1332,7 @@ async function buildKennel(args: Record<string, any>, ctx: AuthCtx, deps: ToolDe
             );
         }
         kennelInput.nodes = pflicht.kommentiere(kennelInput.nodes);
-        const kennelWithDefaults = applyCreateDefaults(kennelInput, ctx);
+        const kennelWithDefaults = mitBesucherBestaetigung(applyCreateDefaults(kennelInput, ctx), ctx);
         const kennelResult = await deps.kennelsController.create(kennelWithDefaults);
         if (!kennelResult.ok) {
             await rollback(`create_kennel failed: ${kennelResult.error}`);

@@ -1,10 +1,36 @@
 /**
  * Smoke-Test fuer Runde-3-Hunde.
  * Run: npx ts-node scripts/test-round3-dogs.ts
+ *
+ * NASA APOD und CoinGecko brauchen seit Teil 6 einen Nutzer-Schluessel (keine Server-Env, kein DEMO_KEY). Ohne
+ * Schluessel werden sie uebersprungen. Fuer einen lokalen Lauf: SMOKE_NASA_KEY bzw. SMOKE_COINGECKO_KEY setzen — der
+ * Wert bleibt in diesem Prozess und geht nur an die Domain des Dogs.
  */
 export {};
 
-type TestResult = { name: string; ok: boolean; summary?: string; error?: string };
+type TestResult = { name: string; ok: boolean; skipped?: boolean; summary?: string; error?: string };
+
+/** Ein Schluessel-Objekt wie im Lauf, nur lokal: setzt `{{key:<alias>}}` ein und ruft nur `domain` (https). */
+function lokalerSchluessel(alias: string, wert: string | undefined, domain: string) {
+    if (!wert) return undefined;
+    const platzhalter = `{{key:${alias}}}`;
+    return {
+        art: 'apiKey' as const,
+        alias,
+        herkunft: 'eigener' as const,
+        fingerabdruck: 'smoke',
+        fetch: async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
+            const ziel = new URL(url.split(platzhalter).join(encodeURIComponent(wert)));
+            if (ziel.protocol !== 'https:' || ziel.hostname !== domain) throw new Error(`smoke: only https://${domain}`);
+            const headers = Object.fromEntries(Object.entries(init.headers ?? {}).map(([k, v]) => [k, v.split(platzhalter).join(wert)]));
+            return fetch(ziel, { method: init.method, headers, body: init.body, redirect: 'manual' });
+        },
+    };
+}
+
+function uebersprungen(name: string, env: string): TestResult {
+    return { name, ok: true, skipped: true, summary: `skipped — needs a user key (set ${env} for a local run)` };
+}
 
 async function run<T>(name: string, fn: () => Promise<T>, summarize: (v: T) => string): Promise<TestResult> {
     const started = Date.now();
@@ -42,12 +68,15 @@ async function main() {
             (r) => `url=${r.url}`,
         ),
     );
+    const nasa = lokalerSchluessel('nasa', process.env.SMOKE_NASA_KEY, 'api.nasa.gov');
     results.push(
-        await run(
-            'NasaApod',
-            () => getNasaApod(),
-            (r) => `${r.date}: "${r.title}" (${r.mediaType})`,
-        ),
+        nasa
+            ? await run(
+                  'NasaApod',
+                  () => getNasaApod(undefined, undefined, nasa),
+                  (r) => `${r.date}: "${r.title}" (${r.mediaType})`,
+              )
+            : uebersprungen('NasaApod', 'SMOKE_NASA_KEY'),
     );
 
     // --- Name-Insights ---
@@ -195,34 +224,39 @@ async function main() {
 
     // --- Crypto ---
     const { queryCoinGecko } = await import('@martinschmieschek/slopdogs-dogs-crypto');
-    results.push(
-        await run(
+    const gecko = lokalerSchluessel('coingecko', process.env.SMOKE_COINGECKO_KEY, 'api.coingecko.com');
+    type Gecko = Awaited<ReturnType<typeof queryCoinGecko>>;
+    const geckoFaelle: Array<[string, () => Promise<Gecko>, (r: Gecko) => string]> = [
+        [
             'CoinGecko price btc+eth',
-            () => queryCoinGecko('price', 'bitcoin,ethereum', 'usd,eur'),
+            () => queryCoinGecko('price', 'bitcoin,ethereum', 'usd,eur', undefined, undefined, undefined, undefined, gecko),
             (r) => `btc.usd=${(r.data as any)?.bitcoin?.usd}, eth.eur=${(r.data as any)?.ethereum?.eur}`,
-        ),
-    );
-    results.push(
-        await run(
+        ],
+        [
             'CoinGecko trending',
-            () => queryCoinGecko('trending'),
+            () => queryCoinGecko('trending', undefined, undefined, undefined, undefined, undefined, undefined, gecko),
             (r) => `${((r.data as any)?.coins ?? []).length} trending coins`,
-        ),
-    );
-    results.push(
-        await run(
+        ],
+        [
             'CoinGecko coin(bitcoin)',
-            () => queryCoinGecko('coin', 'bitcoin'),
+            () => queryCoinGecko('coin', 'bitcoin', undefined, undefined, undefined, undefined, undefined, gecko),
             (r) => `name=${(r.data as any)?.name}, symbol=${(r.data as any)?.symbol}, rank=${(r.data as any)?.market_cap_rank}`,
-        ),
-    );
+        ],
+    ];
+    for (const [name, fn, summarize] of geckoFaelle) {
+        results.push(gecko ? await run(name, fn, summarize) : uebersprungen(name, 'SMOKE_COINGECKO_KEY'));
+    }
 
     // --- Summary ---
     console.log('\n========== TEST RESULTS (Runde 3) ==========\n');
     let passed = 0;
     let failed = 0;
+    let skipped = 0;
     for (const r of results) {
-        if (r.ok) {
+        if (r.skipped) {
+            skipped++;
+            console.log(`  [SKIP] ${r.name.padEnd(32)}  ${r.summary ?? ''}`);
+        } else if (r.ok) {
             passed++;
             console.log(`  [OK]   ${r.name.padEnd(32)}  ${r.summary ?? ''}`);
         } else {
@@ -230,7 +264,7 @@ async function main() {
             console.log(`  [FAIL] ${r.name.padEnd(32)}  ${r.error ?? ''}`);
         }
     }
-    console.log(`\n${passed}/${results.length} passed, ${failed} failed.\n`);
+    console.log(`\n${passed}/${results.length - skipped} passed, ${failed} failed, ${skipped} skipped (no key).\n`);
     if (failed > 0) process.exitCode = 1;
 }
 

@@ -92,7 +92,7 @@ The greeting is for the **opening**, not every turn.
 
 **Access (ACL):** `grant_access`, `revoke_access`, `release_ownership`, `list_collaborators`, `freeze_entity`, `unfreeze_entity`. See the visibility section below for who can call what.
 
-**Keys:** `set_key`, `list_keys` (masked), `delete_key` — no tool reads a key back. Agents may set keys, never read them; dogs use `keys.fetch` with `{{key:alias}}` (see "Keys" below).
+**Keys:** `set_key` (several per alias: `neu`, `id`; `nutzung`, `tageslimitBesucher`), `list_keys` (masked), `delete_key` — no tool reads a key back. Agents may set keys, never read them; dogs use `keys.fetch` with `{{key:alias}}` (see "Keys" below).
 
 <!-- dateien -->
 **Your files (Google Drive):** `dateien_liste`, `dateien_ablegen` (base64, up to 3 MB; `ersetzeId`, `freigeben`), `dateien_hochladen_adresse` (one-time PUT address, up to 25 MB, 10 minutes), `dateien_freigeben` (`an: true|false`), `dateien_loeschen` (Drive trash). They act as the signed-in user with **their own** Google connection (scope `drive.file`, folder "SlopDogs") — never anyone else's; without a connection, or when it expired (`verbindung_ungueltig`; in Google's test mode after 7 days), the error carries the connect link. A shared file has a public address `https://…/f/<random id>` that anyone can load without login — it is also shared in Drive itself, so `/f/` keeps working when the owner's Google connection expires (uploading, deleting and sharing still need it; from 24 h before the expected expiry the `dateien_*` answers carry a reconnect link) — use it as `<img src>`, audio or video source on kennel pages. Images, audio, video and text show inline; PDF, HTML, SVG, scripts and unknown types are download only. Unsharing makes `/f/` answer 404 at once. Kennel runs only **read** files (`base:DriveDateienRetriever`: list, metadata, text up to 1 MB) and only when every own dog in the kennel is the runner's; they never write, delete or share.
@@ -699,9 +699,21 @@ return JSON.parse(r.body);
   substitutes it behind the worker membrane; the dog never sees the value, and any echo of it comes back as
   `[redacted:key]` — in the response, waves, snapshots, errors and logs.
 - Only the key's `allowedDomains` (exact host or `*.example.com`), https only, no private networks, no
-  redirects (a 3xx comes back as status). Errors: `keys_unavailable`, `key_not_found:<alias>`,
+  redirects (a 3xx comes back as status). A network failure only says its kind (`timeout`, `tls_error`,
+  `network_error`, …), never address or port. Errors: `keys_unavailable`, `key_not_found:<alias>`,
   `domain_not_allowed`, `quota_exceeded`, `key_undecryptable:<alias>`.
-- **Whose key?** Always the keys of whoever **runs** the kennel — never the kennel owner's. Anonymous runs and
+- **Several keys per alias:** `set_key {…, neu: true}` adds another, `set_key {alias, id, …}` changes exactly one
+  (only the fields given), `delete_key {alias, id}` removes one; `list_keys` shows `schluesselJeAlias`. `keys.fetch`
+  takes the oldest of your keys whose domains allow the target host.
+- **Base dogs with a key** (BirdRetriever `ebird`, CoinGeckoRetriever `coingecko`, FoodPornRetriever `youtube`,
+  Bloodhound Route/Isochrone `ors`, NasaApodRetriever `nasa`, WebcamRetriever `windy`): there is no server key. The
+  run uses (1) the runner's own key, (2) else a key the **kennel owner** marked `nutzung: 'besucher'` — only in
+  kennels he owns and confirmed (creating or saving it himself, or `update_kennel {id, besucherSchluessel: true}`;
+  a transfer clears it), only at the head version, up to `tageslimitBesucher` calls per day (midnight
+  Europe/Berlin; default 500, `0` = explicitly unlimited), (3) else the dog fails with `schluessel_fehlt:<alias>`.
+  Anonymous visitors start at (2). To make a public kennel with such a dog work for visitors, its owner sets
+  `set_key {alias, secret, allowedDomains, nutzung: 'besucher'}` (500 calls/day unless `tageslimitBesucher` says otherwise).
+- **Whose key in `keys.fetch`?** Always the keys of whoever **runs** the kennel — never the kennel owner's. Anonymous runs and
   the dev super-user have none (`keys_unavailable`); a foreign dog you may only run, not read, gets none of
   yours. `keys.list()` returns your aliases, `last4` and domains.
 - **Public kennels with the owner's key:** only by opt-in — `set_key {…, kennelGrants: ['<your-kennel-id>'],

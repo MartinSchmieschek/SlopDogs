@@ -1,3 +1,5 @@
+import type { IUserKey } from './user-key.model';
+
 /** What one dog wants from a sign-in or key (GET /api/anmeldungen). */
 export interface IAnmeldungVerlangtVon {
   dog: string;
@@ -26,6 +28,8 @@ export interface IAnmeldungApiKey extends IAnmeldungBasis {
   alias: string;
   domains: string[];
   fehlendeDomains?: string[];
+  /** The signed-in user's own keys under this alias. */
+  schluessel?: IUserKey[];
 }
 
 export type IAnmeldungAnforderung = IAnmeldungGoogle | IAnmeldungApiKey;

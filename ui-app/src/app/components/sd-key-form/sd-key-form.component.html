@@ -1,7 +1,7 @@
-<sd-drawer [open]="open()" [width]="480" label="Add a key" initialSnap="full" (closed)="closed.emit()">
+<sd-drawer [open]="open()" [width]="480" [label]="title()" initialSnap="full" (closed)="closed.emit()">
   <div drawer-head>
     <p class="sd-kicker kick">keys</p>
-    <p class="sd-h1">Add a key</p>
+    <p class="sd-h1">{{ title() }}</p>
   </div>
 
   <form class="form" autocomplete="off" (submit)="$event.preventDefault(); submit()">
@@ -13,25 +13,25 @@
       <label class="sd-label" for="sd-kf-alias">Alias</label>
       <input id="sd-kf-alias" class="sd-field" spellcheck="false" placeholder="openweather" [value]="alias()"
         (input)="alias.set($any($event.target).value)" [attr.aria-invalid]="!!(aliasHint() || errors().alias)"
-        aria-describedby="sd-kf-alias-h" [disabled]="saving()" />
+        aria-describedby="sd-kf-alias-h" [disabled]="saving() || aliasLocked()" />
       <span id="sd-kf-alias-h" class="sd-hint" [class.sd-hint--error]="!!(aliasHint() || errors().alias)">
         @if (aliasHint() || errors().alias) {
           {{ aliasHint() || errors().alias }}
         } @else if (alias().trim()) {
           In a dog: <span class="sd-data">{{ aliasRef() }}</span>
         } @else {
-          Lowercase letters, digits, _ and -. The same alias replaces the old key.
+          Lowercase letters, digits, _ and -. An alias can hold several keys.
         }
       </span>
     </div>
 
     <div class="f">
-      <label class="sd-label" for="sd-kf-secret">Value</label>
+      <label class="sd-label" for="sd-kf-secret">{{ mode() === 'edit' ? 'New value (optional)' : 'Value' }}</label>
       <input id="sd-kf-secret" class="sd-field sd-field--code" type="password" autocomplete="new-password" spellcheck="false"
         [value]="secret()" (input)="secret.set($any($event.target).value)"
         [attr.aria-invalid]="!!(secretHint() || errors().secret)" aria-describedby="sd-kf-secret-h" [disabled]="saving()" />
       <span id="sd-kf-secret-h" class="sd-hint" [class.sd-hint--error]="!!(secretHint() || errors().secret)">
-        {{ secretHint() || errors().secret || 'Shown once. Never again.' }}
+        {{ secretHint() || errors().secret || (mode() === 'edit' ? 'Leave empty to keep the current value.' : 'Shown once. Never again.') }}
       </span>
     </div>
 
@@ -53,6 +53,29 @@
         {{ errors().domains || 'The key only goes to these hosts. Enter or comma adds one; *.example.com for subdomains.' }}
       </span>
     </div>
+
+    <fieldset class="f use">
+      <legend class="sd-label">Use</legend>
+      <label class="radio"><input type="radio" name="sd-kf-use" value="nur_ich" [checked]="nutzung() === 'nur_ich'"
+        (change)="nutzung.set('nur_ich')" [disabled]="saving()" /> Only me</label>
+      <label class="radio"><input type="radio" name="sd-kf-use" value="besucher" [checked]="nutzung() === 'besucher'"
+        (change)="nutzung.set('besucher')" [disabled]="saving()" /> Also visitors of my kennels</label>
+      <span class="sd-hint">When someone else — signed in or not — runs a kennel you own, base dogs may use this key. Their own key always comes first. Never used in kennels you don't own.</span>
+      @if (nutzung() === 'besucher') {
+        <label class="sd-label q" for="sd-kf-limit">Daily limit for visitors</label>
+        <input id="sd-kf-limit" class="sd-field sd-field--code" inputmode="numeric" placeholder="500" [value]="limit()"
+          (input)="limit.set($any($event.target).value)" [attr.aria-invalid]="!!errors().limit" aria-describedby="sd-kf-limit-h"
+          [disabled]="saving() || unlimited()" />
+        <span id="sd-kf-limit-h" class="sd-hint" [class.sd-hint--error]="!!errors().limit">
+          {{ errors().limit || 'Default 500 calls per day. Resets at midnight (Berlin time).' }}
+        </span>
+        <label class="radio"><input type="checkbox" [checked]="unlimited()" (change)="unlimited.set($any($event.target).checked)"
+          [disabled]="saving()" /> No daily limit (visitors can use it without cap)</label>
+        @if (unlimited()) {
+          <span class="sd-small warn" role="alert">Anyone who opens your kennels can use this key without limit — you pay.</span>
+        }
+      }
+    </fieldset>
 
     <div class="f grants">
       <button type="button" class="fold" [attr.aria-expanded]="grantsOpen()" (click)="grantsOpen.set(!grantsOpen())">
@@ -85,7 +108,7 @@
 
     <footer class="foot">
       <button type="submit" class="sd-btn sd-btn--primary" [disabled]="saving()" [attr.aria-busy]="saving()">
-        {{ saving() ? 'Saving…' : 'Save key' }}</button>
+        {{ saving() ? 'Saving…' : mode() === 'edit' ? 'Save changes' : 'Save key' }}</button>
       <button type="button" class="sd-btn" [disabled]="saving()" (click)="closed.emit()">Cancel</button>
     </footer>
   </form>

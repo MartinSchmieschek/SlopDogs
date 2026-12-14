@@ -154,6 +154,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         // Ergebnis-Cache (E6): Sekunden und Schalter fuer unendlich — fehlen sie (heal, Dogs), bleibt die Zeile, wie sie ist.
         if (d.resultCacheTtlSec !== undefined) updateData.resultCacheTtlSec = d.resultCacheTtlSec;
         if (d.resultCacheInfinite !== undefined) updateData.resultCacheInfinite = Boolean(d.resultCacheInfinite);
+        if (d.besucherSchluesselVon !== undefined) updateData.besucherSchluesselVon = d.besucherSchluesselVon;
         if (d.createdAt !== undefined) updateData.createdAt = d.createdAt;
         if (d.updatedAt !== undefined) updateData.updatedAt = d.updatedAt;
 
@@ -230,6 +231,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 frozen: Boolean(row.frozen),
                 resultCacheTtlSec: row.resultCacheTtlSec ?? null,
                 resultCacheInfinite: Boolean(row.resultCacheInfinite),
+                besucherSchluesselVon: row.besucherSchluesselVon ?? null,
                 lineageId: row.lineageId,
                 parentId: row.parentId,
                 displayName: row.displayName,
@@ -576,6 +578,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 frozen: Boolean(r.frozen),
                 resultCacheTtlSec: r.resultCacheTtlSec ?? null,
                 resultCacheInfinite: Boolean(r.resultCacheInfinite),
+                besucherSchluesselVon: r.besucherSchluesselVon ?? null,
                 lineageId: r.lineageId,
                 parentId: r.parentId,
                 displayName: r.displayName,
@@ -831,6 +834,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             frozen: Boolean(r.frozen),
             resultCacheTtlSec: r.resultCacheTtlSec ?? null,
             resultCacheInfinite: Boolean(r.resultCacheInfinite),
+            besucherSchluesselVon: r.besucherSchluesselVon ?? null,
             createdAt: r.createdAt ?? null,
             updatedAt: r.updatedAt ?? null,
             serializedDogConfig: r.serializedDogConfig,
@@ -884,6 +888,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                     frozen: Boolean(r.frozen),
                     resultCacheTtlSec: r.resultCacheTtlSec ?? null,
                     resultCacheInfinite: Boolean(r.resultCacheInfinite),
+                    besucherSchluesselVon: r.besucherSchluesselVon ?? null,
                     updatedAt: r.updatedAt ?? null,
                 };
             })

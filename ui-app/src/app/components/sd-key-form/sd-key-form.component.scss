@@ -59,6 +59,23 @@
   }
 }
 
+.use {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.radio {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  cursor: pointer;
+}
+
 .q {
   margin-top: var(--s2);
 }
@@ -72,4 +89,11 @@
   padding: var(--s3) var(--s4);
   border-top: 2px solid var(--ink);
   background: var(--paper-2);
+}
+
+.warn {
+  padding: var(--s1) var(--s2);
+  background: var(--warn-soft);
+  border-left: 2px solid var(--warn-ink);
+  color: var(--ink);
 }

@@ -63,6 +63,7 @@ import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-da
 import { MyPagesTests } from './test/startup/myPagesTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
 import { AnmeldungTests } from './test/startup/anmeldungTests';
+import { SchluesselTests } from './test/startup/schluesselTests';
 import { DateienTests } from './test/startup/dateienTests';
 import { OhneDriveTests } from './test/startup/ohneDrive/ohneDriveTests';
 import type { IUserPageStore } from './store/IUserPageStore';
@@ -278,6 +279,15 @@ export class StartupTest {
 
             // Anmeldung als Baustein: Katalog, Verbinden (Google-Attrappe), Verbindungsobjekt, Kennel-Lauf, Ergebnis-Cache, Trennen.
             await new AnmeldungTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // Teil 6: Base-Dogs deklarieren ihre Schluessel — mehrere je Alias, Nutzung, Besucher-Limit, Aufloesung im Lauf, kein Klartext.
+            await new SchluesselTests((name, passed, error) => this.addResult(name, passed, error), {
                 nodesStore,
                 kennelsController: kennelsController as KennelController,
                 baseDogsMap,

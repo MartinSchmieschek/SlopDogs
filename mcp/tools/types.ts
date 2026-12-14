@@ -54,6 +54,11 @@ export interface BaseDogInfo {
     packageName?: string;
     /** P2.5: version of that package — which code a `base:` reference runs. */
     packageVersion?: string;
+    /**
+     * Teil 6: API keys the dog declares (`static anmeldung`, art apiKey) — alias and domains. The run uses the runner's
+     * own key, else a key the kennel owner shared for visitors; without one the dog fails with schluessel_fehlt.
+     */
+    schluessel?: Array<{ alias: string; domains: string[] }>;
 }
 
 export interface ToolDeps {

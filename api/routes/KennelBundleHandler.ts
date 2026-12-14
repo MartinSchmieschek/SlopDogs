@@ -389,6 +389,8 @@ export class KennelBundleHandler {
                 edges: remappedEdges,
                 visibility: kennelAcl.visibility,
                 ownerId: kennelAcl.ownerId,
+                // Teil 6 (H1): ein importierter Kennel nutzt Besucher-Schluessel erst, wenn sein Besitzer bestaetigt.
+                besucherSchluesselVon: null,
             };
             // Die Ergebnis-TTL reist mit; passt sie nicht (Form, oder die Klasse der importierten Crew laesst sie nicht
             // zu), entsteht der Kennel ohne Cache und die Antwort sagt warum — der Import scheitert daran nicht.

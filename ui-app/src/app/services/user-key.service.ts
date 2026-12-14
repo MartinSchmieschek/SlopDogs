@@ -16,12 +16,13 @@ export class UserKeyService {
     return this.http.get<{ ok: true; keys: IUserKey[] }>(this.baseUrl);
   }
 
-  /** Anlegen oder ersetzen; die Antwort traegt die maskierte Sicht. */
+  /** Anlegen, weiteren anlegen (`neu`) oder aendern (`id`); die Antwort traegt die maskierte Sicht. */
   set(input: IUserKeyInput): Observable<{ ok: true; key: IUserKey }> {
     return this.http.post<{ ok: true; key: IUserKey }>(this.baseUrl, input);
   }
 
-  remove(alias: string): Observable<{ ok: true }> {
-    return this.http.delete<{ ok: true }>(`${this.baseUrl}/${encodeURIComponent(alias)}`);
+  /** Loescht genau einen Schluessel unter dem Alias. */
+  remove(alias: string, id: string): Observable<{ ok: true }> {
+    return this.http.delete<{ ok: true }>(`${this.baseUrl}/${encodeURIComponent(alias)}?id=${encodeURIComponent(id)}`);
   }
 }

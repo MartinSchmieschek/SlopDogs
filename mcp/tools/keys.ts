@@ -35,9 +35,20 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
     const ablaufAb = auskunft.google.verbindung?.laeuftVoraussichtlichAb ?? null;
     const ablaufHinweis = auskunft.google.verbindung?.ablaufHinweis ?? false;
     const googleStand = auskunft.anforderungen.find((a) => a.art === 'google');
+    // Teil 6: je Alias die Schluessel (mehrere moeglich) mit Nutzung, Limit und heutigem Besucher-Verbrauch, dazu wer
+    // ihn verlangt — auch Aliase, die ein Base-Dog verlangt, fuer die es noch keinen Schluessel gibt.
+    const aliase = [
+        ...new Set([...keys.map((k) => k.alias), ...katalog.anforderungen.flatMap((a) => (a.art === 'apiKey' ? [a.alias] : []))]),
+    ].sort();
+    const schluesselJeAlias = aliase.map((alias) => ({
+        alias,
+        verlangtVon: katalog.verlangtVonAlias(alias),
+        schluessel: keys.filter((k) => k.alias === alias),
+    }));
     return {
         ok: true,
         keys: keys.map((k) => ({ ...k, verlangtVon: katalog.verlangtVonAlias(k.alias) })),
+        schluesselJeAlias,
         offeneAnforderungen: auskunft.anforderungen.filter((a) => a.erfuellt === false),
         verbindungen: {
             google: {
@@ -78,31 +89,52 @@ export function getKeyTools(): ToolDef[] {
         {
             name: 'set_key',
             description:
-                'Stores a secret (API key, token) under an alias for YOUR account — create or replace. Agents may set keys, never read them: ' +
-                'no tool returns the value. Dogs use it through `keys.fetch(url, opts)` with the placeholder `{{key:<alias>}}` in the url, a header value or the body; ' +
-                'the server substitutes it and only calls `allowedDomains` (exact host or `*.example.com`, https only, no private networks, no redirects). ' +
+                'Stores a secret (API key, token) under an alias for YOUR account. Agents may set keys, never read them: ' +
+                'no tool returns the value. Sandbox dogs use it through `keys.fetch(url, opts)` with the placeholder `{{key:<alias>}}` in the url, a header value or the body; ' +
+                'base dogs that declare the alias (list_keys: verlangtVon, e.g. ebird, windy, ors, nasa, coingecko, youtube) use it on their own. ' +
+                'The server substitutes it and only calls `allowedDomains` (exact host or `*.example.com`, https only, no private networks, no redirects). ' +
                 'Runs use the keys of whoever runs the kennel. alias: lowercase a-z, 0-9, _ and -, max 32. secret: 8-4096 chars, one line. ' +
-                'quotaPerDay caps calls per UTC day. kennelGrants (opt-in, requires quotaPerDay) lets runs of your listed kennels use the key for other runners — you pay, capped. The key store lives in the database — a reset deletes it; add the key again.',
+                'Several keys per alias: without id and neu it creates the first key or replaces the only one (two or more: error mehrere_schluessel); `neu: true` adds another; ' +
+                '`id` (from list_keys) changes exactly that key — then every field is optional and only what you pass changes. ' +
+                "nutzung: 'nur_ich' (default, only your own runs) or 'besucher' (also visitors — signed in or anonymous — of kennels YOU own, only through base dogs; a visitor's own key always wins). " +
+                'tageslimitBesucher caps visitor calls per day (midnight Europe/Berlin): default 500 when nutzung is besucher; 0 = explicitly unlimited; null = back to the default. ' +
+                'Visitors only get the key in kennels whose owner confirmed it (creating or saving the kennel yourself, or update_kennel {besucherSchluessel: true}); a transfer clears that, and old versions (?version=) never get it. ' +
+                'quotaPerDay caps all calls per UTC day. kennelGrants (opt-in, requires quotaPerDay) lets sandbox runs of your listed kennels use the key for other runners — you pay, capped. The key store lives in the database — a reset deletes it; add the key again.',
             inputSchema: {
                 type: 'object',
-                required: ['alias', 'secret', 'allowedDomains'],
+                required: ['alias'],
                 additionalProperties: false,
                 properties: {
+                    id: { type: 'string', description: 'change exactly this key (id from list_keys); fields you leave out stay' },
+                    neu: { type: 'boolean', description: 'true: add another key under the alias instead of replacing' },
+                    nutzung: {
+                        type: 'string',
+                        enum: ['nur_ich', 'besucher'],
+                        description: "'nur_ich' (default) or 'besucher' — also visitors of kennels you own, through base dogs only",
+                    },
+                    tageslimitBesucher: {
+                        type: ['integer', 'null'],
+                        minimum: 0,
+                        maximum: 1000000,
+                        description:
+                            'max calls per day by visitors (midnight Europe/Berlin). Default 500 for nutzung besucher; 0 = explicitly unlimited; null = the default',
+                    },
                     alias: { type: 'string', description: 'lowercase name, referenced as {{key:<alias>}}' },
-                    secret: { type: 'string', description: 'the value — shown never again' },
+                    secret: { type: 'string', description: 'the value — shown never again; required unless id is given' },
                     allowedDomains: {
                         type: 'array',
                         items: { type: 'string' },
-                        description: 'hosts keys.fetch may call with this key, e.g. ["api.openai.com"] or ["*.example.com"]',
+                        description:
+                            'hosts this key may be sent to, e.g. ["api.openai.com"] or ["*.example.com"]; required unless id is given',
                     },
                     kennelGrants: {
-                        type: 'array',
+                        type: ['array', 'null'],
                         items: { type: 'string' },
                         description:
                             'optional: lineage ids of YOUR kennels whose runs may use this key for any runner (anonymous visitors included) — you pay; requires quotaPerDay',
                     },
                     quotaPerDay: {
-                        type: 'integer',
+                        type: ['integer', 'null'],
                         minimum: 1,
                         description: 'cap of keys.fetch calls per UTC day — required with kennelGrants',
                     },
@@ -114,8 +146,8 @@ export function getKeyTools(): ToolDef[] {
         {
             name: 'list_keys',
             description:
-                'Lists your keys, masked: alias, last4, allowedDomains, kennelGrants, quotaPerDay, createdAt, lastUsedAt, and verlangtVon ' +
-                '(which loaded base dogs need that alias, with package). Also offeneAnforderungen (what loaded base dogs need that you have not set up) ' +
+                'Lists your keys, masked: id, alias, last4, allowedDomains, nutzung, tageslimitBesucher (0 = explicitly unlimited), besucherLimit (the same in words), besucherHeute (visitor calls today, Europe/Berlin), kennelGrants, quotaPerDay, createdAt, lastUsedAt, and verlangtVon ' +
+                '(which loaded base dogs need that alias, with package). schluesselJeAlias groups them per alias (oldest first — the order a run picks them), including aliases a base dog needs that have no key yet. Also offeneAnforderungen (what loaded base dogs need that you have not set up) ' +
                 'and verbindungen.google (status verbunden | verbindung_ungueltig | nicht_verbunden — verbindung_ungueltig means expired or revoked, reconnect; account mail, granted rights, missing rights, verbundenSeit, laeuftVoraussichtlichAb (estimate; null = no expiry known), ablaufHinweis = true within 24 h before that (then ablaufHinweisText with the reconnect link), verbindenUrl to connect in a browser). Never a value, never a token.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             handler: async (_args, ctx, deps) => asKeyTool(ctx, deps, (owner) => listKeysMitAnforderungen(owner, ctx, deps)),
@@ -123,16 +155,18 @@ export function getKeyTools(): ToolDef[] {
         {
             name: 'delete_key',
             description:
-                'Deletes one of your keys by alias. Dogs using {{key:<alias>}} fail with key_not_found afterwards. Unknown and foreign aliases answer the same: not_found.',
+                'Deletes one of your keys: by alias when it is the only one, otherwise pass its id (from list_keys) — several keys under the alias without id answer mehrere_schluessel. ' +
+                'Dogs using {{key:<alias>}} fail with key_not_found afterwards if no key is left. Unknown and foreign keys answer the same: not_found.',
             inputSchema: {
                 type: 'object',
                 required: ['alias'],
                 additionalProperties: false,
-                properties: { alias: { type: 'string' } },
+                properties: { alias: { type: 'string' }, id: { type: 'string', description: 'which of several keys under the alias' } },
             },
             handler: async (args, ctx, deps) =>
                 asKeyTool(ctx, deps, async (owner) => {
-                    if (!(await deps.keyStore.delete(owner, String(args.alias ?? ''))))
+                    const id = typeof args.id === 'string' ? args.id : undefined;
+                    if (!(await deps.keyStore.delete(owner, String(args.alias ?? ''), id)))
                         throw new KeyStoreError(404, 'not_found', 'Key not found');
                     return { ok: true };
                 }),
