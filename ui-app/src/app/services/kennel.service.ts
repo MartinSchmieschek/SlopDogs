@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
-import { Observable } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { EMPTY, Observable } from 'rxjs';
+import { expand, map, reduce } from 'rxjs/operators';
 import { IKennelConfig, KennelVersionEntry, type KennelResultCacheInfo, type KennelVisibility } from '../models/kennel-config.model';
 import { Waves } from '../models/dog-entry.model';
 import { apiAbsoluteUrl } from '../config/api-base';
@@ -122,6 +122,31 @@ export class KennelService {
     if (query.minCalls !== undefined) params = params.set('minCalls', String(query.minCalls));
     if (query.usage) params = params.set('usage', query.usage);
     return this.http.get<PagedApiResponse<IKennelConfig>>(this.baseUrl, { params });
+  }
+
+  /**
+   * Alle Einträge einer Abfrage: blättert Seite für Seite, weil der Server `limit` auf 200 deckelt und
+   * ein einzelner Abruf sonst abschneidet. Ende bei leerer Seite, bei `offset + Seite >= total`
+   * (fehlt `total`, war die erste Seite die ganze Liste) oder bei `maxItems` (Schutz gegen Endlosschleifen).
+   * Dubletten fallen nach `id` raus, weil sich die Liste zwischen zwei Seiten verschieben kann.
+   */
+  getAllPages(query: Omit<KennelPageQuery, 'limit' | 'offset'>, pageSize = 100, maxItems = 5000): Observable<IKennelConfig[]> {
+    const fetchPage = (offset: number) =>
+      this.getPage({ ...query, limit: pageSize, offset }).pipe(
+        map((res) => ({ offset, items: res.data ?? [], total: res.total })),
+      );
+    return fetchPage(0).pipe(
+      expand((page) => {
+        const next = page.offset + page.items.length;
+        const done = page.items.length === 0 || page.total === undefined || next >= page.total || next >= maxItems;
+        return done ? EMPTY : fetchPage(next);
+      }),
+      reduce((all, page) => all.concat(page.items), [] as IKennelConfig[]),
+      map((all) => {
+        const seen = new Set<string>();
+        return all.filter((k) => !seen.has(k.id) && !!seen.add(k.id));
+      }),
+    );
   }
 
   getById(id: string): Observable<ApiResponse<IKennelConfig>> {

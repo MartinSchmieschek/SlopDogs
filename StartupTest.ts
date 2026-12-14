@@ -60,6 +60,7 @@ import { LandingKennels } from './mcp/auth/landingKennels';
 import { Maintainers } from './mcp/auth/maintainers';
 import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-data/kennels/slopdogs-kennels';
 import { MyPagesTests } from './test/startup/myPagesTests';
+import { KennelListeTests } from './test/startup/kennelListeTests';
 import type { IUserPageStore } from './store/IUserPageStore';
 
 /**
@@ -237,6 +238,24 @@ export class StartupTest {
                 userPageStore,
                 toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, pagesRunHandler),
                 app,
+            }).run();
+
+            // Kennel-Liste per Datenbank: alt = neu (REST, MCP, Landing), Rechte in SQL, Kopf-Pflege und Backfill.
+            await new KennelListeTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                nodesController,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler, prisma) =>
+                    this.toolDeps(
+                        nodesStore,
+                        kennelsStore,
+                        nodesController,
+                        kennelsController as KennelController,
+                        handler,
+                        prisma ?? null,
+                    ),
             }).run();
 
             // Block 2 — Paket-Kandidaten: wandern in P4 als Paket-Tests nach slopdogs-core bzw. slopdogs-base-dogs.

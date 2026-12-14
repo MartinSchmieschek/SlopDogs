@@ -1,3 +1,5 @@
+import type { IKennelKopfStore } from './IKennelKopfStore';
+
 /** Kopfzeile fuer den Referenzindex — parents als JSON-Text (Array oder String-Wert), sonst null. */
 export interface ReferenceHeadRow {
     id: string;
@@ -69,7 +71,7 @@ export interface DogVersionRefRow {
  * Corporeal laws are unwritten as suns and love retreat;
  * yet these methods hold the line between order and the void.
  */
-export interface IStore {
+export interface IStore extends IKennelKopfStore {
     /** Cast the plunder into the abyss — create or overwrite, for the store shows no mercy. */
     save(d: any): Promise<void>;
 
@@ -132,8 +134,8 @@ export interface IStore {
     findFirstOfType(type: string): Promise<{ id: string; lineageId: string | null; serializedDogConfig: string | null } | null>;
 
     /**
-     * Kopfzeilen fuer den Referenzindex: je Lineage die neueste (wie findLatestByType), aber nur
-     * id/lineageId/ownerId/createdAt, bei Kennels dogIds, bei Dogs lineageId und parents aus der Konfig.
+     * Kopfzeilen fuer den Referenzindex: je Lineage die neueste (Dogs wie findLatestByType, Kennels der Kopf aus
+     * KennelKopf), aber nur id/lineageId/ownerId/createdAt, bei Kennels dogIds, bei Dogs lineageId und parents aus der Konfig.
      */
     findReferenceHeads(type: string): Promise<ReferenceHeadRow[]>;
 
@@ -143,7 +145,7 @@ export interface IStore {
     /** Gibt es eine Zeile mit dieser lineageId? */
     lineageExists(lineageId: string): Promise<boolean>;
 
-    /** Die Crew (dogIds) der neuesten Kennel-Version je Lineage — wie findLatestVersionsByType('KennelConfig'). */
+    /** Die Crew (dogIds) der Kopfversion je Kennel-Lineage — aus KennelKopf, dieselbe Regel wie die Liste. */
     findLatestKennelCrews(): Promise<Array<{ dogIds: string | null; serializedDogConfig: string | null }>>;
 
     /**

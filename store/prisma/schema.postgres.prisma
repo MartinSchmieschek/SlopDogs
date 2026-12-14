@@ -140,6 +140,59 @@ model DogReference {
   @@index([fromKey])
 }
 
+// Kennel-Liste per Datenbank: eine Zeile je Kennel-Lineage mit ihrer Kopfversion. Gesetzt beim Schreiben (PrismaStore:
+// save/delete/setFrozen einer KennelConfig-Zeile, in derselben Transaktion) nach der EINEN Kopf-Regel
+// (store/KennelKopfRegel.ts: Blaetter der parentId-Kette, dann max(createdAt, updatedAt), dann id). Liste, MCP, Landing,
+// Referenzindex und Coverage lesen sie. Abgeleitet: der Start-Abgleich (KennelKopfAbgleich) baut sie aus Dog nach.
+// Die Zahlen setzen der Flush des KennelCallCounter und jede Bewertung. Nur neue Tabellen: db push ohne Datenverlust.
+model KennelKopf {
+  lineageId           String    @id               // Gruppenschluessel wie die Liste: Dog.lineageId, fuer Altbestand ohne Spalte die id
+  versionId           String                      // Dog.id der Kopfversion
+  kennelForm          Boolean   @default(true)    // die Kopfzeile traegt Kennel-Spalten (sonst zeigt die Liste sie ohne Namen)
+  versionCount        Int       @default(0)       // Zahl der Versionen — Fingerabdruck fuer den Abgleich
+  stampMs             Float     @default(0)       // max(createdAt, updatedAt) ueber alle Versionen in ms — Fingerabdruck
+  name                String?
+  emoji               String?
+  description         String?
+  visibility          String?                     // Rohwert der Spalte
+  effectiveVisibility String                      // public | run-only | private (effectiveVisibility, fail-closed)
+  ownerId             String?
+  editors             String?                     // CSV wie Dog; die Rechte in SQL laufen ueber KennelKopfZugang
+  viewers             String?
+  runners             String?
+  frozen              Boolean   @default(false)
+  createdAt           DateTime?
+  updatedAt           DateTime?
+  sortName            String    @default("")      // (name ?? '').toLowerCase() — Sortierung name (Bytefolge)
+  sortCreatedMs       Float     @default(0)       // createdAt in ms, ohne Wert 0
+  sortUpdatedMs       Float     @default(0)       // updatedAt ?? createdAt in ms, ohne Wert 0
+  searchText          String    @default("")      // name, description, lineageId kleingeschrieben — Suche q
+  callsTotal          Int       @default(0)       // alle Aufrufe (KennelCallDaily.count, jede Quelle)
+  callsRanked         Int       @default(0)       // Aufrufe der rankenden Quellen (RANKED_CALL_SOURCES)
+  leadFailed          Int       @default(0)       // Laeufe mit gescheitertem Lead
+  ratingCount         Int       @default(0)
+  ratingSum           Int       @default(0)
+
+  @@index([effectiveVisibility])
+  @@index([ownerId])
+  @@index([sortCreatedMs, versionId])
+  @@index([sortUpdatedMs, versionId])
+  @@index([callsRanked, versionId])
+  @@index([callsTotal])
+  @@index([ratingCount])
+  @@index([versionId])
+}
+
+// Editoren, Leser und Runner der Kopfversion je Lineage — fuer die Rechte in SQL (Liste). rolle: editor | viewer | runner.
+model KennelKopfZugang {
+  lineageId String
+  userId    String
+  rolle     String
+
+  @@id([lineageId, userId, rolle])
+  @@index([userId])
+}
+
 // ---------------------------------------------------------------------------
 // Postgres-Single-DB-Mode: alle Tabellen liegen in derselben physischen DB.
 // Cache-, JSON-Storage- UND Auth-Schemas (store/prisma-cache,

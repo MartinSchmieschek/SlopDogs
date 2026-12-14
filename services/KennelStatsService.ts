@@ -70,6 +70,8 @@ export function statsKeyOf(k: { id: string; lineageId?: string }): string {
 export class KennelStatsService {
     static readonly BAYES_C = 5;
     static readonly WINDOW_DAYS = 30;
+    /** IN-Listen der Seiten-Statistik in Bloecken (SQLite deckelt gebundene Parameter). */
+    private static readonly PAGE_BATCH = 500;
 
     private memo: StatsMemo | null = null;
     private loading: Promise<StatsMemo> | null = null;
@@ -78,6 +80,8 @@ export class KennelStatsService {
     private memoLoadCount = 0;
     /** Zaehlt Invalidierungen: ein Laden, das eine Invalidierung ueberholt hat, merkt sich nichts. */
     private generation = 0;
+    /** Der globale Sterne-Mittelwert allein (Liste, Landing) — ohne das Memo aller Aufrufzahlen. */
+    private meanMemo: { at: number; mean: number; generation: number } | null = null;
 
     constructor(
         private readonly store: IKennelStatsStore,
@@ -99,6 +103,56 @@ export class KennelStatsService {
             (k as T & { stats: KennelStats }).stats = this.statsOf(memo, key, pending.get(key));
         }
         return kennels as Array<T & { stats: KennelStats }>;
+    }
+
+    /**
+     * Wie attach, aber nur fuer diese Kennels (eine Seite der Liste): Aufrufe und Sterne per IN auf ihre Lineages,
+     * dazu die ungeflushten Deltas und der globale Mittelwert. Kein GROUP BY ueber alle Lineages.
+     */
+    async attachPage<T extends { id: string; lineageId?: string }>(kennels: T[]): Promise<Array<T & { stats: KennelStats }>> {
+        if (kennels.length === 0) return kennels as Array<T & { stats: KennelStats }>;
+        const sinceDay = this.sinceDay();
+        const keys = [...new Set(kennels.map((k) => statsKeyOf(k)))];
+        const calls = new Map<string, CallCounts>();
+        const ratings = new Map<string, { count: number; sum: number }>();
+        for (let i = 0; i < keys.length; i += KennelStatsService.PAGE_BATCH) {
+            const batch = keys.slice(i, i + KennelStatsService.PAGE_BATCH);
+            const [callRows, ratingRows] = await Promise.all([
+                this.store.readKennelCallAggregates(sinceDay, batch),
+                this.store.readKennelRatingAggregates(batch),
+            ]);
+            for (const { lineageId, ...counts } of callRows) calls.set(lineageId, counts);
+            for (const r of ratingRows) ratings.set(r.lineageId, { count: r.count, sum: r.sum });
+        }
+        const page: StatsMemo = { at: this.now(), sinceDay, calls, ratings, globalMean: await this.ratingMean() };
+        const pending = this.counter.pendingAggregates(sinceDay);
+        for (const k of kennels) {
+            const key = statsKeyOf(k);
+            (k as T & { stats: KennelStats }).stats = this.statsOf(page, key, pending.get(key));
+        }
+        return kennels as Array<T & { stats: KennelStats }>;
+    }
+
+    /** Erster Tag des 30-Tage-Fensters (inklusive heute, UTC) — dieselbe Grenze wie das Memo. */
+    sinceDay(): string {
+        return utcDay(new Date(this.now() - (KennelStatsService.WINDOW_DAYS - 1) * DAY_MS));
+    }
+
+    /** Globaler Mittelwert aller Sterne (m im Bayes-Score), gemerkt wie das Memo; jede Bewertung invalidiert. */
+    async ratingMean(): Promise<number> {
+        const now = this.now();
+        if (this.meanMemo && this.meanMemo.generation === this.generation && now - this.meanMemo.at < this.memoMs)
+            return this.meanMemo.mean;
+        const generation = this.generation;
+        let count = 0;
+        let sum = 0;
+        for (const r of await this.store.readKennelRatingAggregates()) {
+            count += r.count;
+            sum += r.sum;
+        }
+        const mean = count === 0 ? 0 : sum / count;
+        if (generation === this.generation) this.meanMemo = { at: now, mean, generation };
+        return mean;
     }
 
     async attachOne<T extends { id: string; lineageId?: string }>(kennel: T): Promise<T & { stats: KennelStats }> {

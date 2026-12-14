@@ -172,8 +172,8 @@ export class AccountComponent {
       },
     });
     // Suggestions are your own kennels; without them the field still takes any id you can see.
-    this.kennelsApi.getPage({ limit: 200, mine: true }).subscribe({
-      next: (r) => this.pageSuggestions.set((r.data ?? []).map((k) => ({ id: k.lineageId ?? k.id, name: k.name ?? '' }))),
+    this.kennelsApi.getAllPages({ mine: true }, 100).subscribe({
+      next: (list) => this.pageSuggestions.set(list.map((k) => ({ id: k.lineageId ?? k.id, name: k.name ?? '' }))),
       error: () => this.pageSuggestions.set([]),
     });
   }

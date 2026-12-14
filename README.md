@@ -475,7 +475,7 @@ The MCP server returns **Spuren rules + a pointer to the full guide** as the `in
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| `GET` | `/api/kennels` | Survey all Kennels — every entry carries `stats` {calls, rating} and `favorite` (yours; always false when anonymous); `?q=`, `?mine=1`, `?favorites=1`, `?sort=name|createdAt|updatedAt|calls|calls30d|rating|failures30d&dir=desc`, `?minStars=4`, `?minCalls=20`, `?usage=top|never_used|never_worked|failing|dormant`, `?limit=&offset=` |
+| `GET` | `/api/kennels` | Survey all Kennels — every entry carries `stats` {calls, rating} and `favorite` (yours; always false when anonymous); `?q=`, `?mine=1`, `?favorites=1`, `?sort=name|createdAt|updatedAt|calls|calls30d|rating|failures30d&dir=desc`, `?minStars=4`, `?minCalls=20`, `?usage=top|never_used|never_worked|failing|dormant`, `?limit=&offset=` (max 200; with `limit` the envelope adds `total`). Queried in SQL on the `KennelKopf` table (rights, filters, sort, page, `total`); entries are slim — no `task`, `nodes`, `edges`, `defaultBody` (`GET /api/kennels/:id` has them). Names sort by bytes; call filters/sorts see flushed counts |
 | `GET` | `/api/kennels/:id` | Load a Kennel's covenant |
 | `POST` | `/api/kennels` | Forge a new Kennel |
 | `PUT` | `/api/kennels/:id` | Rewrite the covenant |

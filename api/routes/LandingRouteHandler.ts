@@ -8,7 +8,7 @@
 import { createHash } from 'crypto';
 import { Request, Response } from 'express';
 import { publicKennelPath } from '@martinschmieschek/slopdogs-core/runtime';
-import { KennelController } from '../KennelController';
+import type { KennelListe } from '../../services/KennelListe';
 import { canRead, filterRunnable } from '../../mcp/auth/visibility';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { KennelStatsService, statsKeyOf, type KennelStats } from '../../services/KennelStatsService';
@@ -71,7 +71,7 @@ export class LandingRouteHandler {
     private generation = 0;
 
     constructor(
-        private readonly kennelsController: KennelController,
+        private readonly kennelListe: KennelListe,
         private readonly stats: KennelStatsService,
         private readonly dogs?: LandingDogSource,
         private readonly memoMs = positiveIntFromEnv('LANDING_MEMO_MS', 60_000),
@@ -145,19 +145,23 @@ export class LandingRouteHandler {
         this.memoLoadCount += 1;
         const at = this.now();
         const generation = this.generation;
-        const listed = await this.kennelsController.listLatest();
-        if (!listed.ok) throw new Error(listed.error ?? 'listLatest failed');
-        const visible = filterRunnable((listed.data ?? []) as any[], ANON);
-        const withStats = await this.stats.attach(visible);
-        const entries = withStats.map((k) => LandingRouteHandler.entryOf(k));
+        // Kennel-Liste per Datenbank: nur die Kandidaten (anonym sichtbar, nach den Zahlen in SQL, Gleichstand an der
+        // Grenze eingeschlossen) — nicht mehr jeder Kennel. Feinordnung nach Namen und Schnitt wie bisher hier.
+        const [byCalls, byRating] = await Promise.all([
+            this.kennelListe.landingKandidaten('calls30d', LandingRouteHandler.MAX_LIMIT),
+            this.kennelListe.landingKandidaten('rating', LandingRouteHandler.MAX_LIMIT),
+        ]);
+        const entriesOf = async (kennels: any[]) =>
+            (await this.stats.attachPage(filterRunnable(kennels, ANON))).map((k) => LandingRouteHandler.entryOf(k));
+        const [callEntries, ratingEntries] = await Promise.all([entriesOf(byCalls), entriesOf(byRating)]);
         const byName = (a: LandingEntry, b: LandingEntry) => String(a.name ?? a.lineageId).localeCompare(String(b.name ?? b.lineageId));
-        const topByCalls30d = entries
+        const topByCalls30d = callEntries
             .filter((e) => e.stats.calls.ranked30d > 0)
             .sort(
                 (a, b) => b.stats.calls.ranked30d - a.stats.calls.ranked30d || b.stats.calls.ranked - a.stats.calls.ranked || byName(a, b),
             )
             .slice(0, LandingRouteHandler.MAX_LIMIT);
-        const topByRating = entries
+        const topByRating = ratingEntries
             .filter((e) => e.stats.rating.count > 0)
             .sort((a, b) => b.stats.rating.score - a.stats.rating.score || b.stats.rating.count - a.stats.rating.count || byName(a, b))
             .slice(0, LandingRouteHandler.MAX_LIMIT);
