@@ -24,8 +24,8 @@ type PanelState = 'loading' | 'ready' | 'hidden' | 'error';
 /**
  * Access panel (6.4 S8, 6.5 `sd-access-panel`) for a kennel (settings drawer) or a dog (inspector,
  * preview): visibility in three steps, people with roles owner / editor / reader / runner and their
- * rights chips `run · read · edit` (W16: copy = read, no copy switch), freeze (owner; community only
- * the super-user), transfer and release. Only the owner changes anything; editors see it read-only;
+ * rights chips `run · read · edit` (W16: copy = read, no copy switch), freeze (owner; without owner only
+ * a maintainer), transfer and release. Only the owner changes anything; editors see it read-only;
  * everyone else gets 404 from the server and sees the visibility with a note. Every change saves on
  * its own (`PUT …/acl`), the row it touches dims while it saves and carries its own error line.
  */

@@ -3,9 +3,9 @@
 // same AclManager — one rule set, two doors.
 //
 // Permission model (Rechte v2, NONE < RUN < READ < EDIT < OWN): only the entity's owner (or
-// super-user) may manage its ACL (canManageAcl). Community-owned entities (ownerId=null) stay
-// editable for every logged-in user, but nobody claims them — their OWN right is the super-user's
-// (8.16). A frozen entity takes no ACL change either; only unfreeze passes (8.25 a). A landing kennel
+// super-user) may manage its ACL (canManageAcl). Entities without owner (ownerId=null: seeds, legacy,
+// released) belong to the system: everyone signed in reads them, only maintainers (SLOPDOGS_MAINTAINER_EMAILS)
+// and the super-user edit them or hold OWN (8.16) — no other user claims one. A frozen entity takes no ACL change either; only unfreeze passes (8.25 a). A landing kennel
 // (env LANDING_KENNEL_IDS) takes none at all, not even freeze/unfreeze — 403 locked_landing.
 
 import type { PrismaClient } from '../../store/generated/prisma-auth-client';
@@ -16,6 +16,8 @@ import {
     canRead,
     isFrozen,
     landingRefuses,
+    systemOwnedRefuses,
+    SYSTEM_OWNED_MESSAGE,
     normalizeVisibility,
     parseList,
     serializeList,
@@ -107,9 +109,8 @@ export class AclManager {
         if (!entity) throw new AclError('not_found', `${entityType} ${id} not found`);
         AclManager.refuseLandingLocked(entity, ctx);
         if (!canManageAcl(entity, ctx)) {
-            throw canMutate(entity, ctx) || canRead(entity, ctx)
-                ? new AclError('forbidden', 'Only the owner may manage access')
-                : new AclError('not_found', `${entityType} ${id} not found`);
+            if (!canMutate(entity, ctx) && !canRead(entity, ctx)) throw new AclError('not_found', `${entityType} ${id} not found`);
+            throw new AclError('forbidden', systemOwnedRefuses(entity, ctx) ? SYSTEM_OWNED_MESSAGE : 'Only the owner may manage access');
         }
         if (!allowFrozen && isFrozen(entity)) {
             throw new AclError('frozen', `${entityType} ${id} is frozen — unfreeze it first`);
@@ -237,7 +238,10 @@ export class AclManager {
         return this.view(entityType, id, ctx);
     }
 
-    /** release_ownership: zurueck zur Community. Nur der Owner selbst (oder der Super-User). */
+    /**
+     * release_ownership: an das System abgeben (ownerId null). Danach aendert sie nur noch ein Maintainer — auch der
+     * bisherige Owner und seine Editoren nicht mehr. Nur der Owner selbst (oder der Super-User).
+     */
     async release(entityType: EntityType, id: string, ctx: AuthCtx | undefined) {
         const entity = await this.load(entityType, id);
         if (!entity) throw new AclError('not_found', `${entityType} ${id} not found`);
@@ -251,7 +255,7 @@ export class AclManager {
         return { entity_type: entityType, id, action: 'ownership_released' };
     }
 
-    /** freeze/unfreeze (8.16, 8.25 a): OWN; bei Community der Super-User. Am Kopf, ohne neue Version. */
+    /** freeze/unfreeze (8.16, 8.25 a): OWN; ohne Besitzer Maintainer und Super-User. Am Kopf, ohne neue Version. */
     async setFrozen(entityType: EntityType, id: string, frozen: boolean, ctx: AuthCtx | undefined) {
         const entity = await this.loadManaged(entityType, id, ctx, true);
         if (isFrozen(entity) === frozen) return { entity_type: entityType, id, frozen, action: frozen ? 'already_frozen' : 'not_frozen' };
@@ -303,7 +307,7 @@ export function getAclTools(): ToolDef[] {
         {
             name: 'grant_access',
             description:
-                'Grant a user access to a kennel or node. Rights are ordered NONE < RUN < READ < EDIT < OWN. role="runner" adds them to runners[] — run without read: they may run the entity and use it as a parent (output only, never code, config or defaults). role="reader" (alias "viewer") adds them to viewers[] — read code and config. role="editor" adds them to editors[] — change it. role="owner" transfers ownership — irreversible without the new owner consenting. Only the owner (or super-user) may grant; not while the entity is frozen. user can be an email or a User.id GUID.',
+                'Grant a user access to a kennel or node. Rights are ordered NONE < RUN < READ < EDIT < OWN. role="runner" adds them to runners[] — run without read: they may run the entity and use it as a parent (output only, never code, config or defaults). role="reader" (alias "viewer") adds them to viewers[] — read code and config. role="editor" adds them to editors[] — change it. role="owner" transfers ownership — irreversible without the new owner consenting. Only the owner (or super-user) may grant; for an entity without owner (it belongs to the system) only a maintainer — nobody else can claim it. Not while the entity is frozen. user can be an email or a User.id GUID.',
             inputSchema: {
                 type: 'object',
                 required: ['entity_type', 'id', 'user', 'role'],
@@ -353,7 +357,7 @@ export function getAclTools(): ToolDef[] {
         {
             name: 'release_ownership',
             description:
-                "Releases ownership of a kennel or node — sets ownerId back to null, returning the entity to community mode (any logged-in user reads + edits; only the super-user manages its access or freezes it). Only the current owner (or super-user) can release; not while frozen. The entity's editors[], viewers[] and runners[] are kept intact.",
+                'Hands a kennel or node over to the system — sets ownerId to null. WARNING: irreversible for you. Afterwards nobody but a maintainer (SLOPDOGS_MAINTAINER_EMAILS) can change, delete, freeze or hand it on — not you, not its editors. Signed-in users keep reading and running it. Only the current owner (or super-user) can release; not while frozen. editors[], viewers[] and runners[] stay stored but grant no edit right any more. To keep changing it yourself, do not release it; to let others build on it, make it public and let them copy it.',
             inputSchema: {
                 type: 'object',
                 required: ['entity_type', 'id'],
@@ -366,7 +370,7 @@ export function getAclTools(): ToolDef[] {
         {
             name: 'freeze_entity',
             description:
-                'Freezes a kennel or node: no edit, rename, delete, new version or access change for anyone — the owner included — until unfreeze_entity. Runs, stars and copies (export/import) go on. Only the owner; for community entities (no owner) only the super-user. No new version is created.',
+                'Freezes a kennel or node: no edit, rename, delete, new version or access change for anyone — the owner included — until unfreeze_entity. Runs, stars and copies (export/import) go on. Only the owner; for entities without owner only a maintainer. No new version is created.',
             inputSchema: {
                 type: 'object',
                 required: ['entity_type', 'id'],
@@ -379,7 +383,7 @@ export function getAclTools(): ToolDef[] {
         {
             name: 'unfreeze_entity',
             description:
-                'Unfreezes a kennel or node frozen with freeze_entity — edits are possible again. Only the owner; for community entities only the super-user.',
+                'Unfreezes a kennel or node frozen with freeze_entity — edits are possible again. Only the owner; for entities without owner only a maintainer.',
             inputSchema: {
                 type: 'object',
                 required: ['entity_type', 'id'],

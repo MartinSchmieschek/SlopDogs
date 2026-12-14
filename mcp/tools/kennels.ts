@@ -16,6 +16,8 @@ import {
     landingRefusesCreate,
     canManageAcl,
     withMyRights,
+    systemOwnedRefuses,
+    SYSTEM_OWNED_MESSAGE,
     VISIBILITIES,
     type Access,
     type AclEntity,
@@ -281,12 +283,14 @@ const LANDING_LOCKED = `${LandingKennels.LOCK_CODE}: ${LandingKennels.LOCK_MESSA
 
 /**
  * Warum eine Kennel-Mutation abgewiesen wird: wer nicht lesen darf, erfaehrt nichts (not found); ein Landing-Kennel
- * (LANDING_KENNEL_IDS) nennt Code und Grund — fuer jeden, auch Owner und Super-User; frozen; sonst keine Rechte.
+ * (LANDING_KENNEL_IDS) nennt Code und Grund — fuer jeden, auch Owner und Super-User; frozen; ohne Besitzer nur
+ * Maintainer (system_owned); sonst keine Rechte.
  */
 function kennelMutationRefusal(kennel: any, ctx: AuthCtx, id: string): string {
     if (!canRead(kennel, ctx)) return `Kennel ${id} not found`;
     if (landingRefuses(kennel, ctx)) return LANDING_LOCKED;
     if (isFrozen(kennel)) return `Kennel ${id} is frozen — unfreeze it first`;
+    if (systemOwnedRefuses(kennel, ctx)) return `system_owned: ${SYSTEM_OWNED_MESSAGE}`;
     return 'Not authorized';
 }
 
@@ -726,7 +730,7 @@ export function getKennelTools(): ToolDef[] {
         {
             name: 'update_kennel',
             description:
-                'Updates an existing kennel — creates a new version. The owner or a user with the edit right (editor) can update; changing visibility (public | run-only | private) needs the owner; a frozen kennel takes no update until the owner unfreezes it; a landing kennel (listed in the server env LANDING_KENNEL_IDS) takes none from anyone — "locked_landing". Pass only the fields you want to change; others are preserved. Newly added dogIds must be dogs you can run; run-only foreign dogs are pinned to a version. **Spuren:** `task` + `nodes[]` — User-Wunsch festhalten, nicht JSON-Vertrag (mcp/skill.md § Spuren & Rechtfertigung). Use refresh_kennel_snapshot afterwards to see the run state.',
+                'Updates an existing kennel — creates a new version. The owner or a user with the edit right (editor) can update; changing visibility (public | run-only | private) needs the owner; a frozen kennel takes no update until the owner unfreezes it; a kennel without owner (seeded or released, it belongs to the system) takes updates only from a maintainer — "system_owned", copy it instead; a landing kennel (listed in the server env LANDING_KENNEL_IDS) takes none from anyone — "locked_landing". Pass only the fields you want to change; others are preserved. Newly added dogIds must be dogs you can run; run-only foreign dogs are pinned to a version. **Spuren:** `task` + `nodes[]` — User-Wunsch festhalten, nicht JSON-Vertrag (mcp/skill.md § Spuren & Rechtfertigung). Use refresh_kennel_snapshot afterwards to see the run state.',
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -789,7 +793,7 @@ export function getKennelTools(): ToolDef[] {
         {
             name: 'delete_kennel',
             description:
-                'Deletes a kennel and ALL its versions — irreversible. The owner or an editor can delete; not while frozen. ' +
+                'Deletes a kennel and ALL its versions — irreversible. The owner or an editor can delete; not while frozen; a kennel without owner only a maintainer ("system_owned"). ' +
                 'A maintained kennel (LANDING_KENNEL_IDS, the seeded slopdogs-landing and slopdogs-kennels) only a maintainer (SLOPDOGS_MAINTAINER_EMAILS) may delete; anyone else gets "locked_landing". ' +
                 'The dogs of a kennel stay saved — except for the seeded kennels slopdogs-landing and slopdogs-kennels: there every ownerless dog of the kennel (dogIds and parents) that no other kennel or outside dog uses is deleted with it, the used ones stay; ' +
                 'the answer is {deleted, dogsDeleted:[{lineageId, displayName}], dogsKept:[{lineageId, displayName, usedBy}], reseed:"at next restart"} — the next restart seeds the kennel again from the repo, on the same dog lineages. ' +

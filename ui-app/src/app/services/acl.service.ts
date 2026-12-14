@@ -42,7 +42,7 @@ export class AclService {
     return this.http.post<{ ok: true; frozen: boolean }>(`${this.base(entity, id)}/unfreeze`, {});
   }
 
-  /** Back to community (no owner). The tool bridge answers 200 with `{ error }` when it refuses. */
+  /** Hand it to the system (no owner; afterwards only a maintainer changes it). The tool bridge answers 200 with `{ error }` when it refuses. */
   release(entity: AclEntity, id: string): Observable<{ result?: { action?: string }; error?: unknown }> {
     return this.http.post<{ result?: { action?: string }; error?: unknown }>('/actions/release_ownership', { entity_type: entity, id });
   }

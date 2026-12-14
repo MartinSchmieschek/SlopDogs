@@ -40,10 +40,10 @@
 
       <section class="sec">
         <h3 class="sd-label">People
-          @if (community()) { <span class="sd-chip sd-chip--soft">community</span> }
+          @if (community()) { <span class="sd-chip sd-chip--soft">system</span> }
         </h3>
         @if (community()) {
-          <p class="sd-small sd-muted">No owner. Signed-in people read it; only the server's super-user changes it.</p>
+          <p class="sd-small sd-muted">No owner: it belongs to the system. Signed-in people read and run it; only a maintainer changes it.</p>
         }
         <ul class="people" role="list">
           @for (row of rows(); track row.id) {
@@ -114,7 +114,7 @@
           <section class="sec own">
             <button type="button" class="sd-btn sd-btn--sm" [disabled]="!manage() || !!busy()" (click)="openTransfer()">Transfer ownership</button>
             @if (releaseAsk()) {
-              <span class="ask sd-small">Back to community: nobody owns it any more.
+              <span class="ask sd-small">Hand it to the system: afterwards only a maintainer can change or delete it, you included.
                 <button type="button" class="sd-btn sd-btn--sm sd-btn--danger" [disabled]="!!busy()" (click)="release()">Release</button>
                 <button type="button" class="sd-btn sd-btn--sm sd-btn--bare" (click)="releaseAsk.set(false)">Keep</button>
               </span>

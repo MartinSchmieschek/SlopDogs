@@ -3,7 +3,7 @@
 // SECURITY (2026-09-13): the former "kennel-owner-bypass" — a node was editable by
 // every kennel-owner/editor that merely referenced it in dogIds — was a privilege-
 // escalation hole. `canMutate` already grants edit rights to the node's own owner,
-// its editors, super-users, and community (null-owner) nodes. The bypass therefore
+// its editors and super-users (a null-owner node only to maintainers). The bypass therefore
 // added exactly ONE thing: the ability to overwrite a node owned by SOMEONE ELSE
 // (including another user's PRIVATE dog) simply by naming its lineageId in your own
 // kennel. Attacker B could drop A's private lineageId into B's kennel and then
@@ -18,7 +18,7 @@ import { AclEntity, canMutate } from './visibility';
 
 /**
  * Mutate-check for a node. A node may be changed only by its owner, its editors,
- * a super-user, or (for null-owner community/legacy nodes) any logged-in user —
+ * a super-user, or (for null-owner system/legacy nodes) a maintainer —
  * exactly the rules in {@link canMutate}. Referencing a node from a kennel grants
  * NO edit rights over it.
  *

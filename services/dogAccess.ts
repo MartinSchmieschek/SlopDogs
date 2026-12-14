@@ -14,7 +14,6 @@ import type { AuthCtx } from '../mcp/auth/middleware';
 import {
     accessOf,
     aclOf,
-    applyCreateDefaults,
     canRead,
     canRun,
     effectiveVisibility,
@@ -167,17 +166,23 @@ export class DogRunPolicy {
     }
 
     /**
-     * Die Rechte eines neu angelegten Auto-Mimics: er gehoert dem Kennel-Owner und ist so sichtbar
-     * wie sein Kennel — nie mehr Community/public, nur weil ihn ein Lauf erzeugt hat. Ein Community-
-     * Kennel hat keinen Owner: dann gelten die Create-Defaults des Ausloesers (Owner = der
-     * eingeloggte Aufrufer), solange der Mimic damit in diesem Kennel noch laufen darf; sonst bleibt
-     * er Community wie sein Kennel (anonymer Ausloeser, privater Community-Kennel).
+     * Darf der Lauf diesen gespeicherten Mimic adoptieren und in die dogIds des Kennels heilen? Nur einen, den der
+     * Kennel tragen darf und den keine fremde Hand haelt: vom Besitzer, einem Editor oder ohne Besitzer (System).
+     * Sonst schriebe ein Fremder ueber seinen Mimic einen Kennel um, den er nicht aendern darf.
+     */
+    mayAdopt(mimic: AclEntity | undefined): boolean {
+        if (!mimic || !this.mayRun(mimic)) return false;
+        const owner = mimic.ownerId ?? null;
+        return owner === null || this.kennelHands.has(owner);
+    }
+
+    /**
+     * Die Rechte eines neu angelegten Auto-Mimics: er gehoert dem Besitzer des Kennels und ist so sichtbar wie sein
+     * Kennel — nie mehr public, nur weil ihn ein Lauf erzeugt hat. Ein Kennel ohne Besitzer gehoert dem System, sein
+     * Mimic ebenso: gehoerte er dem Ausloeser, aenderte der ueber ihn den Kennel, den nur ein Maintainer aendert.
      */
     newMimicAcl(): { ownerId: string | null; visibility: Visibility } {
-        const visibility = this.kennelVisibility;
-        if (this.kennelOwnerId) return { ownerId: this.kennelOwnerId, visibility };
-        const byTrigger = { ownerId: (applyCreateDefaults({}, this.runnerCtx).ownerId ?? null) as string | null, visibility };
-        return this.mayRun(byTrigger) ? byTrigger : { ownerId: null, visibility };
+        return { ownerId: this.kennelOwnerId, visibility: this.kennelVisibility };
     }
 
     /**

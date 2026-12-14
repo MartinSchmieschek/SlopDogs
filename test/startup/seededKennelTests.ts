@@ -332,6 +332,8 @@ export class SeededKennelTests {
         const messy = trigger([], { SLOPDOGS_RESEED: ' 2026-11-02 \n b ' });
         if (messy !== '{"kind":"marker","marker":"2026-11-02 b"}') throw new Error(`Marke nicht bereinigt: ${messy}`);
 
+        // Seed und Reseed schreiben als System, nicht als Nutzer: ohne Maintainer-Eintrag gehen sie genauso (kein Community-Edit).
+        delete process.env[Maintainers.ENV];
         const marks = new SeedReseedMarks(this.kennelsStore, SeededKennelTests.RESEED_MARK);
         await marks.forget();
         const refIndex = new DogReferenceIndex(this.nodesStore as unknown as IDogStatsStore, this.nodesStore, this.baseDogsMap);
