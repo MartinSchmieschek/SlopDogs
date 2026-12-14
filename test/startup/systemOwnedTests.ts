@@ -3,8 +3,9 @@
  * System. Jeder Eingeloggte liest und fuehrt sie aus, aendern, loeschen, einfrieren oder uebernehmen darf sie nur ein
  * Maintainer (SLOPDOGS_MAINTAINER_EMAILS) — vorher durfte das jeder Eingeloggte.
  *
- * 1. Fremder Nutzer: REST (PUT, rename, DELETE, POST /save) -> 403 `system_owned`; MCP (update_kennel, delete_kennel,
- *    save_node, delete_node) -> `system_owned: …`; freeze_entity und grant_access role=owner (Uebernehmen) -> abgewiesen.
+ * 1. Fremder Nutzer: REST (PUT, rename, DELETE, POST /save) -> 403 `system_owned` (POST /save auf einen Dog mit
+ *    Besitzer: allgemeines 403); MCP (update_kennel, delete_kennel, save_node, delete_node) -> `system_owned: …`;
+ *    freeze_entity und grant_access role=owner (Uebernehmen) -> abgewiesen.
  *    Danach ist nichts veraendert. Lesen (REST, get_kennel) und Ausfuehren (execute_kennel) gehen weiter.
  * 2. Maintainer: REST PUT und DELETE eines Dogs, MCP update_kennel, freeze/unfreeze und delete_kennel gehen.
  * 3. release_ownership: danach aendert auch der bisherige Besitzer nicht mehr.
@@ -115,8 +116,21 @@ export class SystemOwnedTests {
                     await server.request(method, path, as(SystemOwnedTests.STRANGER), body),
                 );
             }
-            const legacySave = await server.request('POST', '/save', as(SystemOwnedTests.STRANGER), { id: dog.lineageId, tsCode: changed });
-            if (legacySave.status !== 403) throw new Error(`REST POST /save fuer Fremde: ${legacySave.status} ${legacySave.body}`);
+            SystemOwnedTests.expectSystemOwned(
+                'REST POST /save',
+                await server.request('POST', '/save', as(SystemOwnedTests.STRANGER), { id: dog.lineageId, tsCode: changed }),
+            );
+            // Gegenprobe: ein fremder Dog MIT Besitzer bleibt beim allgemeinen 403, kein system_owned.
+            const owned = await kennels.codeDog('StartupOwnedDog', SystemOwnedTests.CODE, {
+                visibility: 'public',
+                ownerId: SystemOwnedTests.FORMER_OWNER,
+            });
+            const ownedSave = await server.request('POST', '/save', as(SystemOwnedTests.STRANGER), {
+                id: owned.lineageId,
+                tsCode: changed,
+            });
+            if (ownedSave.status !== 403 || (JSON.parse(ownedSave.body || '{}') as { error?: string }).error === 'system_owned')
+                throw new Error(`REST POST /save auf fremden Dog mit Besitzer: ${ownedSave.status} ${ownedSave.body}`);
 
             const strangerTools: Array<[string, Record<string, unknown>]> = [
                 ['update_kennel', { id, name: 'Hijacked' }],

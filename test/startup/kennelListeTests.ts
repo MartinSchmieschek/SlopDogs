@@ -10,6 +10,8 @@
  * 2. Rechte: total verraet keine fremden privaten Kennels; run-only nur mit Name, Emoji, Beschreibung.
  * 3. Kopf-Pflege: nach save, neuer Version, Zweig, heal, rename, freeze, Bewertung, Flush, Delete und Statistik-Loeschen
  *    findet der Abgleich nichts zu korrigieren; ein leerer KennelKopf wird vom Abgleich vollstaendig gefuellt (Backfill).
+ *    Der periodische Abgleich (KennelKopfAbgleichTakt, Issue #32) korrigiert einen verfaelschten Kopf, laeuft nie
+ *    doppelt, uebersteht Fehler und haelt den Prozess nicht am Leben.
  * 4. Die alten Listen-Tests (entfernt in ef9f8af): ListQuery nach Zahlen, usage, list_kennels usage nur ueber
  *    ausfuehrbaren Kennels, list_collaborators hinter canRead.
  */
@@ -24,6 +26,7 @@ import { KennelCallCounter } from '../../services/KennelCallCounter';
 import { KennelStatsService } from '../../services/KennelStatsService';
 import { KennelFavoriteService } from '../../services/KennelFavoriteService';
 import { KennelListe } from '../../services/KennelListe';
+import { KennelKopfAbgleichTakt } from '../../services/KennelKopfAbgleichTakt';
 import { accessOf, filterRunnable, runView, withMyRights } from '../../mcp/auth/visibility';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { getKennelTools } from '../../mcp/tools/kennels';
@@ -177,6 +180,7 @@ export class KennelListeTests {
             await this.testVergleichAltNeu();
             await this.testRechte();
             await this.testBackfill();
+            await this.testPeriodischerAbgleich();
         } finally {
             await this.cleanup();
         }
@@ -504,6 +508,89 @@ export class KennelListeTests {
             this.addResult(testName, true);
         } catch (error) {
             this.addResult(testName, false, String(error));
+        }
+    }
+
+    private async testPeriodischerAbgleich(): Promise<void> {
+        const testName =
+            'Kennel-Liste DB: periodischer Abgleich korrigiert einen verfaelschten Kopf, nie zwei zugleich, Fehler stoppen nichts';
+        const takt = new KennelKopfAbgleichTakt(this.store(), { intervalMs: 200, lateMs: 0 });
+        try {
+            const prisma = (this.store() as unknown as Intern).prisma;
+            const lineageId = `${this.p}-alpha`;
+            const kopf = async () =>
+                (await prisma.kennelKopf.findMany({ where: { lineageId } }))[0] as { versionId: string; callsTotal: number } | undefined;
+            const soll = await kopf();
+            if (!soll) throw new Error('Kopf fehlt');
+
+            // Der Takt korrigiert ohne direkten Aufruf: verfaelschen, starten, warten.
+            await prisma.kennelKopf.update({ where: { lineageId }, data: { versionId: 'falsch', callsTotal: 999 } });
+            takt.start();
+            const timers = takt as unknown as { intervalTimer: NodeJS.Timeout | null; lateTimer: NodeJS.Timeout | null };
+            if (!timers.intervalTimer || timers.intervalTimer.hasRef()) throw new Error('Intervall-Timer fehlt oder haelt den Prozess');
+            const frist = Date.now() + 15_000;
+            let ist = await kopf();
+            while (ist?.versionId !== soll.versionId || ist?.callsTotal !== soll.callsTotal) {
+                if (Date.now() > frist) throw new Error(`nicht korrigiert: ${JSON.stringify(ist)}`);
+                await new Promise((resolve) => setTimeout(resolve, 25));
+                ist = await kopf();
+            }
+            takt.stop();
+            if (timers.intervalTimer || timers.lateTimer) throw new Error('stop() laesst einen Timer stehen');
+
+            // Nie zwei zugleich: der zweite Aufruf waehrend des ersten wird uebersprungen.
+            let laeufe = 0;
+            let freigeben: () => void = () => undefined;
+            const haltend = new KennelKopfAbgleichTakt(
+                {
+                    syncKennelHeads: async () => {
+                        laeufe += 1;
+                        await new Promise<void>((resolve) => (freigeben = resolve));
+                        return this.store().syncKennelHeads();
+                    },
+                },
+                { intervalMs: 0, lateMs: 0 },
+            );
+            const erster = haltend.tick('test');
+            const zweiter = await haltend.tick('test');
+            freigeben();
+            if (zweiter !== null || (await erster) === null || laeufe !== 1) throw new Error(`Ueberlapp: ${laeufe} Laeufe`);
+
+            // Ein Fehler wird geloggt, nicht geworfen; der naechste Takt laeuft wieder.
+            let versuche = 0;
+            const kaputt = new KennelKopfAbgleichTakt(
+                {
+                    syncKennelHeads: () => {
+                        versuche += 1;
+                        return Promise.reject(new Error('Testfehler'));
+                    },
+                },
+                { intervalMs: 0, lateMs: 0 },
+            );
+            if ((await kaputt.tick('test')) !== null || (await kaputt.tick('test')) !== null || versuche !== 2)
+                throw new Error(`Fehlerfall: ${versuche} Versuche`);
+
+            // Env: Default 15 min, 0 = aus.
+            const envVorher = process.env.KENNEL_KOPF_ABGLEICH_MS;
+            try {
+                delete process.env.KENNEL_KOPF_ABGLEICH_MS;
+                const standard = new KennelKopfAbgleichTakt(this.store()) as unknown as { intervalMs: number };
+                process.env.KENNEL_KOPF_ABGLEICH_MS = '0';
+                const aus = new KennelKopfAbgleichTakt(this.store(), { lateMs: 0 });
+                aus.start();
+                const ausTimer = (aus as unknown as { intervalTimer: unknown }).intervalTimer;
+                aus.stop();
+                if (standard.intervalMs !== 15 * 60_000 || ausTimer !== null)
+                    throw new Error(`Env: Default ${standard.intervalMs}, 0 -> Timer ${String(ausTimer)}`);
+            } finally {
+                if (envVorher === undefined) delete process.env.KENNEL_KOPF_ABGLEICH_MS;
+                else process.env.KENNEL_KOPF_ABGLEICH_MS = envVorher;
+            }
+            this.addResult(testName, true);
+        } catch (error) {
+            this.addResult(testName, false, String(error));
+        } finally {
+            takt.stop();
         }
     }
 

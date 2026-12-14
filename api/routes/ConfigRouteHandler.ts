@@ -439,11 +439,12 @@ export class ConfigRouteHandler {
                     ? await canMutateNode(existing.data, req.ctx, this.kennelStore)
                     : canMutate(existing.data, req.ctx);
                 if (!allowed) {
-                    res.status(canRead(existing.data, req.ctx) ? 403 : 404).json({
-                        error: canRead(existing.data, req.ctx)
-                            ? 'Nicht berechtigt, diese Node zu ändern'
-                            : `Node mit ID ${id} nicht gefunden`,
-                    });
+                    if (!canRead(existing.data, req.ctx)) {
+                        res.status(404).json({ error: `Node mit ID ${id} nicht gefunden` });
+                        return;
+                    }
+                    if (ConfigRouteHandler.sendSystemOwned(res, existing.data, req)) return;
+                    res.status(403).json({ error: 'Nicht berechtigt, diese Node zu ändern' });
                     return;
                 }
             }

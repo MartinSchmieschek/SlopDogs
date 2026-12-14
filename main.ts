@@ -42,6 +42,7 @@ import { EX_LOCAL_MODE, LocalMode } from './server-app/LocalMode';
 import type { NetworkBoundary } from './server-app/NetworkBoundary';
 import { warnMissingEnv } from './server-app/startupEnvCheck';
 import { KennelCallCounter } from './services/KennelCallCounter';
+import { KennelKopfAbgleichTakt } from './services/KennelKopfAbgleichTakt';
 import { DogReferenceIndex } from './services/DogReferenceIndex';
 import { KeyRunState, KeysCapability, scrubbingConsoleSink } from './services/keysCapability';
 import { logBootMemory } from './api/utils/memoryLog';
@@ -210,13 +211,9 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     await syncKennelHeads(kennelsStore, 'Start');
     logBootMemory('KennelKopf');
     // Ein zweiter Abgleich nach dem Ueberlapp des Deploys: was die alte Instanz bis zu ihrem Ende noch schrieb (Saves,
-    // Flush, Bewertungen ohne Kopf-Pflege), zieht er nach.
-    const lateKennelSync = setTimeout(() => {
-        void syncKennelHeads(kennelsStore, 'nach Deploy-Ueberlapp').catch((err) =>
-            console.error('[KennelKopf] spaeter Abgleich gescheitert — der naechste Start gleicht ab:', err),
-        );
-    }, KENNEL_HEAD_LATE_SYNC_MS);
-    lateKennelSync.unref();
+    // Flush, Bewertungen ohne Kopf-Pflege), zieht er nach. Danach periodisch (KENNEL_KOPF_ABGLEICH_MS, Issue #32).
+    const kennelKopfTakt = new KennelKopfAbgleichTakt(kennelsStore);
+    kennelKopfTakt.start();
 
     // Plant the first bones in the earth — the seeds from which our pack shall grow.
     await runSeeds(nodesStore, kennelsStore);
@@ -423,7 +420,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
 
     // Reihenfolge: erst der Cache-Speicher, dann eigene Clients des Datenzugangs, der Store (geteilter Pool) zuletzt.
     const disconnectData = async (): Promise<void> => {
-        clearTimeout(lateKennelSync);
+        kennelKopfTakt.stop();
         await Promise.allSettled([cacheStore.close()]);
         await Promise.allSettled([database.close()]);
         await Promise.allSettled([store.disconnect()]);
@@ -445,9 +442,6 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         runStartupSuite,
     };
 }
-
-/** Wann der zweite Abgleich von KennelKopf laeuft: nach dem Ueberlapp alter und neuer Instanz beim Deploy. */
-const KENNEL_HEAD_LATE_SYNC_MS = 5 * 60_000;
 
 /** Gleicht KennelKopf mit dem Bestand ab, stapelweise, nur Kopf-Metadaten (kein Laden ganzer Kennels). */
 async function syncKennelHeads(store: IStore, anlass: string): Promise<void> {
