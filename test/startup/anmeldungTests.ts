@@ -335,6 +335,9 @@ export class AnmeldungTests {
     static readonly FREMD = 'startup-anm-fremd';
     static readonly FREMD_OFFEN = 'startup-anm-fremd-offen';
     static readonly COMMUNITY = 'startup-anm-community';
+    static readonly COMMUNITY_GEFROREN = 'startup-anm-community-gefroren';
+    static readonly EDITOR_DOG = 'startup-anm-editor-dog';
+    static readonly EIGEN = 'startup-anm-eigen';
     static readonly CACHE = 'startup-anm-cache';
     static readonly ALT = 'startup-anm-alt';
     static readonly NEUGIER = 'startup-anm-neugier';
@@ -344,6 +347,9 @@ export class AnmeldungTests {
         AnmeldungTests.FREMD,
         AnmeldungTests.FREMD_OFFEN,
         AnmeldungTests.COMMUNITY,
+        AnmeldungTests.COMMUNITY_GEFROREN,
+        AnmeldungTests.EDITOR_DOG,
+        AnmeldungTests.EIGEN,
         AnmeldungTests.CACHE,
         AnmeldungTests.ALT,
         AnmeldungTests.NEUGIER,
@@ -407,14 +413,19 @@ export class AnmeldungTests {
             await this.check('Anmeldung: Callback ohne Refresh-Token oder ohne drive.file — nichts gespeichert, widerrufen', () =>
                 this.callbackUnvollstaendigFall(),
             );
-            await this.check('Anmeldung: Verbindungsobjekt nur https auf Google-Hosts, Bearer vom Server, keine Umleitung', () =>
-                this.verbindungsobjektFall(),
+            await this.check(
+                'Anmeldung: Verbindungsobjekt nur https auf Google-Hosts, Bearer vom Server, keine Umleitung, im Lauf nur lesen',
+                () => this.verbindungsobjektFall(),
             );
             await this.check('Anmeldung: Access-Token im RAM, eine Erneuerung fuer gleichzeitige Aufrufe, invalid_grant', () =>
                 this.accessTokenFall(),
             );
             await this.check('Anmeldung: Kennel-Lauf gibt nur dem Besitzer/Editor die eigene Verbindung, nie Rueckgriff', () =>
                 this.kennelLaufFall(kennels),
+            );
+            await this.check(
+                'Anmeldung: Verbindung nur, wenn jeder eigene Dog vom Ausfuehrenden selbst stammt (Editor-Dog, gefroren)',
+                () => this.nurEigeneDogsFall(kennels),
             );
             await this.check('Anmeldung: persoenlicher Lauf nur im Scope des Nutzers, Klasse persoenlich (anmeldung: google)', () =>
                 this.cacheFall(kennels),
@@ -792,9 +803,23 @@ export class AnmeldungTests {
         if (relativ !== 'weiterleitung_abgelehnt') throw new Error(`301 relativ: ${relativ}`);
         // 308 ohne Location ist bei resumable Uploads eine Fortschrittsmeldung, keine Umleitung.
         welt.attrappe.driveAntwort = () => new Response(null, { status: 308, headers: { range: 'bytes=0-99' } });
-        const fortschritt = await verbindung.fetch(DRIVE_URL, { method: 'PUT' });
+        const fortschritt = await verbindung.fetch(DRIVE_URL);
         if (fortschritt.status !== 308 || fortschritt.headers.get('range') !== 'bytes=0-99')
             throw new Error(`308 ohne Location: ${fortschritt.status}`);
+        // Im Kennel-Lauf nur lesen: jede schreibende Methode scheitert vor dem Aufruf.
+        const vorSchreiben = welt.attrappe.aufrufe.length;
+        for (const method of ['PUT', 'POST', 'PATCH', 'DELETE', 'put']) {
+            const code = await verbindung.fetch(DRIVE_URL, { method }).then(
+                () => 'durchgelassen',
+                (err: unknown) => (err instanceof VerbindungsFehler ? err.code : String(err)),
+            );
+            if (code !== 'nur_lesen') throw new Error(`${method} im Lauf: ${code}`);
+        }
+        if (welt.attrappe.aufrufe.length !== vorSchreiben) throw new Error('schreibende Methode im Lauf hat Google erreicht');
+        // Die direkte Verbindung (Server-Wege mit eigener Anmeldung) darf schreiben.
+        const direkt = await welt.google.direkteVerbindung(user, ['drive.file']);
+        const hoch = await direkt.fetch(DRIVE_URL, { method: 'PUT' });
+        if (hoch.status !== 308) throw new Error(`direkte Verbindung PUT: ${hoch.status}`);
         if (welt.attrappe.aufrufe.some((a) => a.url.includes('evil.example'))) throw new Error('Umleitung verfolgt');
     }
 
@@ -931,6 +956,59 @@ export class AnmeldungTests {
 
         const ohneDienst = await this.lauf(this.handler(undefined), AnmeldungTests.LAUF, a);
         if (!ohneDienst.ergebnis || ohneDienst.ergebnis.verbunden) throw new Error('ohne Verbindungs-Dienst: Verbindung');
+    }
+
+    // --- 10b. Nur eigene Dogs (Verschaerfung Teil 3) ---
+
+    /**
+     * Ein Editor legt einen eigenen Dog in den Kennel des Besitzers: fuehrt der Besitzer aus, saehe dieser Dog das
+     * Ergebnis des Drive-Dogs mit der Verbindung des Besitzers (und umgekehrt). Deshalb: Verbindung nur, wenn jeder
+     * Nicht-Base-Dog vom Ausfuehrenden selbst stammt. Eingefrorene Community-Dogs zaehlen auch nicht mehr.
+     */
+    private async nurEigeneDogsFall(kennels: TestKennels): Promise<void> {
+        const welt = this.welt();
+        const [a, e] = ['10b-a', '10b-e'].map((s) => AnmeldungTests.PREFIX + s);
+        await welt.verbunden(a);
+        await welt.verbunden(e);
+        const dogA = await kennels.codeDog('AnmDogBesitzer', 'return "vom Besitzer";', { visibility: 'private', ownerId: a });
+        const dogE = await kennels.codeDog('AnmDogEditor', 'return "vom Editor";', { visibility: 'private', ownerId: e });
+        const gefroren = await kennels.codeDog('AnmCommunityGefroren', 'return "gefroren";', {
+            visibility: 'public',
+            ownerId: null,
+            frozen: true,
+        });
+        await kennels.kennel({
+            id: AnmeldungTests.EDITOR_DOG,
+            dogIds: ['base:AnmDriveDog', dogA.lineageId, dogE.lineageId],
+            visibility: 'public',
+            ownerId: a,
+            editors: [e],
+        });
+        await kennels.kennel({ id: AnmeldungTests.EIGEN, dogIds: ['base:AnmDriveDog', dogA.lineageId], visibility: 'public', ownerId: a });
+        await kennels.kennel({
+            id: AnmeldungTests.COMMUNITY_GEFROREN,
+            dogIds: ['base:AnmDriveDog', dogA.lineageId, gefroren.lineageId],
+            visibility: 'public',
+            ownerId: a,
+        });
+        const handler = this.handler(welt.google);
+
+        const eigen = await this.lauf(handler, AnmeldungTests.EIGEN, a);
+        if (!eigen.ergebnis?.verbunden || eigen.ergebnis.nutzer !== a)
+            throw new Error(`nur eigene Dogs: ${JSON.stringify(eigen.ergebnis)}`);
+
+        for (const [label, id, user] of [
+            ['Besitzer mit Dog des Editors', AnmeldungTests.EDITOR_DOG, a],
+            ['Editor mit Dog des Besitzers', AnmeldungTests.EDITOR_DOG, e],
+            ['Besitzer mit eingefrorenem Community-Dog', AnmeldungTests.COMMUNITY_GEFROREN, a],
+        ] as const) {
+            const vorher = welt.attrappe.aufrufe.length;
+            const lauf = await this.lauf(handler, id, user);
+            if (!lauf.ergebnis || lauf.ergebnis.verbunden || lauf.ergebnis.dateien !== null)
+                throw new Error(`${label}: Verbindung gegeben ${JSON.stringify(lauf.ergebnis)}`);
+            if (welt.attrappe.aufrufe.length !== vorher) throw new Error(`${label}: Google gerufen`);
+            if (lauf.persoenlich.length !== 0) throw new Error(`${label}: personalUses ${lauf.persoenlich}`);
+        }
     }
 
     // --- 11. Ergebnis-Cache ---

@@ -20,6 +20,8 @@ export interface TestDogAcl {
     editors?: string;
     viewers?: string;
     runners?: string;
+    /** Eingefroren (unveraenderlich). */
+    frozen?: boolean;
 }
 
 export class TestKennels {

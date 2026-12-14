@@ -81,6 +81,11 @@ import { GoogleVerbindungen } from '../services/verbindungen/GoogleVerbindungen'
 import { VerbindungsStore, type VerbindungsPrisma } from '../services/verbindungen/VerbindungsStore';
 import { VerbindenRouter } from '../mcp/auth/verbindenRouter';
 import { VerbindungenRouteHandler } from '../api/routes/VerbindungenRouteHandler';
+import { DateienRouteHandler } from '../api/routes/DateienRouteHandler';
+import { OeffentlicheDateiHandler } from '../api/routes/OeffentlicheDateiHandler';
+import { DriveDateien } from '../services/dateien/DriveDateien';
+import { DateiFreigaben, type DateiFreigabePrisma } from '../services/dateien/DateiFreigaben';
+import { HochladeTokens } from '../services/dateien/HochladeTokens';
 
 export type CreateHttpApplicationInput = {
     nodeEnv: string;
@@ -283,7 +288,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     const compression = ResponseCompression.fromEnv();
     if (compression) app.use(compression.middleware());
 
-    app.use(express.json({ limit: '5mb' }));
+    // Der Upload-Weg (PUT /api/dateien/hochladen/:token) liest seinen Body selbst als Strom — kein Parser davor.
+    app.use(DateienRouteHandler.ohneRohUpload(express.json({ limit: '5mb' })));
 
     const authLease = openPrismaAuthClient(input.prismaClients);
     const authPrisma = authLease.client;
@@ -301,8 +307,14 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         new VerbindungsStore(authPrisma as unknown as VerbindungsPrisma, keyStore.masterKeyring),
         localMode ? null : GoogleOAuthKlient.fromEnv(),
     );
+    // Dateien im eigenen Drive (Teil 3): Freigaben in DateiFreigabe (Wahrheit fuer /f/), Upload-Tokens nur im RAM.
+    const driveDateien = new DriveDateien(
+        googleVerbindungen,
+        new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
+        new HochladeTokens(),
+    );
     app.use(cookieParser());
-    app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+    app.use(DateienRouteHandler.ohneRohUpload(express.urlencoded({ extended: false, limit: '1mb' })));
     app.use(createSessionMiddleware());
     app.use(createAuthContextMiddleware(authPrisma, { localUser }));
     // PAT-Ausgabe/-Widerruf, OAuth-Zustimmung und PUT /api/my-pages mit Session nur von eigenen Seiten — die Origin-Regel von CORS.
@@ -467,6 +479,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     new KeysRouteHandler(keyStore).registerRoutes(app);
     // Anmeldung als Baustein: /api/anmeldungen und /api/verbindungen/google — ebenfalls VOR /api/:subpath.
     new VerbindungenRouteHandler(anmeldungsKatalog, keyStore, googleVerbindungen, sameOriginGuard).registerRoutes(app);
+    // Dateien: /api/dateien… (angemeldet, eigene Verbindung) und /f/:publicId (oeffentlich) — ebenfalls VOR /api/:subpath.
+    new DateienRouteHandler(driveDateien, sameOriginGuard).registerRoutes(app);
+    new OeffentlicheDateiHandler(driveDateien).registerRoutes(app);
     // Eigene Seiten: /api/my-pages — ebenfalls VOR /api/:subpath.
     new MyPagesRouteHandler(myPages, sameOriginGuard).registerRoutes(app);
     // Beta (SLOPDOGS_STAGE=beta, Beta-Keys): /api/beta, /api/beta/keys, /api/beta/keys/:id — ebenfalls VOR /api/:subpath.
@@ -656,6 +671,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         dogStats,
         keyStore,
         anmeldungen: { katalog: anmeldungsKatalog, google: googleVerbindungen },
+        dateien: driveDateien,
         myPages,
         runGates,
         seededKennelDelete,

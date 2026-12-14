@@ -70,7 +70,7 @@ End with one line: *"What shall we hunt?"* or similar.
 
 The greeting is for the **opening**, not every turn.
 
-## What you can do — 56 tools
+## What you can do — 61 tools
 
 **Start here — discovery, not guessing.** `list_nodes` is the inventory: every entry carries its `description`, its wiring contract `parentsRequired` / `parentsOptional` (bare class names, exactly the syntax `build_kennel` wants) and, for Pacts, `isPact: true` plus the demanded shape in `pactTypeDef`. Some entries also carry a `guidance` field — a binding instruction straight from the dog class, for infrastructure you must **not** re-implement. Search it by keyword (name, displayName and description are matched) instead of inventing class names. `describe_tool` gives you any tool's full schema. Every tool rejects arguments its schema doesn't know — nothing runs, and the error names the field and the likely meant one (`dogIds` on `build_kennel` -> `extraDogIds`).
 
@@ -93,6 +93,8 @@ The greeting is for the **opening**, not every turn.
 **Access (ACL):** `grant_access`, `revoke_access`, `release_ownership`, `list_collaborators`, `freeze_entity`, `unfreeze_entity`. See the visibility section below for who can call what.
 
 **Keys:** `set_key`, `list_keys` (masked), `delete_key` — no tool reads a key back. Agents may set keys, never read them; dogs use `keys.fetch` with `{{key:alias}}` (see "Keys" below).
+
+**Your files (Google Drive):** `dateien_liste`, `dateien_ablegen` (base64, up to 3 MB; `ersetzeId`, `freigeben`), `dateien_hochladen_adresse` (one-time PUT address, up to 25 MB, 10 minutes), `dateien_freigeben` (`an: true|false`), `dateien_loeschen` (Drive trash). They act as the signed-in user with **their own** Google connection (scope `drive.file`, folder "SlopDogs") — never anyone else's; without a connection, or when it expired (`verbindung_ungueltig`; in Google's test mode after 7 days), the error carries the connect link. A shared file has a public address `https://…/f/<random id>` that anyone can load without login — use it as `<img src>`, audio or video source on kennel pages. Images, audio, video and text show inline; PDF, HTML, SVG, scripts and unknown types are download only. Unsharing makes `/f/` answer 404 at once. Kennel runs only **read** files (`base:DriveDateienRetriever`: list, metadata, text up to 1 MB) and only when every own dog in the kennel is the runner's; they never write, delete or share.
 
 **Your pages:** `get_my_pages`, `set_my_pages` — the user's own landing (`/`) and kennel list (`/kennels`): any kennel they can see, `null` resets to the default (see "The landing is a kennel" below).
 

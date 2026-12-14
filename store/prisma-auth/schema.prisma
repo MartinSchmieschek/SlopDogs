@@ -107,8 +107,26 @@ model UserVerbindung {
   keyVersion   Int       @default(1)       // welcher Master-Key
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?
+  ungueltigSeit DateTime?                  // Anbieter nahm den Refresh-Token nicht mehr an (invalid_grant) — neu verbinden
 
   @@unique([userId, anbieter])
+}
+
+// Oeffentlich freigegebene Drive-Dateien (Teil 3): /f/<publicId> liefert die Datei mit der Google-Verbindung des
+// Besitzers aus. publicId ist zufaellig (128 Bit, base64url), nie die Drive-ID. Freigeben = Zeile anlegen,
+// Widerrufen = Zeile loeschen; die Tabelle ist die Wahrheit fuer /f/. Typ und Name fuer die Kopfzeilen der Auslieferung.
+model DateiFreigabe {
+  publicId     String    @id                // zufaellig, 22 Zeichen base64url — die oeffentliche Adresse
+  ownerId      String                      // User.id — wem die Datei (und die Verbindung) gehoert
+  driveFileId  String                      // Drive-Datei-ID im Ordner „SlopDogs“ des Besitzers
+  name         String
+  mimeType     String
+  size         Int                         // Bytes (hoechstens 25 MB)
+  etag         String?                     // Inhalts-ETag beim Freigeben/Ersetzen (MD5 von Drive)
+  createdAt    DateTime  @default(now())
+
+  @@unique([ownerId, driveFileId])
+  @@index([ownerId])
 }
 
 // Beta-Keys (2026-09-26, "ein key ein google user"): mit SLOPDOGS_STAGE=beta (und Auth an) braucht jedes Google-Konto

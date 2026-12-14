@@ -63,6 +63,7 @@ import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-da
 import { MyPagesTests } from './test/startup/myPagesTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
 import { AnmeldungTests } from './test/startup/anmeldungTests';
+import { DateienTests } from './test/startup/dateienTests';
 import type { IUserPageStore } from './store/IUserPageStore';
 
 /**
@@ -281,6 +282,13 @@ export class StartupTest {
                 baseDogsMap,
                 toolDepsFor: (handler) =>
                     this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // Dateien im eigenen Drive (Teil 3+4): /f/, Upload-Weg, REST, MCP-Werkzeuge, Kennel-Lauf liest nur.
+            await new DateienTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
             }).run();
 
             // Block 2 — Paket-Kandidaten: wandern in P4 als Paket-Tests nach slopdogs-core bzw. slopdogs-base-dogs.

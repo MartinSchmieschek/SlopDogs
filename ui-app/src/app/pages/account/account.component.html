@@ -148,6 +148,9 @@
                     @if (r.erfuellt !== undefined) {
                       <span class="sd-chip" [class.sd-chip--live]="r.erfuellt">{{ r.erfuellt ? 'met' : 'not met' }}</span>
                     }
+                    @if (r.art === 'google' && req()!.google.verbindung?.ungueltig) {
+                      <span class="sd-chip">expired</span>
+                    }
                   </div>
                   <p class="req__what sd-small">
                     @if (r.art === 'google') {
@@ -161,6 +164,15 @@
 
                   @if (r.art === 'google') {
                     @let g = req()!.google;
+                    @let expired = !!g.verbindung?.ungueltig;
+                    @if (expired) {
+                      <p class="req__notice req__notice--error sd-small" role="alert">Your Google connection has expired or was revoked
+                        @if (g.verbindung!.ungueltigSeit) { (since {{ g.verbindung!.ungueltigSeit!.slice(0, 10) }}) }.
+                        Dogs and file sharing that need it fail until you reconnect.</p>
+                      <div class="req__actions">
+                        <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Reconnect Google</button>
+                      </div>
+                    }
                     @if (g.verbindung?.verbunden) {
                       <p class="req__what sd-small sd-muted">
                         Connected as <span class="sd-data">{{ g.verbindung!.kontoMail || 'unknown account' }}</span>
@@ -178,11 +190,11 @@
                     }
                     <div class="req__actions">
                       @if (g.verbindung?.verbunden) {
-                        @if (r.erfuellt === false) {
+                        @if (r.erfuellt === false && !expired) {
                           <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Reconnect with Google</button>
                         }
                         <button type="button" class="sd-btn sd-btn--sm" [disabled]="reqBusy()" [attr.aria-busy]="reqBusy()" (click)="disconnectGoogle()">Disconnect</button>
-                      } @else {
+                      } @else if (!expired) {
                         <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Connect with Google</button>
                       }
                     </div>
@@ -244,6 +256,82 @@
           }
         </section>
         <sd-key-form [open]="keyFormOpen()" (closed)="keyFormOpen.set(false)" (saved)="onKeySaved($event)" />
+      }
+
+      @case ('files') {
+        <section class="pane">
+          <h3 class="sd-h2">Your files</h3>
+          <p class="sd-small sd-muted">Stored in the folder “SlopDogs” in your Google Drive. SlopDogs only sees files it created. Max {{ filesMaxMb() }} MB per file.</p>
+          @if (reqNotice(); as n) {
+            <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
+          }
+
+          @switch (filesState()) {
+            @case ('loading') { <sd-track-skeleton [count]="3" /> }
+            @case ('error') {
+              <sd-banner [text]="filesError()!"><button type="button" class="sd-btn sd-btn--sm" (click)="loadFiles()">Retry</button></sd-banner>
+            }
+            @default {
+              @if (filesConnect(); as c) {
+                <p class="req__notice sd-small" [class.req__notice--error]="c.reconnect" [attr.role]="c.reconnect ? 'alert' : 'status'">{{ c.text }}</p>
+                <div class="req__actions">
+                  <button type="button" class="sd-btn sd-btn--primary" (click)="connectGoogleForFiles()">{{ c.reconnect ? 'Reconnect Google' : 'Connect Google' }}</button>
+                </div>
+              } @else {
+                <div class="upload">
+                  <label class="sd-btn sd-btn--primary upload__pick" [class.upload__pick--off]="uploadPercent() !== null">
+                    Upload file
+                    <input #picker class="upload__input" type="file" [disabled]="uploadPercent() !== null" (change)="onFilePicked(picker)" />
+                  </label>
+                  <label class="upload__share sd-small">
+                    <input type="checkbox" [checked]="shareAfterUpload()" (change)="shareAfterUpload.set($any($event.target).checked)" />
+                    Share publicly after upload
+                  </label>
+                </div>
+                @if (uploadPercent() !== null) {
+                  <div class="upload__progress" aria-live="polite">
+                    <progress max="100" [value]="uploadPercent()" aria-label="Upload progress"></progress>
+                    <span class="sd-small sd-data">{{ uploadPercent() }}%</span>
+                  </div>
+                }
+                @if (uploadError()) {
+                  <p class="req__notice req__notice--error sd-small" role="alert">{{ uploadError() }}</p>
+                }
+
+                <ul class="files" aria-label="Files">
+                  @for (f of files(); track f.id) {
+                    <li class="file">
+                      <p class="file__name sd-data">{{ f.name }}</p>
+                      <p class="file__meta sd-small sd-muted">
+                        {{ f.mimeType }}
+                        @if (f.groesse !== null) { · {{ fileSize(f.groesse) }} }
+                        @if (f.geaendert) { · {{ fileDate(f.geaendert) }} }
+                      </p>
+                      @if (f.oeffentlich) {
+                        <p class="file__link sd-small"><a [href]="f.oeffentlich" target="_blank" rel="noopener">{{ f.oeffentlich }}</a></p>
+                      }
+                      <div class="req__actions">
+                        <button type="button" class="sd-btn sd-btn--sm" [disabled]="fileBusy() === f.id" [attr.aria-busy]="fileBusy() === f.id"
+                          (click)="toggleShare(f)">{{ f.oeffentlich ? 'Unshare' : 'Share' }}</button>
+                        @if (f.oeffentlich) {
+                          <button type="button" class="sd-btn sd-btn--sm" [disabled]="fileBusy() === f.id" (click)="copyLink(f)">{{ fileCopied() === f.id ? 'Copied' : 'Copy link' }}</button>
+                        }
+                        <button type="button" class="sd-btn sd-btn--sm" [disabled]="fileBusy() === f.id" (click)="deleteFile(f)">Delete</button>
+                      </div>
+                    </li>
+                  } @empty {
+                    <li class="empty">No files yet.</li>
+                  }
+                </ul>
+                @if (filesNext(); as next) {
+                  <div class="req__actions">
+                    <button type="button" class="sd-btn" [disabled]="filesMoreBusy()" [attr.aria-busy]="filesMoreBusy()" (click)="loadFiles(next)">Load more</button>
+                  </div>
+                }
+              }
+            }
+          }
+        </section>
       }
 
       @case ('beta') {

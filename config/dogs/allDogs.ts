@@ -78,6 +78,7 @@ import {
 import { SnowRetriever, SnowQueryPact } from '@martinschmieschek/slopdogs-dogs-snow';
 import { HumidityRetriever, HumidityQueryPact } from '@martinschmieschek/slopdogs-dogs-humidity';
 import { RainRadarRetriever, RainRadarQueryPact } from '@martinschmieschek/slopdogs-dogs-rain-radar';
+import { DriveDateienRetriever, DriveDateienQueryPact } from '@martinschmieschek/slopdogs-dogs-drive';
 import { ThunderstormRetriever, ThunderstormQueryPact } from '@martinschmieschek/slopdogs-dogs-storm';
 import { ChargingStationRetriever, ChargingQueryPact } from '@martinschmieschek/slopdogs-dogs-charging';
 import { CurrencyRetriever, CurrencyQueryPact } from '@martinschmieschek/slopdogs-dogs-currency';
@@ -231,6 +232,7 @@ export const allBaseDogClasses = [
     SnowRetriever,
     HumidityRetriever,
     RainRadarRetriever,
+    DriveDateienRetriever,
     ThunderstormRetriever,
     ChargingStationRetriever,
     NoiseRetriever,
@@ -337,6 +339,7 @@ export const allPacts = [
     SnowQueryPact,
     HumidityQueryPact,
     RainRadarQueryPact,
+    DriveDateienQueryPact,
     ThunderstormQueryPact,
     ChargingQueryPact,
     NoiseQueryPact,

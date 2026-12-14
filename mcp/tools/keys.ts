@@ -42,13 +42,22 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
                 verfuegbar: auskunft.google.verfuegbar,
                 verlangt: !!googleStand,
                 verbunden: auskunft.google.verbindung?.verbunden ?? false,
+                // nicht_verbunden | verbindung_ungueltig (abgelaufen/widerrufen — neu verbinden) | verbunden
+                status: !auskunft.google.verbindung?.verbunden
+                    ? 'nicht_verbunden'
+                    : auskunft.google.verbindung.ungueltig
+                      ? 'verbindung_ungueltig'
+                      : 'verbunden',
+                ungueltigSeit: auskunft.google.verbindung?.ungueltigSeit ?? null,
                 kontoMail: auskunft.google.verbindung?.kontoMail ?? null,
                 rechte: auskunft.google.verbindung?.rechte ?? [],
                 fehlendeRechte: googleStand?.fehlendeRechte ?? [],
                 lastUsedAt: auskunft.google.verbindung?.lastUsedAt ?? null,
                 verbindenUrl,
-                hinweis:
-                    'Open verbindenUrl in a browser where you are signed in to SlopDogs (session) to connect or reconnect. Disconnect: DELETE /api/verbindungen/google or the account page.',
+                hinweis: auskunft.google.verbindung?.ungueltig
+                    ? 'verbindung_ungueltig: Google no longer accepts this connection (expired — in Google’s test mode after 7 days — or revoked). ' +
+                      'Dogs and file tools that need it fail until you reconnect: open verbindenUrl in a browser where you are signed in to SlopDogs.'
+                    : 'Open verbindenUrl in a browser where you are signed in to SlopDogs (session) to connect or reconnect. Disconnect: DELETE /api/verbindungen/google or the account page.',
             },
         },
     };
@@ -97,7 +106,7 @@ export function getKeyTools(): ToolDef[] {
             description:
                 'Lists your keys, masked: alias, last4, allowedDomains, kennelGrants, quotaPerDay, createdAt, lastUsedAt, and verlangtVon ' +
                 '(which loaded base dogs need that alias, with package). Also offeneAnforderungen (what loaded base dogs need that you have not set up) ' +
-                'and verbindungen.google (connected, account mail, granted rights, missing rights, verbindenUrl to connect in a browser). Never a value, never a token.',
+                'and verbindungen.google (status verbunden | verbindung_ungueltig | nicht_verbunden — verbindung_ungueltig means expired or revoked, reconnect; account mail, granted rights, missing rights, verbindenUrl to connect in a browser). Never a value, never a token.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             handler: async (_args, ctx, deps) => asKeyTool(ctx, deps, (owner) => listKeysMitAnforderungen(owner, ctx, deps)),
         },

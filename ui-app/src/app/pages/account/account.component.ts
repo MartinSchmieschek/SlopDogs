@@ -1,12 +1,15 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked, viewChild, type WritableSignal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
-import type { HttpErrorResponse } from '@angular/common/http';
+import { HttpEventType, type HttpErrorResponse } from '@angular/common/http';
+import { switchMap } from 'rxjs';
 import { AuthService } from '../../services/auth.service';
 import { TokenService, type INewPersonalToken, type IPersonalToken } from '../../services/token.service';
 import { UserKeyService } from '../../services/user-key.service';
 import { AnmeldungenService } from '../../services/anmeldungen.service';
 import { ConfirmService } from '../../services/confirm.service';
+import { DateienService } from '../../services/dateien.service';
+import type { IDatei, IDateiFehler } from '../../models/datei.model';
 import type { IAnmeldungApiKey, IAnmeldungenAntwort } from '../../models/anmeldung.model';
 import { NO_REQUIREMENTS, REVOKE_UNCONFIRMED, connectErrorText, connectGooglePath } from '../../utils/anmeldungen';
 import type { IUserKey } from '../../models/user-key.model';
@@ -28,6 +31,16 @@ import { SdKeyFormComponent } from '../../components/sd-key-form/sd-key-form.com
 import { SdTrackSkeletonComponent } from '../../components/sd-track-skeleton/sd-track-skeleton.component';
 
 type ListState = 'idle' | 'loading' | 'ready' | 'error' | 'disabled';
+
+const FILES_RETURN_TO = '/account?tab=files';
+const MB = 1024 * 1024;
+
+/** Google link needed for the files tab: first connection or a dead one. */
+interface FilesConnect {
+  reconnect: boolean;
+  text: string;
+  pfad: string;
+}
 
 /** One row of "Your pages": the kind, its label and the path it takes over. */
 interface PageRow {
@@ -65,6 +78,7 @@ export class AccountComponent {
   private readonly keysApi = inject(UserKeyService);
   private readonly anmeldungenApi = inject(AnmeldungenService);
   private readonly confirm = inject(ConfirmService);
+  private readonly filesApi = inject(DateienService);
   private readonly keyForm = viewChild(SdKeyFormComponent);
   readonly auth = inject(AuthService);
   private readonly betaApi = inject(BetaService);
@@ -108,6 +122,21 @@ export class AccountComponent {
   /** Result of the Google round trip (`?verbunden=` / `?verbindungsfehler=`) or of disconnecting. */
   readonly reqNotice = signal<{ tone: 'ok' | 'error'; text: string } | null>(null);
 
+  readonly files = signal<IDatei[]>([]);
+  readonly filesState = signal<ListState>('idle');
+  readonly filesError = signal<string | null>(null);
+  readonly filesConnect = signal<FilesConnect | null>(null);
+  readonly filesNext = signal<string | null>(null);
+  readonly filesMoreBusy = signal(false);
+  readonly filesMax = signal(25 * MB);
+  readonly fileBusy = signal<string | null>(null);
+  readonly fileCopied = signal<string | null>(null);
+  readonly shareAfterUpload = signal(false);
+  /** Upload progress in percent; null when nothing is uploading. */
+  readonly uploadPercent = signal<number | null>(null);
+  readonly uploadError = signal<string | null>(null);
+  readonly filesMaxMb = computed(() => Math.round(this.filesMax() / MB));
+
   readonly betaKeys = signal<IBetaKey[]>([]);
   readonly betaState = signal<ListState>('idle');
   readonly betaBusy = signal<string | null>(null);
@@ -137,7 +166,7 @@ export class AccountComponent {
           ? { tone: 'error', text: connectErrorText(failure) }
           : { tone: 'ok', text: 'Connected to Google.' });
         // Back to a clean address; the notice stays.
-        void this.router.navigate([], { relativeTo: this.route, queryParams: { tab: 'keys', verbunden: null, verbindungsfehler: null }, replaceUrl: true });
+        void this.router.navigate([], { relativeTo: this.route, queryParams: { tab: accountTabOf(q.get('tab')), verbunden: null, verbindungsfehler: null }, replaceUrl: true });
       }
     });
     void this.betaApi.load();
@@ -161,13 +190,15 @@ export class AccountComponent {
         if (user && tab === 'tokens' && this.tokensState() === 'idle') this.loadTokens();
         if (user && tab === 'keys' && this.keysState() === 'idle') this.loadKeys();
         if (user && tab === 'keys' && this.reqState() === 'idle') this.loadRequirements();
+        if (user && tab === 'files' && this.filesState() === 'idle') this.loadFiles();
         if (tab === 'beta' && this.betaState() === 'idle') this.loadBetaKeys();
       });
     }, { allowSignalWrites: true });
   }
 
   tabLabel(tab: AccountTab): string {
-    return tab === 'keys' ? 'Keys & connections' : tab;
+    if (tab === 'keys') return 'Keys & connections';
+    return tab === 'files' ? 'Files' : tab;
   }
 
   select(tab: AccountTab): void {
@@ -405,6 +436,171 @@ export class AccountComponent {
       form.alias.set(r.alias);
       form.domains.set([...r.domains]);
     });
+  }
+
+  // === Files (Google Drive folder) ===
+
+  /** First page, or the next one appended to the list. */
+  loadFiles(seite?: string): void {
+    if (seite) this.filesMoreBusy.set(true);
+    else {
+      this.filesState.set('loading');
+      this.filesConnect.set(null);
+      this.filesError.set(null);
+    }
+    this.filesApi.list(seite).subscribe({
+      next: (r) => {
+        this.files.update((list) => (seite ? [...list, ...r.dateien] : r.dateien));
+        this.filesNext.set(r.naechsteSeite);
+        this.filesMax.set(r.maxBytes);
+        this.filesMoreBusy.set(false);
+        this.filesState.set('ready');
+      },
+      error: (err: HttpErrorResponse) => {
+        this.filesMoreBusy.set(false);
+        if (seite) this.uploadError.set(this.fileErrorText(err, "Couldn't load more files"));
+        else this.filesFailed(err);
+      },
+    });
+  }
+
+  /** The list could not load: 401 to the login, 409 asks for Google, anything else is a message. */
+  private filesFailed(err: HttpErrorResponse): void {
+    if (this.toLoginOn401(err)) return;
+    const body: IDateiFehler | null = err.error;
+    if (err.status === 409 && body?.error === 'verbindung_ungueltig') {
+      this.filesConnect.set({
+        reconnect: true,
+        text: 'Your Google connection has expired or was revoked. Reconnect to use your files.',
+        pfad: body.verbindenPfad ?? '',
+      });
+    } else if (err.status === 409) {
+      this.filesConnect.set({
+        reconnect: false,
+        text: body?.error_description ?? 'Connect Google to store files in your Drive.',
+        pfad: body?.verbindenPfad ?? '',
+      });
+    } else {
+      this.filesError.set(this.fileErrorText(err, "Couldn't load your files"));
+      this.filesState.set('error');
+      return;
+    }
+    this.filesState.set('ready');
+  }
+
+  private toLoginOn401(err: HttpErrorResponse): boolean {
+    if (err.status !== 401) return false;
+    void this.router.navigate(['/login'], { queryParams: { returnTo: FILES_RETURN_TO } });
+    return true;
+  }
+
+  private fileErrorText(err: HttpErrorResponse, fallback: string): string {
+    if (err.status === 413) return `File is larger than ${this.filesMaxMb()} MB.`;
+    return err.error?.error_description ?? `${fallback} (${err.status || 'network'}).`;
+  }
+
+  /** Full-page navigation to Google; Google sends you back to the files tab. */
+  connectGoogleForFiles(): void {
+    window.location.href = apiAbsoluteUrl(connectGooglePath(this.filesConnect()?.pfad, FILES_RETURN_TO));
+  }
+
+  onFilePicked(input: HTMLInputElement): void {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this.uploadPercent() !== null) return;
+    this.uploadError.set(null);
+    if (file.size > this.filesMax()) {
+      this.uploadError.set(`File is larger than ${this.filesMaxMb()} MB.`);
+      return;
+    }
+    this.uploadPercent.set(0);
+    this.filesApi.hochladeAdresse(file.name, { freigeben: this.shareAfterUpload() })
+      .pipe(switchMap((a) => this.filesApi.upload(a.uploadPfad, file)))
+      .subscribe({
+        next: (event) => {
+          if (event.type === HttpEventType.UploadProgress && event.total) {
+            this.uploadPercent.set(Math.round((event.loaded / event.total) * 100));
+          } else if (event.type === HttpEventType.Response) {
+            this.uploadPercent.set(null);
+            this.status.set(`Uploaded ${file.name}.`);
+            this.loadFiles();
+          }
+        },
+        error: (err: HttpErrorResponse) => {
+          this.uploadPercent.set(null);
+          if (this.toLoginOn401(err)) return;
+          if (err.status === 409) this.filesFailed(err);
+          else this.uploadError.set(this.fileErrorText(err, "Couldn't upload"));
+        },
+      });
+  }
+
+  toggleShare(file: IDatei): void {
+    if (this.fileBusy()) return;
+    this.fileBusy.set(file.id);
+    this.uploadError.set(null);
+    const done = (oeffentlich: string | null) => {
+      this.fileBusy.set(null);
+      this.files.update((list) => list.map((f) => (f.id === file.id ? { ...f, oeffentlich } : f)));
+    };
+    if (file.oeffentlich) {
+      this.filesApi.entziehen(file.id).subscribe({ next: () => done(null), error: (e: HttpErrorResponse) => this.fileActionFailed(e, 'unshare') });
+    } else {
+      this.filesApi.freigeben(file.id).subscribe({ next: (r) => done(r.oeffentlich), error: (e: HttpErrorResponse) => this.fileActionFailed(e, 'share') });
+    }
+  }
+
+  async deleteFile(file: IDatei): Promise<void> {
+    if (this.fileBusy()) return;
+    const ok = await this.confirm.ask({
+      title: 'Delete file?',
+      message: `Move “${file.name}” to the Drive trash? Its public link stops working.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    this.fileBusy.set(file.id);
+    this.uploadError.set(null);
+    this.filesApi.loeschen(file.id).subscribe({
+      next: () => {
+        this.fileBusy.set(null);
+        this.files.update((list) => list.filter((f) => f.id !== file.id));
+      },
+      error: (err: HttpErrorResponse) => this.fileActionFailed(err, 'delete'),
+    });
+  }
+
+  private fileActionFailed(err: HttpErrorResponse, what: string): void {
+    this.fileBusy.set(null);
+    if (this.toLoginOn401(err)) return;
+    if (err.status === 409) this.filesFailed(err);
+    else this.uploadError.set(this.fileErrorText(err, `Couldn't ${what}`));
+  }
+
+  async copyLink(file: IDatei): Promise<void> {
+    if (!file.oeffentlich) return;
+    try {
+      await navigator.clipboard.writeText(file.oeffentlich);
+    } catch {
+      this.uploadError.set("Couldn't copy. Select the link and copy it by hand.");
+      return;
+    }
+    this.fileCopied.set(file.id);
+    setTimeout(() => this.fileCopied.update((id) => (id === file.id ? null : id)), 2000);
+  }
+
+  fileSize(bytes: number | null): string {
+    if (bytes === null) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    return bytes < MB ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / MB).toFixed(1)} MB`;
+  }
+
+  /** ISO time as local `YYYY-MM-DD HH:MM`. */
+  fileDate(iso: string | null): string {
+    const d = iso ? new Date(iso) : null;
+    if (!d || Number.isNaN(d.getTime())) return '';
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
   // === Beta keys (admins) ===

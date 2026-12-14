@@ -71,6 +71,8 @@ async function recordTokenUse(prisma: PrismaClient, row: { jti: string; recentCa
         }
         const path = String(req.originalUrl || req.path || '')
             .split('?')[0]
+            // Ein Upload-Token im Pfad ist eine Berechtigung — nie in die Datenbank.
+            .replace(/^(\/api\/dateien\/hochladen\/)[^/]*/i, '$1…')
             .slice(0, 200);
         calls.push({ at: new Date().toISOString(), method: String(req.method || ''), path });
         if (calls.length > RECENT_CALLS_MAX) calls = calls.slice(-RECENT_CALLS_MAX);
