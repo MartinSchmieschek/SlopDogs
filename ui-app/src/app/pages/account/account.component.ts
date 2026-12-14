@@ -1,10 +1,14 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked, type WritableSignal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked, viewChild, type WritableSignal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import type { HttpErrorResponse } from '@angular/common/http';
 import { AuthService } from '../../services/auth.service';
 import { TokenService, type INewPersonalToken, type IPersonalToken } from '../../services/token.service';
 import { UserKeyService } from '../../services/user-key.service';
+import { AnmeldungenService } from '../../services/anmeldungen.service';
+import { ConfirmService } from '../../services/confirm.service';
+import type { IAnmeldungApiKey, IAnmeldungenAntwort } from '../../models/anmeldung.model';
+import { NO_REQUIREMENTS, REVOKE_UNCONFIRMED, connectErrorText, connectGooglePath } from '../../utils/anmeldungen';
 import type { IUserKey } from '../../models/user-key.model';
 import { accountTabOf, visibleAccountTabs, type AccountTab } from '../../utils/account';
 import { BetaService, type IBetaKey } from '../../services/beta.service';
@@ -36,7 +40,8 @@ interface PageRow {
  * S9 Account (P6 U7, 6.4): chapter card `ACCOUNT`, tabs profile · tokens · keys (`?tab=`), max 720.
  * profile: who you are, sign out, the `claude mcp add` box, your pages (your own `/` and `/kennels`: a kennel
  * id each, suggestions from your kennels, save and reset; in local mode they apply to every device).
- * tokens: personal access tokens over the JSON face of `/auth/tokens` — a new one shows its value once in an ink box. keys: the key store
+ * keys also shows "Required by dogs" (/api/anmeldungen): per requirement who needs it, whether it is met, and a button
+ * (connect/disconnect Google, set a key). tokens: personal access tokens over the JSON face of `/auth/tokens` — a new one shows its value once in an ink box. keys: the key store
  * (P4c) — masked rows, the add sheet, delete with a question, the notice that a database reset takes
  * them, and `The key store is off on this server.` without a master key. beta (admins only): closed-beta keys —
  * one key unlocks one Google account, once, no expiry; a new key shows its value once. Signed out: `/login?returnTo=`, except the local
@@ -58,6 +63,9 @@ export class AccountComponent {
   private readonly router = inject(Router);
   private readonly tokensApi = inject(TokenService);
   private readonly keysApi = inject(UserKeyService);
+  private readonly anmeldungenApi = inject(AnmeldungenService);
+  private readonly confirm = inject(ConfirmService);
+  private readonly keyForm = viewChild(SdKeyFormComponent);
   readonly auth = inject(AuthService);
   private readonly betaApi = inject(BetaService);
   private readonly pagesApi = inject(MyPagesService);
@@ -92,6 +100,14 @@ export class AccountComponent {
   readonly keyFormOpen = signal(false);
   readonly status = signal<string | null>(null);
 
+  readonly noRequirements = NO_REQUIREMENTS;
+  readonly req = signal<IAnmeldungenAntwort | null>(null);
+  readonly reqState = signal<ListState>('idle');
+  readonly reqError = signal<string | null>(null);
+  readonly reqBusy = signal(false);
+  /** Result of the Google round trip (`?verbunden=` / `?verbindungsfehler=`) or of disconnecting. */
+  readonly reqNotice = signal<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
   readonly betaKeys = signal<IBetaKey[]>([]);
   readonly betaState = signal<ListState>('idle');
   readonly betaBusy = signal<string | null>(null);
@@ -114,6 +130,15 @@ export class AccountComponent {
   constructor() {
     this.route.queryParamMap.pipe(takeUntilDestroyed(inject(DestroyRef))).subscribe((q) => {
       this.tab.set(accountTabOf(q.get('tab')));
+      const connected = q.get('verbunden');
+      const failure = q.get('verbindungsfehler');
+      if (connected || failure) {
+        this.reqNotice.set(failure
+          ? { tone: 'error', text: connectErrorText(failure) }
+          : { tone: 'ok', text: 'Connected to Google.' });
+        // Back to a clean address; the notice stays.
+        void this.router.navigate([], { relativeTo: this.route, queryParams: { tab: 'keys', verbunden: null, verbindungsfehler: null }, replaceUrl: true });
+      }
     });
     void this.betaApi.load();
     // Signed out: to the login with the way back — unless a beta admin without an account (local super-user):
@@ -135,9 +160,14 @@ export class AccountComponent {
         if (user && tab === 'profile' && this.pagesState() === 'idle') this.loadPages();
         if (user && tab === 'tokens' && this.tokensState() === 'idle') this.loadTokens();
         if (user && tab === 'keys' && this.keysState() === 'idle') this.loadKeys();
+        if (user && tab === 'keys' && this.reqState() === 'idle') this.loadRequirements();
         if (tab === 'beta' && this.betaState() === 'idle') this.loadBetaKeys();
       });
     }, { allowSignalWrites: true });
+  }
+
+  tabLabel(tab: AccountTab): string {
+    return tab === 'keys' ? 'Keys & connections' : tab;
   }
 
   select(tab: AccountTab): void {
@@ -309,6 +339,71 @@ export class AccountComponent {
         this.keyBusy.set(null);
         this.keyError.set(`Couldn't delete ${key.alias} (${err.status || 'network'}).`);
       },
+    });
+  }
+
+  // === Required by dogs ===
+
+  loadRequirements(): void {
+    this.reqState.set('loading');
+    this.reqError.set(null);
+    this.anmeldungenApi.list().subscribe({
+      next: (r) => {
+        this.req.set(r);
+        this.reqState.set('ready');
+      },
+      error: (err: HttpErrorResponse) => {
+        if (err.status === 401) {
+          void this.router.navigate(['/login'], { queryParams: { returnTo: '/account?tab=keys' } });
+          return;
+        }
+        this.reqError.set(err.error?.error_description ?? `Couldn't load what dogs require (${err.status || 'network'}).`);
+        this.reqState.set('error');
+      },
+    });
+  }
+
+  /** Full-page navigation to Google, same base logic as the login link. */
+  connectGoogle(): void {
+    window.location.href = apiAbsoluteUrl(connectGooglePath(this.req()?.google.verbindenPfad));
+  }
+
+  async disconnectGoogle(): Promise<void> {
+    if (this.reqBusy()) return;
+    const ok = await this.confirm.ask({
+      title: 'Disconnect Google?',
+      message: 'Dogs that need Google stop working for you until you connect again.',
+      confirmLabel: 'Disconnect',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    this.reqBusy.set(true);
+    this.reqNotice.set(null);
+    this.anmeldungenApi.disconnectGoogle().subscribe({
+      next: (r) => {
+        this.reqBusy.set(false);
+        this.reqNotice.set(r.widerrufen ? { tone: 'ok', text: 'Disconnected from Google.' } : { tone: 'error', text: REVOKE_UNCONFIRMED });
+        this.loadRequirements();
+      },
+      error: (err: HttpErrorResponse) => {
+        this.reqBusy.set(false);
+        if (err.status === 401) {
+          void this.router.navigate(['/login'], { queryParams: { returnTo: '/account?tab=keys' } });
+          return;
+        }
+        this.reqNotice.set({ tone: 'error', text: err.error?.error_description ?? `Couldn't disconnect (${err.status || 'network'}).` });
+      },
+    });
+  }
+
+  /** Opens the key form and fills alias and domains (the form resets itself when it opens, so fill after that). */
+  setKeyFor(r: IAnmeldungApiKey): void {
+    this.keyFormOpen.set(true);
+    setTimeout(() => {
+      const form = this.keyForm();
+      if (!form) return;
+      form.alias.set(r.alias);
+      form.domains.set([...r.domains]);
     });
   }
 

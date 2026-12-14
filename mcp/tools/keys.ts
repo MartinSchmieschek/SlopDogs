@@ -3,7 +3,9 @@
 // substituted on the host and never enters the VM. REST mirrors these tools (api/routes/KeysRouteHandler.ts)
 // through the same KeyStoreService — one rule set, two doors.
 
-import { KeyStoreError, type UserKeyInput } from '../../services/KeyStoreService';
+import { KeyStoreError, type KeyView, type UserKeyInput } from '../../services/KeyStoreService';
+import { AnmeldungsKatalog } from '../../services/anmeldungen/AnmeldungsKatalog';
+import { GoogleOAuthKlient } from '../../services/verbindungen/GoogleOAuth';
 import type { AuthCtx } from '../auth/middleware';
 import { type ToolDef, type ToolDeps, ok, fail } from './types';
 
@@ -16,6 +18,40 @@ async function asKeyTool(ctx: AuthCtx, deps: ToolDeps, action: (owner: string) =
         if (err instanceof KeyStoreError) return fail(`${err.code}: ${err.message}`);
         throw err;
     }
+}
+
+/**
+ * list_keys (Anmeldung als Baustein): je Key, welche geladenen Base-Dogs den Alias verlangen; dazu die offenen
+ * Anforderungen und die Google-Verbindung mit Status und Verbinden-Link. Nie ein Wert, nie ein Token.
+ */
+async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolDeps): Promise<Record<string, unknown>> {
+    const keys: KeyView[] = await deps.keyStore.list(owner);
+    const anmeldungen = deps.anmeldungen;
+    if (!anmeldungen) return { ok: true, keys };
+    const { katalog, google } = anmeldungen;
+    const userId = ctx.user?.id ?? null;
+    const auskunft = await katalog.auskunftFuer(userId, { keyStore: deps.keyStore, keyOwner: owner, google });
+    const verbindenUrl = GoogleOAuthKlient.basisAus() + AnmeldungsKatalog.VERBINDEN_PFAD_GOOGLE;
+    const googleStand = auskunft.anforderungen.find((a) => a.art === 'google');
+    return {
+        ok: true,
+        keys: keys.map((k) => ({ ...k, verlangtVon: katalog.verlangtVonAlias(k.alias) })),
+        offeneAnforderungen: auskunft.anforderungen.filter((a) => a.erfuellt === false),
+        verbindungen: {
+            google: {
+                verfuegbar: auskunft.google.verfuegbar,
+                verlangt: !!googleStand,
+                verbunden: auskunft.google.verbindung?.verbunden ?? false,
+                kontoMail: auskunft.google.verbindung?.kontoMail ?? null,
+                rechte: auskunft.google.verbindung?.rechte ?? [],
+                fehlendeRechte: googleStand?.fehlendeRechte ?? [],
+                lastUsedAt: auskunft.google.verbindung?.lastUsedAt ?? null,
+                verbindenUrl,
+                hinweis:
+                    'Open verbindenUrl in a browser where you are signed in to SlopDogs (session) to connect or reconnect. Disconnect: DELETE /api/verbindungen/google or the account page.',
+            },
+        },
+    };
 }
 
 export function getKeyTools(): ToolDef[] {
@@ -59,10 +95,11 @@ export function getKeyTools(): ToolDef[] {
         {
             name: 'list_keys',
             description:
-                'Lists your keys, masked: alias, last4, allowedDomains, kennelGrants, quotaPerDay, createdAt, lastUsedAt. Never the value.',
+                'Lists your keys, masked: alias, last4, allowedDomains, kennelGrants, quotaPerDay, createdAt, lastUsedAt, and verlangtVon ' +
+                '(which loaded base dogs need that alias, with package). Also offeneAnforderungen (what loaded base dogs need that you have not set up) ' +
+                'and verbindungen.google (connected, account mail, granted rights, missing rights, verbindenUrl to connect in a browser). Never a value, never a token.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-            handler: async (_args, ctx, deps) =>
-                asKeyTool(ctx, deps, async (owner) => ({ ok: true, keys: await deps.keyStore.list(owner) })),
+            handler: async (_args, ctx, deps) => asKeyTool(ctx, deps, (owner) => listKeysMitAnforderungen(owner, ctx, deps)),
         },
         {
             name: 'delete_key',

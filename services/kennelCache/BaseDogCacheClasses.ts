@@ -1,7 +1,8 @@
 // Klasse der Base-Dogs (PLAN-KENNEL-CACHE 2.2, D5): ein Base-Dog-Paket darf seine Klasse als statisches Feld
 // `cacheClass` tragen; fehlt es, gilt die Ausweichtabelle des Servers. Unbekannte Base-Dogs sind `fluechtig` —
 // sie holen in der Regel von aussen, und eine zu strenge Klasse kostet nur Cache, keine Korrektheit.
-import { isCacheClass, type CacheClass } from './CacheClass';
+import { istPersoenlicherBaseDog } from '@martinschmieschek/slopdogs-core/runtime';
+import { isCacheClass, stricterOf, type CacheClass } from './CacheClass';
 
 /** Die Klasse eines Base-Dogs und woher sie stammt. */
 export interface BaseDogCacheClass {
@@ -55,6 +56,17 @@ export class BaseDogCacheClasses {
     classOf(name: string): BaseDogCacheClass {
         const cls = this.baseDogsMap.get(name) as BaseDogClass | undefined;
         if (!cls) return { klasse: 'fluechtig', detail: 'unbekannter Base-Dog' };
+        const eigen = BaseDogCacheClasses.eigeneKlasse(name, cls);
+        // Anmeldung als Baustein: wer eine Nutzer-Verbindung anmeldet (static anmeldung, art google), liefert je Nutzer
+        // etwas anderes — mindestens `persoenlich`, egal was cacheClass sagt. Der Ergebnis-Cache haelt solche Kennels
+        // damit je Nutzer (user:<id>) und fuer Anonyme gar nicht.
+        if (istPersoenlicherBaseDog(cls) && eigen.klasse !== stricterOf(eigen.klasse, 'persoenlich')) {
+            return { klasse: 'persoenlich', detail: 'anmeldung: google' };
+        }
+        return eigen;
+    }
+
+    private static eigeneKlasse(name: string, cls: BaseDogClass): BaseDogCacheClass {
         if (isCacheClass(cls.cacheClass)) return { klasse: cls.cacheClass, detail: 'cacheClass' };
         const fallback = BaseDogCacheClasses.FALLBACK.get(name);
         return fallback ? { klasse: fallback, detail: 'Ausweichtabelle' } : { klasse: 'fluechtig', detail: 'Ausweichtabelle (Standard)' };

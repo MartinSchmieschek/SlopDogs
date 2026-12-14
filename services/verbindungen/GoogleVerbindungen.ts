@@ -1,0 +1,303 @@
+// Google-Verbindungen der Nutzer zur Laufzeit (Anmeldung als Baustein).
+//
+//   - Access-Token nur im RAM, je Nutzer, bis kurz vor Ablauf; erneuert ueber den Refresh-Token. Gleichzeitige
+//     Erneuerungen fuer denselben Nutzer teilen sich eine Anfrage. Ein Neustart holt neu.
+//   - Ein Base-Dog bekommt nie ein Token, sondern eine GoogleVerbindung: sie kann nur `fetch` auf erlaubte
+//     Google-Hosts (https, Standard-Port, keine Zugangsdaten in der URL), setzt den Bearer selbst und folgt
+//     keiner Umleitung. Der Token landet zusaetzlich im Scrub des Laufs (KeyRunState), falls ein Dog ihn doch
+//     irgendwo spiegelt.
+//   - Kein Rueckgriff auf den Kennel-Besitzer: der Anbieter eines Laufs kennt genau einen Nutzer.
+//   - Trennen widerruft bei Google und loescht die Zeile; scheitert der Widerruf, wird trotzdem geloescht (Log).
+import type { IVerbindung, VerbindungsAnfrage } from '@martinschmieschek/slopdogs-core';
+import type { IVerbindungsAnbieter, VerbindungsAnfrageAnAnbieter } from '@martinschmieschek/slopdogs-core/runtime';
+import type { KeyRunState } from '../keysCapability';
+import { GoogleOAuthKlient, GoogleRechte, VerbindungsFehler, type FetchFn } from './GoogleOAuth';
+import type { VerbindungsSicht, VerbindungsStore } from './VerbindungsStore';
+
+interface GecachterToken {
+    token: string;
+    ablaufMs: number;
+}
+
+/** Ob ein Lauf die Verbindung seines Nutzers hergeben darf — der Kennel-Lauf entscheidet (KennelRunHandler). */
+export type VerbindungsFreigabe = () => boolean;
+
+/** Der Anbieter eines Laufs; `schliesse()` am Laufende — danach wirft jede Verbindung dieses Laufs. */
+export interface LaufVerbindungsAnbieter extends IVerbindungsAnbieter {
+    freigegeben(): boolean;
+    schliesse(): void;
+}
+
+export interface GoogleVerbindungenOptionen {
+    /** `fetch` fuer die Aufrufe der Dogs (Tests: ein Mock). */
+    fetch?: FetchFn;
+    now?: () => number;
+}
+
+export class GoogleVerbindungen {
+    /**
+     * Die Hosts, an die eine GoogleVerbindung den Bearer schickt. Drive v3 (Metadaten, Download mit `alt=media`)
+     * und der Upload (`/upload/drive/v3/files`, auch resumable: `308 Resume Incomplete` ohne Location geht durch) laufen alle ueber www.googleapis.com.
+     * Ein weiterer Dienst kommt hier dazu, wenn ein Base-Dog ihn braucht — nie per Konfiguration von aussen.
+     */
+    static readonly ERLAUBTE_HOSTS: ReadonlySet<string> = new Set(['www.googleapis.com']);
+    /** So lange vor dem Ablauf gilt ein Access-Token schon als abgelaufen. */
+    static readonly PUFFER_MS = 120_000;
+    /** Kopfzeilen, die ein Dog nicht selbst setzen darf (Bearer setzt die Verbindung, der Rest gehoert nicht hierher). */
+    private static readonly GESPERRTE_KOEPFE = ['authorization', 'proxy-authorization', 'cookie', 'host'];
+
+    // Echte private Felder: auch util.inspect/console.log auf den Dienst (oder auf deps, die ihn tragen) zeigt keine Tokens.
+    readonly #tokens = new Map<string, GecachterToken>();
+    readonly #laufend = new Map<string, Promise<string>>();
+    readonly #generation = new Map<string, number>();
+    private readonly fetchFn: FetchFn;
+    private readonly now: () => number;
+
+    constructor(
+        private readonly store: VerbindungsStore,
+        private readonly oauth: GoogleOAuthKlient | null,
+        optionen: GoogleVerbindungenOptionen = {},
+    ) {
+        this.fetchFn = optionen.fetch ?? ((url, init) => fetch(url, init));
+        this.now = optionen.now ?? Date.now;
+    }
+
+    /** Ohne Client-ID/Secret oder ohne Master-Key: kein Verbinden, keine Verbindungen. */
+    get verfuegbar(): boolean {
+        return this.oauth !== null && this.store.aktiv;
+    }
+
+    get klient(): GoogleOAuthKlient | null {
+        return this.oauth;
+    }
+
+    async status(userId: string): Promise<VerbindungsSicht | null> {
+        if (!this.store.aktiv) return null;
+        return this.store.finde(userId, 'google');
+    }
+
+    /**
+     * Nach dem Callback: Rechte und Refresh-Token pruefen, Konto-Mail holen, ablegen. Fehlt der Refresh-Token oder
+     * ein verlangtes Recht, wird nichts gespeichert und das frische Token bei Google widerrufen.
+     */
+    async verbindeMitCode(userId: string, code: string, codeVerifier: string, verlangt: readonly string[]): Promise<VerbindungsSicht> {
+        const oauth = this.requireOauth();
+        const antwort = await oauth.tauscheCode(code, codeVerifier);
+        const fehlend = GoogleRechte.fehlende(verlangt, antwort.rechte);
+        if (!antwort.refreshToken || fehlend.length > 0) {
+            // Widerrufen nur, wenn es noch keine Verbindung gibt: mit include_granted_scopes gehoert das frische Token zum
+            // selben Grant wie eine bestehende Verbindung — ein Widerruf naehme auch sie mit.
+            const bestehend = await this.store.finde(userId, 'google').catch(() => null);
+            if (!bestehend) await oauth.widerrufe(antwort.refreshToken ?? antwort.accessToken);
+            if (!antwort.refreshToken) {
+                throw new VerbindungsFehler(
+                    'kein_refresh_token',
+                    'Google hat keinen Refresh-Token geliefert. Nichts gespeichert. Bitte erneut verbinden und alle Rechte bestaetigen.',
+                );
+            }
+            throw new VerbindungsFehler(
+                'rechte_fehlen',
+                `Google hat nicht alle verlangten Rechte erteilt (fehlt: ${fehlend.join(', ')}). Nichts gespeichert. Bitte erneut verbinden und alle Haken setzen.`,
+            );
+        }
+        const kontoMail = await oauth.kontoMail(antwort.accessToken).catch(() => null);
+        this.vergiss(userId);
+        const sicht = await this.store.speichere(userId, 'google', {
+            refreshToken: antwort.refreshToken,
+            rechte: antwort.rechte,
+            kontoMail,
+        });
+        this.#tokens.set(userId, { token: antwort.accessToken, ablaufMs: this.now() + antwort.expiresIn * 1000 });
+        return sicht;
+    }
+
+    /** Trennen: bei Google widerrufen, Zeile loeschen, RAM leeren. Scheitert der Widerruf, wird trotzdem geloescht. */
+    async trenne(userId: string): Promise<{ geloescht: boolean; widerrufen: boolean }> {
+        this.vergiss(userId);
+        let refreshToken: string | null = null;
+        try {
+            // Ohne Master-Key nicht lesbar: dann wird nur geloescht (Widerruf von Hand unter myaccount.google.com).
+            if (this.store.aktiv) refreshToken = await this.store.refreshTokenVon(userId, 'google');
+        } catch (err) {
+            console.warn(
+                `[verbindungen] Trennen: Refresh-Token nicht lesbar (${(err as VerbindungsFehler).code ?? 'Fehler'}) — Zeile wird geloescht.`,
+            );
+        }
+        const widerrufen = refreshToken && this.oauth ? await this.oauth.widerrufe(refreshToken) : false;
+        const geloescht = await this.store.loesche(userId, 'google');
+        if (geloescht && !widerrufen) {
+            console.warn(`[verbindungen] Trennen: Widerruf bei Google gescheitert (Nutzer ${userId}) — Zeile trotzdem geloescht.`);
+        }
+        this.vergiss(userId);
+        return { geloescht, widerrufen };
+    }
+
+    /**
+     * Ein Konto wird geloescht: Google best effort widerrufen (wie `trenne`), dann jede Verbindungszeile des Nutzers
+     * loeschen, auch die eines Anbieters, den dieser Dienst nicht kennt. Wirft nur, wenn die DB nicht loeschen kann.
+     */
+    async vergissNutzer(userId: string): Promise<{ geloescht: number; widerrufen: boolean }> {
+        const google = await this.trenne(userId);
+        const weitere = await this.store.loescheAlle(userId);
+        return { geloescht: (google.geloescht ? 1 : 0) + weitere, widerrufen: google.widerrufen };
+    }
+
+    /**
+     * Der Anbieter fuer GENAU einen Lauf: nur `nutzerId`, nur wenn `freigabe()` zustimmt, nur wenn die Verbindung
+     * alle Rechte traegt, die der Dog verlangt. Sonst null — kein Rueckgriff auf andere Nutzer.
+     */
+    anbieterFuer(nutzerId: string | null, freigabe: VerbindungsFreigabe, lauf: KeyRunState | null): LaufVerbindungsAnbieter {
+        let offen = true;
+        const freigegeben = (): boolean => offen && !!nutzerId && this.verfuegbar && freigabe();
+        return {
+            freigegeben,
+            verbindung: async (anfrage: VerbindungsAnfrageAnAnbieter): Promise<IVerbindung | null> => {
+                if (anfrage.art !== 'google' || !nutzerId || !freigegeben()) return null;
+                const sicht = await this.store.finde(nutzerId, 'google');
+                if (!sicht) return null;
+                if (GoogleRechte.fehlende(anfrage.rechte, sicht.rechte).length > 0) return null;
+                return new GoogleVerbindung(this, nutzerId, lauf, () => offen);
+            },
+            schliesse: () => {
+                offen = false;
+            },
+        };
+    }
+
+    /** Fuer GoogleVerbindung: ein gueltiger Access-Token des Nutzers (RAM, sonst erneuern). */
+    async accessToken(userId: string): Promise<string> {
+        const gecacht = this.#tokens.get(userId);
+        if (gecacht && gecacht.ablaufMs - GoogleVerbindungen.PUFFER_MS > this.now()) return gecacht.token;
+        const laufend = this.#laufend.get(userId);
+        if (laufend) return laufend;
+        const gen = this.#generation.get(userId) ?? 0;
+        const anfrage = this.erneuere(userId, gen).finally(() => {
+            if (this.#laufend.get(userId) === anfrage) this.#laufend.delete(userId);
+        });
+        this.#laufend.set(userId, anfrage);
+        return anfrage;
+    }
+
+    /** Google lehnt den Token ab (401): beim naechsten Aufruf neu holen. */
+    verwirfToken(userId: string, token: string): void {
+        if (this.#tokens.get(userId)?.token === token) this.#tokens.delete(userId);
+    }
+
+    /** Fuer GoogleVerbindung: gedrosselt lastUsedAt nachziehen. */
+    beruehre(userId: string): void {
+        this.store.beruehre(userId, 'google');
+    }
+
+    /** Fuer GoogleVerbindung: der eigentliche Aufruf (Tests ersetzen ihn ueber die Optionen). */
+    sende(url: string, init: RequestInit): Promise<Response> {
+        return this.fetchFn(url, init);
+    }
+
+    /** Prueft eine Ziel-Adresse; wirft fuer alles, was den Bearer nicht bekommen darf. */
+    static pruefeZiel(raw: string): URL {
+        let url: URL;
+        try {
+            url = new URL(raw);
+        } catch {
+            throw new VerbindungsFehler('adresse_ungueltig', 'Keine gueltige Adresse.');
+        }
+        if (url.protocol !== 'https:') throw new VerbindungsFehler('nur_https', 'Die Google-Verbindung spricht nur https.');
+        if (url.username || url.password)
+            throw new VerbindungsFehler('adresse_ungueltig', 'Zugangsdaten in der Adresse sind nicht erlaubt.');
+        if (url.port && url.port !== '443') throw new VerbindungsFehler('host_abgelehnt', 'Nur der Standard-Port ist erlaubt.');
+        if (!GoogleVerbindungen.ERLAUBTE_HOSTS.has(url.hostname.toLowerCase())) {
+            throw new VerbindungsFehler('host_abgelehnt', `Host nicht erlaubt fuer die Google-Verbindung: ${url.hostname.slice(0, 253)}`);
+        }
+        return url;
+    }
+
+    /** Die Kopfzeilen eines Dogs, ohne die gesperrten. */
+    static kopfzeilenOhneGesperrte(raw: ConstructorParameters<typeof Headers>[0]): Headers {
+        const headers = new Headers(raw);
+        for (const name of GoogleVerbindungen.GESPERRTE_KOEPFE) headers.delete(name);
+        return headers;
+    }
+
+    private async erneuere(userId: string, gen: number): Promise<string> {
+        const oauth = this.requireOauth();
+        const refreshToken = await this.store.refreshTokenVon(userId, 'google');
+        if (!refreshToken) throw new VerbindungsFehler('nicht_verbunden', 'Keine Google-Verbindung.', 404);
+        const antwort = await oauth.erneuere(refreshToken);
+        // Getrennt, waehrend die Anfrage lief: das Token nicht mehr ablegen (und nicht zurueckschreiben).
+        if ((this.#generation.get(userId) ?? 0) !== gen)
+            throw new VerbindungsFehler('nicht_verbunden', 'Die Verbindung wurde getrennt.', 404);
+        if (antwort.refreshToken && antwort.refreshToken !== refreshToken) {
+            await this.store.ersetzeRefreshToken(userId, 'google', antwort.refreshToken, refreshToken);
+            if ((this.#generation.get(userId) ?? 0) !== gen) {
+                throw new VerbindungsFehler('nicht_verbunden', 'Die Verbindung wurde waehrenddessen getrennt oder neu verbunden.', 404);
+            }
+        }
+        this.#tokens.set(userId, { token: antwort.accessToken, ablaufMs: this.now() + antwort.expiresIn * 1000 });
+        return antwort.accessToken;
+    }
+
+    private vergiss(userId: string): void {
+        this.#generation.set(userId, (this.#generation.get(userId) ?? 0) + 1);
+        this.#tokens.delete(userId);
+        this.#laufend.delete(userId);
+    }
+
+    private requireOauth(): GoogleOAuthKlient {
+        if (!this.oauth)
+            throw new VerbindungsFehler('google_nicht_konfiguriert', 'Google-Verbindungen sind auf diesem Server nicht eingerichtet.', 503);
+        if (!this.store.aktiv)
+            throw new VerbindungsFehler('verbindungen_aus', 'Verbindungen sind auf diesem Server aus (kein Master-Key).', 503);
+        return this.oauth;
+    }
+}
+
+/**
+ * Die Verbindung, die ein Base-Dog in der Hand haelt. Sie traegt kein Token — nur den Nutzer und den Dienst, der
+ * es fuer jeden Aufruf holt. JSON-serialisiert ist sie ein Platzhalter.
+ */
+export class GoogleVerbindung implements IVerbindung {
+    readonly art = 'google' as const;
+    // Echte private Felder: weder JSON, noch Object.keys, noch ein `as any` fuehrt zum Dienst (und von dort zum Token).
+    readonly #dienst: GoogleVerbindungen;
+    readonly #nutzerId: string;
+    readonly #lauf: KeyRunState | null;
+    readonly #offen: () => boolean;
+
+    constructor(dienst: GoogleVerbindungen, nutzerId: string, lauf: KeyRunState | null, offen: () => boolean = () => true) {
+        this.#dienst = dienst;
+        this.#nutzerId = nutzerId;
+        this.#lauf = lauf;
+        this.#offen = offen;
+    }
+
+    async fetch(url: string, init: VerbindungsAnfrage = {}): Promise<Response> {
+        if (!this.#offen()) throw new VerbindungsFehler('lauf_beendet', 'Die Verbindung gilt nur in ihrem Lauf.', 409);
+        const ziel = GoogleVerbindungen.pruefeZiel(url);
+        const headers = GoogleVerbindungen.kopfzeilenOhneGesperrte(init.headers);
+        // Nur diese Felder reisen weiter — kein `dispatcher` (Proxy, DNS, TLS), keine Umleitungs-Wahl des Dogs.
+        // `duplex: 'half'` braucht ein Stream-Body (Upload); einen anderen Wert kennt fetch nicht.
+        const sicher: RequestInit = {
+            method: init.method,
+            body: init.body,
+            signal: init.signal,
+            ...(init.duplex === 'half' ? { duplex: 'half' as const } : {}),
+        };
+        const token = await this.#dienst.accessToken(this.#nutzerId);
+        this.#lauf?.remember(token);
+        headers.set('authorization', `Bearer ${token}`);
+        const res = await this.#dienst.sende(ziel.toString(), { ...sicher, headers, redirect: 'manual' });
+        // Eine echte Umleitung (mit Location) folgt niemand. `308 Resume Incomplete` des Drive-Uploads (ohne Location)
+        // ist keine Umleitung und geht an den Dog zurueck.
+        if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400 && res.headers.has('location'))) {
+            await res.body?.cancel().catch(() => undefined);
+            throw new VerbindungsFehler('weiterleitung_abgelehnt', 'Google hat umgeleitet — die Verbindung folgt keiner Umleitung.', 502);
+        }
+        if (res.status === 401) this.#dienst.verwirfToken(this.#nutzerId, token);
+        this.#dienst.beruehre(this.#nutzerId);
+        return res;
+    }
+
+    toJSON(): string {
+        return '[verbindung:google]';
+    }
+}

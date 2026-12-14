@@ -446,7 +446,9 @@ Available via MCP (`POST /mcp`), via the OpenAPI mirror (`POST /actions/<tool>`)
 ```
 GET  /auth/me                         Browser session check
 GET  /auth/google/login                Start Google flow (?returnTo=…)
-GET  /auth/google/callback             Google OAuth callback
+GET  /auth/google/callback             Google OAuth callback (new session id after login)
+GET  /auth/verbinden/google            Connect your Google account for base dogs (signed in; ?returnTo=…) — separate from login
+GET  /auth/verbinden/google/callback   Connect callback: state + PKCE, back to …&verbunden=google or …&verbindungsfehler=<code>
 POST /auth/logout                      Clear session
 
 GET  /auth/tokens                      HTML — manage Personal Access Tokens; JSON with Accept: application/json
@@ -532,6 +534,17 @@ The MCP server returns **Spuren rules + a pointer to the full guide** as the `in
 | `DELETE` | `/api/keys/:alias` | Delete one of yours; foreign and unknown both answer `404` |
 
 Login required. Keys are AES-256-GCM encrypted in the auth database and never returned; dogs use them through `keys.fetch(url, opts)` with `{{key:<alias>}}` — substituted on the server, only to the key's `allowedDomains` (https, no private networks, no redirects), with the keys of whoever runs the kennel. `kennelGrants` (opt-in, needs `quotaPerDay`) lets runs of your own listed kennels use the key for any runner. A database reset deletes the key store. MCP: `set_key`, `list_keys`, `delete_key` — no `get_key`. The `/account?tab=keys` screen manages these.
+
+### Sign-ins required by base dogs (keys and connections)
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| `GET` | `/api/anmeldungen` | What the loaded base dogs require (`static anmeldung` on the class): per requirement `art` (`google` with `rechte`, `apiKey` with `alias` and `domains`) and `verlangtVon` (dog, package, version, why). Signed in, also `erfuellt` (Google: your own connection has every right; key: you have a key with that alias), `fehlendeRechte`, `kontoMail` and `google.verbindung`. Anonymous: only the requirements. Never a token |
+| `DELETE` | `/api/verbindungen/google` | Disconnect: revoke at Google and delete the stored connection (also `POST`). If the revoke fails, the connection is deleted anyway and the failure logged. `401` signed out; with the browser session only from SlopDogs pages (`403 cross_origin_refused`) |
+
+Connecting runs in the browser: `/auth/verbinden/google` asks Google for the union of the rights all loaded base dogs declare, plus `openid email`, offline with consent and PKCE. The refresh token is stored AES-256-GCM encrypted with the key store's master key (table `UserVerbindung`); access tokens live only in memory and are renewed from it. A base dog never sees a token: in a run it gets a connection object whose `fetch` adds the bearer only for `https://www.googleapis.com`, with no redirects. Only the runner's own connection is used — never the kennel owner's — and only in kennels with an owner that the runner owns or edits, where every dog comes from the runner or a hand of the kennel (owner, editors; community dogs only when frozen). The connection object is closed when the run ends. A run that got a connection is personal: its result is never shared in the result cache, and the dog's own cache is keyed per user — only in runs that may use the connection; elsewhere it caches like an anonymous run. `308 Resume Incomplete` (Drive resumable upload) passes; a 3xx with `Location` is refused. MCP `list_keys` shows per key which loaded dogs need the alias, the open requirements and the Google connection with a link to connect.
+
+Key rotation: `scripts/rotateKeystore.cjs` re-encrypts the stored connections together with the keys (`--owner` limits both to one user); a connection no configured master key opens stays as it is and is counted as failed — the user connects again. Deleting an account: `GoogleVerbindungen.vergissNutzer(userId)` revokes at Google (best effort) and deletes every connection row of the user; `UserVerbindung` has no foreign key on `User` (additive schema), so whatever deletes a user calls it. No route deletes users today.
 
 ### Your pages
 

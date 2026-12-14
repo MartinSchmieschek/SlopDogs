@@ -2,7 +2,7 @@
 //
 // Endpoints:
 //   GET  /auth/google/login     -> redirects to Google consent screen (?betaKey= rides along in the session)
-//   GET  /auth/google/callback  -> handles Google's redirect, upserts the User, sets session. With
+//   GET  /auth/google/callback  -> handles Google's redirect, upserts the User, regenerates the session (new id), sets userId. With
 //                                  SLOPDOGS_STAGE=beta and auth on, every Google account must be unlocked once
 //                                  with a beta key (one key, one account) — else the key page (beta-page.ts)
 //   GET  /auth/me               -> returns current user from session, or 401
@@ -11,6 +11,7 @@
 // MCP-OAuth-AS endpoints (/auth/authorize, /auth/token, /auth/register) come later.
 
 import { Router, type Request, type Response } from 'express';
+import type { Client } from 'openid-client';
 import type { PrismaClient } from '../../store/generated/prisma-auth-client';
 import { getGoogleClient, generatePkce, getRedirectUri } from './google';
 import { createOAuthRouter } from './oauth-as';
@@ -25,7 +26,18 @@ export type AuthRouterOptions = {
      * (404), damit kein MCP-Client einen Login-Weg entdeckt, der ins Leere fuehrt.
      */
     localMode?: boolean;
+    /** Der Google-Klient des Logins — Standard `getGoogleClient` (Discovery); Tests reichen eine Attrappe. */
+    googleClient?: () => Promise<Client>;
 };
+
+/**
+ * Nach dem Login eine neue Session-ID (Schutz vor Session-Fixation): die Session vor dem Login war anonym anlegbar,
+ * ihre ID gilt danach nicht mehr. Nichts darin muss ueberleben — returnTo liest der Callback vorher aus; der state
+ * des Verbindens (`verbinden`) und die OAuth-Zustimmung (`oauthPending`) entstehen erst in der angemeldeten Session.
+ */
+export function regenerateSession(req: Request): Promise<void> {
+    return new Promise((resolve, reject) => req.session.regenerate((err: unknown) => (err ? reject(err) : resolve())));
+}
 
 /**
  * `sameOrigin` haelt die Pfade, die mit der Session Zugaenge ausgeben oder widerrufen (PATs, OAuth-Zustimmung),
@@ -38,6 +50,7 @@ export function createAuthRouter(prisma: PrismaClient, sameOrigin: SameOriginGua
         return router;
     }
     const betaKeys = new BetaKeys(prisma as unknown as BetaKeyPrisma);
+    const googleClient = options.googleClient ?? getGoogleClient;
 
     // OAuth 2.1 AS endpoints — /authorize, /token, /revoke, /register. Die Zustimmung (POST /authorize) stellt mit
     // der Session einen Code aus: nur von der eigenen Zustimmungsseite.
@@ -59,7 +72,7 @@ export function createAuthRouter(prisma: PrismaClient, sameOrigin: SameOriginGua
 
     router.get('/google/login', async (req: Request, res: Response) => {
         try {
-            const client = await getGoogleClient();
+            const client = await googleClient();
             const { codeVerifier, codeChallenge, state } = generatePkce();
 
             req.session.pkce = {
@@ -87,7 +100,7 @@ export function createAuthRouter(prisma: PrismaClient, sameOrigin: SameOriginGua
 
     router.get('/google/callback', async (req: Request, res: Response) => {
         try {
-            const client = await getGoogleClient();
+            const client = await googleClient();
             const pkce = req.session.pkce;
 
             if (!pkce) {
@@ -135,11 +148,10 @@ export function createAuthRouter(prisma: PrismaClient, sameOrigin: SameOriginGua
                     return;
                 }
             }
-            delete req.session.betaKey;
-
-            req.session.userId = user.id;
             const returnTo = pkce.returnTo ?? '/auth/me';
-            delete req.session.pkce;
+            // Neue Session-ID; pkce und betaKey gehen dabei mit der alten Session weg.
+            await regenerateSession(req);
+            req.session.userId = user.id;
 
             res.redirect(returnTo);
         } catch (err: any) {

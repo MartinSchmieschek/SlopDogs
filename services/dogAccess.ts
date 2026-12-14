@@ -18,6 +18,7 @@ import {
     canRead,
     canRun,
     effectiveVisibility,
+    isFrozen,
     parseList,
     type Access,
     type AclEntity,
@@ -134,6 +135,13 @@ export class DogRunPolicy {
     private readonly kennelHands: Set<string>;
     private readonly kennelOwnerCtx: AuthCtx;
     private readonly runnerCtx: AuthCtx | undefined;
+    /** Wie viele Dogs dieses Laufs dem Aufrufer fremd sind (eigener Namensraum) — zaehlt instantiate(). */
+    private fremdeDogs = 0;
+    /**
+     * Wie viele Dogs dieses Laufs Code tragen, den nicht der Aufrufer oder eine Hand des Kennels geschrieben hat und den
+     * ein anderer jederzeit aendern kann (Community-Dogs, fremde oeffentliche Dogs) — zaehlt instantiate().
+     */
+    private fremdeHaende = 0;
 
     constructor(
         kennel: IKennelConfig,
@@ -172,6 +180,32 @@ export class DogRunPolicy {
         return this.mayRun(byTrigger) ? byTrigger : { ownerId: null, visibility };
     }
 
+    /**
+     * Darf dieser Lauf die eigenen Verbindungen des Aufrufers (Google) an Base-Dogs geben? (Anmeldung als Baustein)
+     *
+     * Nur, wenn der Aufrufer den Kennel selbst in der Hand hat — Besitzer oder ausdruecklich eingetragener Editor eines
+     * Kennels mit Besitzer (kein Community-Kennel) — und jeder eigene Dog des Laufs von ihm oder einer Hand des Kennels
+     * stammt (Besitzer/Editoren; Community-Dogs nur gefroren). Sonst koennte ein fremder Kennel, den jemand nur aufruft
+     * (ein Link, eine Kennel-Seite), oder ein fremder Dog, dessen neuen Kopf ein anderer schreibt, mit dessen
+     * Google-Konto lesen und schreiben und das Ergebnis weiterreichen. Wird nach dem Fuellen gefragt (Core: Freigabe
+     * und Cache-Namensraum), dann sind alle Dogs gezaehlt. Bewusst: Editoren des Kennels gelten als vertraut — ihr Code
+     * sieht die Daten des Besitzers, wenn der Besitzer laeuft, und umgekehrt.
+     */
+    verbindungenErlaubt(): boolean {
+        const runner = this.runnerCtx?.user?.id;
+        if (!runner || this.runnerCtx?.isSuperUser) return false;
+        if (!this.kennelOwnerId) return false;
+        if (!this.kennelHands.has(runner)) return false;
+        return this.fremdeDogs === 0 && this.fremdeHaende === 0;
+    }
+
+    /** Stammt dieser Dog vom Aufrufer oder einer Hand des Kennels? Community-Dogs nur, wenn gefroren (unveraenderlich). */
+    private vonEigenerHand(dog: AclEntity): boolean {
+        const owner = dog.ownerId ?? null;
+        if (!owner) return isFrozen(dog);
+        return owner === this.runnerCtx?.user?.id || this.kennelHands.has(owner);
+    }
+
     /** Laeuft er im eigenen Namensraum? Ja, wenn der Aufrufer seinen Code nicht lesen darf. */
     isForeignToRunner(dog: AclEntity): boolean {
         if (!this.runnerCtx || this.runnerCtx.isSuperUser) return false;
@@ -185,11 +219,13 @@ export class DogRunPolicy {
         dog: AclEntity,
         lineageId: string,
     ): SerializedDog<unknown> {
+        if (!this.vonEigenerHand(dog)) this.fremdeHaende++;
         const imitates = (config as IMimicDogConfig).imitates;
         const isMimic = typeof imitates === 'string' && imitates.length > 0;
         if (!this.isForeignToRunner(dog)) {
             return isMimic ? new MimicDog(config as IMimicDogConfig, storageId) : new SerializedDog(config, storageId);
         }
+        this.fremdeDogs++;
         const scope: ForeignDogScope = { lineageId, ownerMayRead: canRead(dog, this.kennelOwnerCtx) };
         return isMimic
             ? new RunnerScopedMimicDog(config as IMimicDogConfig, storageId, scope)

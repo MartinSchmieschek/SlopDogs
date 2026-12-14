@@ -1,12 +1,13 @@
 /**
- * Rotation des Key-Stores (P4c): verschluesselt jede UserKey-Zeile auf die hoechste konfigurierte
- * Master-Key-Version um (KEYSTORE_MASTER_KEY_V2, …). Batchweise, Host-seitig, ohne Ausgabe eines
+ * Rotation des Key-Stores (P4c): verschluesselt jede UserKey-Zeile und jede UserVerbindung-Zeile (Refresh-Tokens
+ * der Google-Verbindungen) auf die hoechste konfigurierte Master-Key-Version um (KEYSTORE_MASTER_KEY_V2, …). Batchweise, Host-seitig, ohne Ausgabe eines
  * Klartexts — auf stdout stehen nur Zahlen.
  *
  *   KEYSTORE_MASTER_KEY_V1=<alt> KEYSTORE_MASTER_KEY_V2=<neu> node scripts/rotateKeystore.cjs [--owner <userId>] [--batch <n>]
  *
- * Danach V1 aus der Env nehmen. Zeilen, die mit keinem konfigurierten Key entschluesseln, bleiben
- * unangetastet und werden gezaehlt (failed); keys.fetch meldet fuer sie key_undecryptable.
+ * `--owner` begrenzt beide Tabellen auf einen Nutzer. Danach V1 aus der Env nehmen. Zeilen, die mit keinem
+ * konfigurierten Key entschluesseln, bleiben unangetastet und werden gezaehlt (failed); keys.fetch meldet fuer sie
+ * key_undecryptable, eine Verbindung verbindung_unlesbar.
  */
 'use strict';
 
@@ -21,17 +22,18 @@ function argValue(name) {
     return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
-/** Der Dienst aus dem Build (dist) oder, lokal, direkt aus der TypeScript-Quelle. */
-function loadKeyStoreModule(root) {
-    const built = path.join(root, 'dist', 'services', 'KeyStoreService.js');
+/** Ein Dienst aus dem Build (dist) oder, lokal, direkt aus der TypeScript-Quelle. `teile` ohne Endung. */
+function loadModule(root, ...teile) {
+    const built = path.join(root, 'dist', ...teile) + '.js';
     if (fs.existsSync(built)) return require(built);
     require('ts-node/register');
-    return require(path.join(root, 'services', 'KeyStoreService.ts'));
+    return require(path.join(root, ...teile) + '.ts');
 }
 
 async function main() {
     const root = process.cwd();
-    const { KeyStoreService, MasterKeyring } = loadKeyStoreModule(root);
+    const { KeyStoreService, MasterKeyring } = loadModule(root, 'services', 'KeyStoreService');
+    const { VerbindungsStore } = loadModule(root, 'services', 'verbindungen', 'VerbindungsStore');
     const keyring = MasterKeyring.fromEnv(process.env);
     if (!keyring) {
         console.error('[rotateKeystore] KEYSTORE_MASTER_KEY_V1 fehlt — nichts zu tun.');
@@ -46,7 +48,11 @@ async function main() {
         const owner = argValue('--owner');
         const result = await service.rotate({ batchSize: batch, ...(owner ? { ownerId: owner } : {}) });
         console.log(`[rotateKeystore] Ziel V${result.target}: ${result.rotated} umgeschluesselt, ${result.failed} nicht entschluesselbar.`);
-        if (result.failed > 0) process.exitCode = 2;
+        const verbindungen = await new VerbindungsStore(prisma, keyring).rotiere({ batchSize: batch, ...(owner ? { userId: owner } : {}) });
+        console.log(
+            `[rotateKeystore] Verbindungen Ziel V${verbindungen.target}: ${verbindungen.rotated} umgeschluesselt, ${verbindungen.failed} nicht entschluesselbar.`,
+        );
+        if (result.failed > 0 || verbindungen.failed > 0) process.exitCode = 2;
     } finally {
         await prisma.$disconnect();
     }

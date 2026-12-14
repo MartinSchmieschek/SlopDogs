@@ -5,7 +5,7 @@
 
   <nav class="sd-tabs tabs" role="tablist" aria-label="Account">
     @for (t of tabs(); track t) {
-      <button type="button" role="tab" class="sd-tab" [attr.aria-selected]="tab() === t" (click)="select(t)">{{ t }}</button>
+      <button type="button" role="tab" class="sd-tab" [attr.aria-selected]="tab() === t" (click)="select(t)">{{ tabLabel(t) }}</button>
     }
   </nav>
 
@@ -129,6 +129,92 @@
 
       @case ('keys') {
         <section class="pane">
+          <h3 class="sd-h2">Required by dogs</h3>
+          @if (reqNotice(); as n) {
+            <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
+          }
+          @switch (reqState()) {
+            @case ('loading') { <sd-track-skeleton [count]="2" /> }
+            @case ('error') {
+              <sd-banner [text]="reqError()!"><button type="button" class="sd-btn sd-btn--sm" (click)="loadRequirements()">Retry</button></sd-banner>
+            }
+            @case ('ready') {
+              @for (r of req()!.anforderungen; track $index) {
+                <article class="req">
+                  <div class="req__head">
+                    <h4 class="req__title">
+                      @if (r.art === 'google') { Google } @else { <span class="sd-data">{{ r.alias }}</span> }
+                    </h4>
+                    @if (r.erfuellt !== undefined) {
+                      <span class="sd-chip" [class.sd-chip--live]="r.erfuellt">{{ r.erfuellt ? 'met' : 'not met' }}</span>
+                    }
+                  </div>
+                  <p class="req__what sd-small">
+                    @if (r.art === 'google') {
+                      Permissions:
+                      @for (x of r.rechte; track x) { <span class="sd-data">{{ x }}</span>{{ $last ? '' : ', ' }} }
+                    } @else {
+                      Domains:
+                      @for (x of r.domains; track x) { <span class="sd-data">{{ x }}</span>{{ $last ? '' : ', ' }} }
+                    }
+                  </p>
+
+                  @if (r.art === 'google') {
+                    @let g = req()!.google;
+                    @if (g.verbindung?.verbunden) {
+                      <p class="req__what sd-small sd-muted">
+                        Connected as <span class="sd-data">{{ g.verbindung!.kontoMail || 'unknown account' }}</span>
+                        @if (g.verbindung!.createdAt) { · connected since {{ g.verbindung!.createdAt!.slice(0, 10) }} }
+                        @if (g.verbindung!.lastUsedAt) { · last used {{ g.verbindung!.lastUsedAt!.slice(0, 10) }} }
+                      </p>
+                    }
+                    @if (r.fehlendeRechte?.length) {
+                      <p class="req__what sd-small">Missing permissions:
+                        @for (x of r.fehlendeRechte; track x) { <span class="sd-data">{{ x }}</span>{{ $last ? '' : ', ' }} }
+                      </p>
+                    }
+                    @if (!g.verfuegbar) {
+                      <p class="req__what sd-small sd-muted">This server can't connect to Google right now.</p>
+                    }
+                    <div class="req__actions">
+                      @if (g.verbindung?.verbunden) {
+                        @if (r.erfuellt === false) {
+                          <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Reconnect with Google</button>
+                        }
+                        <button type="button" class="sd-btn sd-btn--sm" [disabled]="reqBusy()" [attr.aria-busy]="reqBusy()" (click)="disconnectGoogle()">Disconnect</button>
+                      } @else {
+                        <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Connect with Google</button>
+                      }
+                    </div>
+                  } @else {
+                    @if (r.fehlendeDomains?.length) {
+                      <p class="req__what sd-small">Your key <span class="sd-data">{{ r.alias }}</span> does not allow:
+                        @for (x of r.fehlendeDomains; track x) { <span class="sd-data">{{ x }}</span>{{ $last ? '' : ', ' }} }
+                      </p>
+                    }
+                    <div class="req__actions">
+                      <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="r.erfuellt === false" (click)="setKeyFor(r)">Set key</button>
+                    </div>
+                  }
+
+                  <div class="req__by">
+                    <span class="sd-label">Required by</span>
+                    @for (d of r.verlangtVon; track d.dog) {
+                      <p class="req__dog sd-small">
+                        <span class="sd-data">{{ d.dog }}</span>
+                        @if (d.paket) { <span class="req__pkg sd-muted">{{ d.paket }}{{ d.version ? '@' + d.version : '' }}</span> }
+                        <span class="req__why">{{ d.wozu }}</span>
+                      </p>
+                    }
+                  </div>
+                </article>
+              } @empty {
+                <p class="empty">{{ noRequirements }}</p>
+              }
+            }
+          }
+
+          <h3 class="sd-h2">Your keys</h3>
           <sd-banner tone="info" [text]="keysNotice" />
 
           @switch (keysState()) {

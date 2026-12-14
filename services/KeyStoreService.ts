@@ -253,6 +253,14 @@ export class KeyStoreService {
     }
 
     /**
+     * Der Master-Keyring fuer andere verschluesselte Geheimnisse derselben Art (UserVerbindung: Refresh-Tokens).
+     * null, wenn der Key-Store aus ist. Gibt keinen Klartext heraus — nur seal/open mit eigener AAD.
+     */
+    get masterKeyring(): MasterKeyring | null {
+        return this.keyring;
+    }
+
+    /**
      * Wem gehoeren die Keys dieses Aufrufers? Die echte user.id; der Super-User ohne user nur, wenn
      * lokal KEYSTORE_SUPERUSER_OWNER gesetzt ist — sonst niemand (fail-closed).
      */

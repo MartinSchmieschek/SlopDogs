@@ -237,3 +237,75 @@
   background: var(--bg, #fff);
   color: inherit;
 }
+
+// Required by dogs: one card per requirement, the dogs that ask for it below.
+.req {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--line);
+
+  p {
+    margin: 0;
+  }
+}
+
+.req__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
+.req__title {
+  margin: 0;
+  font: inherit;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.req__what {
+  overflow-wrap: anywhere;
+}
+
+.req__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.req__by {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+
+  .sd-label {
+    margin: 0;
+  }
+}
+
+.req__dog {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s2);
+}
+
+.req__pkg {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.req__notice {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  background: var(--live-soft);
+  color: var(--live-ink);
+
+  &--error {
+    background: var(--warn-soft);
+    color: var(--ink);
+    border-left: 2px solid var(--warn-ink);
+  }
+}

@@ -75,6 +75,12 @@ import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from '../seed-d
 import { maintainedSeedLineages } from '../seed-data/kennels/maintainedSeedLineages';
 import { SeedKeptDogs } from '../seed-data/kennels/seedKeptDogs';
 import { LandingKennels } from '../mcp/auth/landingKennels';
+import { AnmeldungsKatalog } from '../services/anmeldungen/AnmeldungsKatalog';
+import { GoogleOAuthKlient } from '../services/verbindungen/GoogleOAuth';
+import { GoogleVerbindungen } from '../services/verbindungen/GoogleVerbindungen';
+import { VerbindungsStore, type VerbindungsPrisma } from '../services/verbindungen/VerbindungsStore';
+import { VerbindenRouter } from '../mcp/auth/verbindenRouter';
+import { VerbindungenRouteHandler } from '../api/routes/VerbindungenRouteHandler';
 
 export type CreateHttpApplicationInput = {
     nodeEnv: string;
@@ -286,12 +292,23 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     const localUser = localMode ? await upsertLocalUser(authPrisma) : undefined;
     // Key-Store (P4c): im Auth-Client, Master-Key aus der Env; ohne KEYSTORE_MASTER_KEY_V1 aus (503).
     const keyStore = KeyStoreService.fromEnv(authPrisma);
+    // Anmeldung als Baustein: was die geladenen Base-Dogs verlangen (static anmeldung), und die Google-Verbindungen der
+    // Nutzer — Refresh-Token verschluesselt mit dem Master-Key des Key-Stores, Access-Token nur im RAM. Client-ID und
+    // Secret wie beim Login (GOOGLE_OAUTH_*); fehlen sie oder der Master-Key, gibt es kein Verbinden.
+    const packs = BaseDogPacks.fromLoadedModules();
+    const anmeldungsKatalog = AnmeldungsKatalog.ausBaseDogs(allBaseDogs, (dog) => packs.packageOf(dog));
+    const googleVerbindungen = new GoogleVerbindungen(
+        new VerbindungsStore(authPrisma as unknown as VerbindungsPrisma, keyStore.masterKeyring),
+        localMode ? null : GoogleOAuthKlient.fromEnv(),
+    );
     app.use(cookieParser());
     app.use(express.urlencoded({ extended: false, limit: '1mb' }));
     app.use(createSessionMiddleware());
     app.use(createAuthContextMiddleware(authPrisma, { localUser }));
     // PAT-Ausgabe/-Widerruf, OAuth-Zustimmung und PUT /api/my-pages mit Session nur von eigenen Seiten — die Origin-Regel von CORS.
     const sameOriginGuard = new SameOriginGuard((req) => allowedOriginForRequest(req));
+    // Verbinden eines Dienstes (/auth/verbinden/google), getrennt vom Login (vor dem Auth-Router montiert); lokal gibt es kein Google.
+    if (!localMode) app.use('/auth/verbinden', new VerbindenRouter(googleVerbindungen, anmeldungsKatalog).router());
     app.use('/auth', createAuthRouter(authPrisma, sameOriginGuard, { localMode }));
     // Lokal keine OAuth-Discovery: ein MCP-Client soll keinen Login-Weg finden, den es dort nicht gibt.
     if (!localMode) app.use('/.well-known', createDiscoveryRouter());
@@ -448,6 +465,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     app.get(API_ROUTE.kennelListStatus, myPagesRedirect.listStatus(kennelListPage));
     // Key-Store (P4c): /api/keys und /api/keys/:alias — ebenfalls VOR /api/:subpath.
     new KeysRouteHandler(keyStore).registerRoutes(app);
+    // Anmeldung als Baustein: /api/anmeldungen und /api/verbindungen/google — ebenfalls VOR /api/:subpath.
+    new VerbindungenRouteHandler(anmeldungsKatalog, keyStore, googleVerbindungen, sameOriginGuard).registerRoutes(app);
     // Eigene Seiten: /api/my-pages — ebenfalls VOR /api/:subpath.
     new MyPagesRouteHandler(myPages, sameOriginGuard).registerRoutes(app);
     // Beta (SLOPDOGS_STAGE=beta, Beta-Keys): /api/beta, /api/beta/keys, /api/beta/keys/:id — ebenfalls VOR /api/:subpath.
@@ -478,6 +497,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         cacheHandler,
         callCounter: input.callCounter,
         runGates,
+        verbindungen: googleVerbindungen,
     });
     // Ergebnis-Cache P2: jede angefragte TTL wird gegen die Cache-Klasse der Crew geprueft (REST, MCP, Import).
     kennelsController.setResultCacheTtlGate(kennelRunHandler.cacheClasses);
@@ -571,7 +591,6 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Hunde, kann sie aber nicht verdrahten (frueher standen hier hartcodiert leere Arrays).
     // Das Paket (`pack`, P6) haengt an der Klasse — hier, solange die echte Instanz noch da ist;
     // list_nodes sieht danach nur noch das flache Objekt (dieselbe Ableitung wie GET /api/nodes).
-    const packs = BaseDogPacks.fromLoadedModules();
     const baseDogsList: BaseDogInfo[] = allBaseDogs.map((dog) => {
         // Infrastruktur-Dogs tragen ihre Verdrahtungs-Anweisung als statisches Feld an der
         // Klasse (siehe WebSocketChannelRetriever.mcpGuidance). Von dort reist sie bis in
@@ -636,6 +655,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         callCounter: input.callCounter,
         dogStats,
         keyStore,
+        anmeldungen: { katalog: anmeldungsKatalog, google: googleVerbindungen },
         myPages,
         runGates,
         seededKennelDelete,
