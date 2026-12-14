@@ -648,6 +648,14 @@ const SERVER_ENV_CATALOG: readonly EnvVarSpec[] = [
         consequence: 'Default',
     },
     {
+        name: 'KENNEL_KOPF_ABGLEICH_MS',
+        section: 'operations',
+        since: '#32',
+        purpose: 'Abstand des periodischen Abgleichs KennelKopf gegen den Bestand (ms); 0 = aus (dann nur beim Start und 5 min danach)',
+        defaultValue: '900000',
+        consequence: 'Default',
+    },
+    {
         name: 'KENNEL_STATS_MEMO_MS',
         section: 'operations',
         since: 'P4',
