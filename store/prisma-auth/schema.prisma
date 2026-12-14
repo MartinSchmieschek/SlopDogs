@@ -115,6 +115,8 @@ model UserVerbindung {
 // Oeffentlich freigegebene Drive-Dateien (Teil 3): /f/<publicId> liefert die Datei mit der Google-Verbindung des
 // Besitzers aus. publicId ist zufaellig (128 Bit, base64url), nie die Drive-ID. Freigeben = Zeile anlegen,
 // Widerrufen = Zeile loeschen; die Tabelle ist die Wahrheit fuer /f/. Typ und Name fuer die Kopfzeilen der Auslieferung.
+// Seit dogs-drive 0.2.0 ist die Datei zusaetzlich in Drive fuer „Jeder mit dem Link“ freigegeben (driveOeffentlich):
+// /f/ laedt sie dann zuerst ohne Verbindung, die Verbindung des Besitzers ist nur noch Rueckfall.
 model DateiFreigabe {
   publicId     String    @id                // zufaellig, 22 Zeichen base64url — die oeffentliche Adresse
   ownerId      String                      // User.id — wem die Datei (und die Verbindung) gehoert
@@ -123,6 +125,8 @@ model DateiFreigabe {
   mimeType     String
   size         Int                         // Bytes (hoechstens 25 MB)
   etag         String?                     // Inhalts-ETag beim Freigeben/Ersetzen (MD5 von Drive)
+  driveOeffentlich Boolean @default(false) // auch in Drive selbst „Jeder mit dem Link“ (anyone/reader): /f/ laedt dann ohne Verbindung
+  kontoMail    String?                     // Google-Konto der Verbindung beim Freigeben: Entziehen/Loeschen nur mit demselben Konto (null = Altbestand)
   createdAt    DateTime  @default(now())
 
   @@unique([ownerId, driveFileId])

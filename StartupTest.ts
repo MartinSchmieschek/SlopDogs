@@ -64,6 +64,7 @@ import { MyPagesTests } from './test/startup/myPagesTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
 import { AnmeldungTests } from './test/startup/anmeldungTests';
 import { DateienTests } from './test/startup/dateienTests';
+import { OhneDriveTests } from './test/startup/ohneDrive/ohneDriveTests';
 import type { IUserPageStore } from './store/IUserPageStore';
 
 /**
@@ -290,6 +291,9 @@ export class StartupTest {
                 kennelsController: kennelsController as KennelController,
                 baseDogsMap,
             }).run();
+
+            // Die Config entscheidet ueber die Base-Dogs: ein Server ohne dogs-drive (Kindprozess) hat keine Dateifunktion.
+            await new OhneDriveTests((name, passed, error) => this.addResult(name, passed, error), baseDogsMap).run();
 
             // Block 2 — Paket-Kandidaten: wandern in P4 als Paket-Tests nach slopdogs-core bzw. slopdogs-base-dogs.
             await new PackageCandidateTests((name, passed, error) => this.addResult(name, passed, error)).run(baseDogsMap);

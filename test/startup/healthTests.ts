@@ -12,7 +12,7 @@ import * as path from 'path';
 import { API_ROUTE } from '../../api/routes/routeTable';
 import type { TestResultSink } from './packageCandidates';
 
-const FIELDS = ['ok', 'name', 'version', 'commit', 'core', 'typedefs', 'dogs', 'stage', 'mode', 'uptimeSec'];
+const FIELDS = ['ok', 'name', 'version', 'commit', 'core', 'typedefs', 'dogs', 'stage', 'mode', 'uptimeSec', 'funktionen'];
 
 /** Die Teile einer Express-Schicht, die der Test liest. */
 interface RouteLayer {
@@ -30,6 +30,7 @@ interface HealthBody {
     dogs?: { packages?: unknown; versions?: Record<string, unknown> };
     mode?: unknown;
     uptimeSec?: unknown;
+    funktionen?: { dateien?: unknown };
 }
 
 export class HealthRouteTests {
@@ -95,5 +96,8 @@ export class HealthRouteTests {
         if (body.commit !== null && !/^[0-9a-f]{7}$/.test(String(body.commit))) throw new Error(`commit ${body.commit}`);
         if (!['local', 'dev', 'deployed'].includes(String(body.mode))) throw new Error(`mode ${body.mode}`);
         if (!Number.isInteger(body.uptimeSec) || Number(body.uptimeSec) < 0) throw new Error(`uptimeSec ${body.uptimeSec}`);
+        // Die Test-Config laedt den Drive-Dog: Dateien an (ohne ihn: OhneDriveTests).
+        if (JSON.stringify(body.funktionen) !== JSON.stringify({ dateien: true }))
+            throw new Error(`funktionen ${JSON.stringify(body.funktionen)}`);
     }
 }

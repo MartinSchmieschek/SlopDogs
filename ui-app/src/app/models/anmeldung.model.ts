@@ -39,6 +39,12 @@ export interface IGoogleVerbindung {
   /** Google refused the stored grant (expired or revoked). */
   ungueltig?: boolean;
   ungueltigSeit?: string | null;
+  /** ISO time of the last (re)connect. */
+  verbundenSeit?: string | null;
+  /** Estimated expiry (Google test mode: 7 days after connecting); null = none known. */
+  laeuftVoraussichtlichAb?: string | null;
+  /** True from 24 h before the estimated expiry on: warn and offer to reconnect. */
+  ablaufHinweis?: boolean;
 }
 
 export interface IAnmeldungenAntwort {

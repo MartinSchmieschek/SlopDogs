@@ -6,5 +6,5 @@
  * API_PREFER_DELIVERY_ORIGIN: set for integration/production builds so absolute links
  * on staging/prod do not fall back to localhost unless intended.
  */
-export const API_PREFER_DELIVERY_ORIGIN = false;
-export const API_ORIGIN_INJECTED = "http://localhost:3000";
+export const API_PREFER_DELIVERY_ORIGIN = true;
+export const API_ORIGIN_INJECTED = "";

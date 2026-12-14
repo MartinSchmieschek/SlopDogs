@@ -70,8 +70,9 @@ export class VerbindungsStore {
         const data = { rechte: [...input.rechte].sort().join(','), kontoMail: input.kontoMail, ...versiegelt };
         const zeile = (await this.prisma.userVerbindung.upsert({
             where: { userId_anbieter: { userId, anbieter } },
-            create: { userId, anbieter, ...data },
-            update: { ...data, lastUsedAt: null, ungueltigSeit: null },
+            create: { userId, anbieter, createdAt: new Date(this.now()), ...data },
+            // createdAt = verbunden seit: Neu-Verbinden (auch Ersetzen) setzt den Zeitpunkt zurueck (Vorwarnung vor dem Ablauf).
+            update: { ...data, createdAt: new Date(this.now()), lastUsedAt: null, ungueltigSeit: null },
         })) as VerbindungsZeile;
         return VerbindungsStore.sichtVon(zeile);
     }

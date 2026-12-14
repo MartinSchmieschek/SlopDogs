@@ -29,6 +29,7 @@ import { SdTokenRowComponent } from '../../components/sd-token-row/sd-token-row.
 import { SdKeyRowComponent } from '../../components/sd-key-row/sd-key-row.component';
 import { SdKeyFormComponent } from '../../components/sd-key-form/sd-key-form.component';
 import { SdTrackSkeletonComponent } from '../../components/sd-track-skeleton/sd-track-skeleton.component';
+import { ServerVersionService } from '../../services/server-version.service';
 
 type ListState = 'idle' | 'loading' | 'ready' | 'error' | 'disabled';
 
@@ -85,11 +86,14 @@ export class AccountComponent {
   private readonly pagesApi = inject(MyPagesService);
   private readonly kennelsApi = inject(KennelService);
   private readonly kennelListPage = inject(KennelListPageService);
+  private readonly serverVersion = inject(ServerVersionService);
 
   readonly beta = this.betaApi.status;
   /** Server in local mode: no sign-out, no personal tokens. */
   readonly localMode = this.auth.localMode;
-  readonly tabs = computed(() => visibleAccountTabs(!!this.user(), !!this.beta()?.admin, this.localMode()));
+  /** Files exist only when the server's app config loads the Drive base dog (`/api/health` → `funktionen.dateien`). */
+  readonly filesFeature = signal<boolean | null>(null);
+  readonly tabs = computed(() => visibleAccountTabs(!!this.user(), !!this.beta()?.admin, this.localMode(), this.filesFeature() !== false));
   readonly keysNotice = KEYS_NOTICE;
   readonly keystoreOff = KEYSTORE_OFF;
   readonly tab = signal<AccountTab>('profile');
@@ -170,10 +174,11 @@ export class AccountComponent {
       }
     });
     void this.betaApi.load();
+    void this.serverVersion.files().then((on) => this.filesFeature.set(on));
     // Signed out: to the login with the way back — unless a beta admin without an account (local super-user):
     // then only the beta tab. Signed in: load what the open tab shows, once. A tab you may not see is the first.
     effect(() => {
-      if (!this.auth.isReady() || !this.beta()) return;
+      if (!this.auth.isReady() || !this.beta() || this.filesFeature() === null) return;
       const user = this.user();
       const tabs = this.tabs();
       const tab = this.tab();

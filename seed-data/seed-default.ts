@@ -1,13 +1,6 @@
 import { randomUUID } from 'crypto';
 import { IStore } from '../store/IStore';
 import { SerializedDog, IKennelConfig, BASE_DOG_PREFIX, type IMimicDogConfig } from '@martinschmieschek/slopdogs-core/runtime';
-import { TalkingDog } from '@martinschmieschek/slopdogs-dogs-talking';
-import {
-    RandomRecipesRetriever,
-    CountryFlagBlackLab,
-    DishFlagBlackLab,
-    RandomEveryThingRetriever,
-} from '@martinschmieschek/slopdogs-dogs-demo';
 import { saveKennelSeed } from './seed-helpers';
 
 export async function seedSerializedDog(nodesStore: IStore): Promise<string | null> {
@@ -68,18 +61,15 @@ return {
  * If a kennel already prowls the store, we disturb it not — the void remembers what has been.
  */
 export async function seedKennelConfig(kennelsStore: IStore, seedLineageId: string | null): Promise<void> {
-    // The full roster of base hounds — born of the code, not the store.
-    // Each is summoned fresh upon every run, like stars that fell and rose again.
-    const allBaseDogClasses = [TalkingDog, RandomRecipesRetriever, CountryFlagBlackLab, DishFlagBlackLab, RandomEveryThingRetriever];
-
-    // Rouse each hound just long enough to read its name for the kennel manifest.
-    const allBaseDogs = allBaseDogClasses.map((DogClass) => new DogClass());
+    // The roster of base hounds by name only: the seed never imports a base-dog package — which packages are loaded
+    // is the app config's call (config/dogs/*.ts). The names are the classes' (dog.name === class name).
+    const baseDogNames = ['TalkingDog', 'RandomRecipesRetriever', 'CountryFlagBlackLab', 'DishFlagBlackLab', 'RandomEveryThingRetriever'];
 
     // Nur "gibt es schon einen?" — eine Zeile, nicht alle Kennel-Versionen.
     if (!(await kennelsStore.findFirstOfType('KennelConfig'))) {
         // The kennel references the lineageId (lineage GUID), not a specific version —
         // so it always summons the latest incarnation from the branching tree.
-        const dogIds = [...(seedLineageId ? [seedLineageId] : []), ...allBaseDogs.map((dog) => BASE_DOG_PREFIX + dog.name)];
+        const dogIds = [...(seedLineageId ? [seedLineageId] : []), ...baseDogNames.map((name) => BASE_DOG_PREFIX + name)];
 
         const defaultKennelConfig: IKennelConfig = {
             id: 'default-kennel',

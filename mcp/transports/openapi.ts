@@ -18,6 +18,7 @@ import { getDateienTools } from '../tools/dateien';
 import { getMyPagesTools } from '../tools/myPages';
 import { paramString } from '../../api/utils/routeParams';
 import { getSnapshotTools } from '../tools/snapshots';
+import { DateiDienstQuelle } from '../../services/dateien/DateiDienstQuelle';
 import { type ToolDeps, type ToolDef, unknownArgsRefusal } from '../tools/types';
 
 function baseUrl(req: Request): string {
@@ -69,7 +70,8 @@ export function createActionsRouter(deps: ToolDeps): Router {
         ...getSnapshotTools(),
         ...getAclTools(),
         ...getKeyTools(),
-        ...getDateienTools(),
+        // Nur wenn die App-Config den Drive-Base-Dog laedt (createHttpApplication setzt deps.dateien nur dann).
+        ...(deps.dateien ? getDateienTools() : []),
         ...getMyPagesTools(),
         ...getMetaTools(),
     ];
@@ -151,7 +153,8 @@ export function createActionsRouter(deps: ToolDeps): Router {
     // === GET /actions/gpt-template ===
     router.get('/gpt-template', async (req: Request, res: Response) => {
         const base = baseUrl(req);
-        const instructions = await loadSkill(deps.projectRoot);
+        const skill = await loadSkill(deps.projectRoot);
+        const instructions = deps.dateien ? skill : DateiDienstQuelle.ohneDateiAbschnitte(skill);
         res.json({
             name: 'SlopDogs — Kennel Master',
             description: 'Build and call SlopDogs kennels: hunting packs that fetch and combine data from external APIs.',

@@ -70,6 +70,10 @@ export interface AnmeldungsAuskunft {
             /** Google nimmt die Verbindung nicht mehr an (abgelaufen/widerrufen): neu verbinden. */
             ungueltig: boolean;
             ungueltigSeit: string | null;
+            /** Vorwarnung: seit wann verbunden, voraussichtlicher Ablauf (null = unbekannt), ob die Warnung faellig ist. */
+            verbundenSeit: string | null;
+            laeuftVoraussichtlichAb: string | null;
+            ablaufHinweis: boolean;
         };
     };
 }
@@ -137,6 +141,7 @@ export class AnmeldungsKatalog {
             return { angemeldet: false, anforderungen: this.liste.map((a) => AnmeldungsKatalog.kopie(a)), google };
         }
         const verbindung = await quellen.google.status(userId);
+        const ablauf = verbindung ? await quellen.google.ablauf(userId) : null;
         const keys = quellen.keyOwner && quellen.keyStore.enabled ? await quellen.keyStore.list(quellen.keyOwner) : [];
         const anforderungen: AnforderungsStand[] = this.liste.map((a) => {
             if (a.art === 'google') {
@@ -168,6 +173,9 @@ export class AnmeldungsKatalog {
                     lastUsedAt: verbindung?.lastUsedAt ?? null,
                     ungueltig: !!verbindung?.ungueltigSeit,
                     ungueltigSeit: verbindung?.ungueltigSeit ?? null,
+                    verbundenSeit: ablauf?.verbundenSeit ?? verbindung?.createdAt ?? null,
+                    laeuftVoraussichtlichAb: ablauf?.laeuftVoraussichtlichAb ?? null,
+                    ablaufHinweis: ablauf?.hinweisFaellig ?? false,
                 },
             },
         };

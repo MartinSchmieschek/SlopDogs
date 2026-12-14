@@ -176,9 +176,19 @@
                     @if (g.verbindung?.verbunden) {
                       <p class="req__what sd-small sd-muted">
                         Connected as <span class="sd-data">{{ g.verbindung!.kontoMail || 'unknown account' }}</span>
-                        @if (g.verbindung!.createdAt) { · connected since {{ g.verbindung!.createdAt!.slice(0, 10) }} }
+                        @if (g.verbindung!.verbundenSeit || g.verbindung!.createdAt) { · connected since {{ (g.verbindung!.verbundenSeit || g.verbindung!.createdAt)!.slice(0, 10) }} }
+                        @if (g.verbindung!.laeuftVoraussichtlichAb) { · expires around {{ g.verbindung!.laeuftVoraussichtlichAb!.slice(0, 10) }} }
                         @if (g.verbindung!.lastUsedAt) { · last used {{ g.verbindung!.lastUsedAt!.slice(0, 10) }} }
                       </p>
+                    }
+                    @if (g.verbindung?.verbunden && !expired && g.verbindung?.ablaufHinweis) {
+                      <p class="req__notice req__notice--error sd-small" role="alert">Your Google connection probably expires
+                        @if (g.verbindung!.laeuftVoraussichtlichAb) { around {{ g.verbindung!.laeuftVoraussichtlichAb!.slice(0, 10) }} }
+                        (an estimate: in Google's test mode connections expire). Reconnect before then so your dogs
+                        @if (filesFeature() !== false) { and files } keep working.</p>
+                      <div class="req__actions">
+                        <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Reconnect Google</button>
+                      </div>
                     }
                     @if (r.fehlendeRechte?.length) {
                       <p class="req__what sd-small">Missing permissions:
@@ -262,6 +272,7 @@
         <section class="pane">
           <h3 class="sd-h2">Your files</h3>
           <p class="sd-small sd-muted">Stored in the folder “SlopDogs” in your Google Drive. SlopDogs only sees files it created. Max {{ filesMaxMb() }} MB per file.</p>
+          <p class="sd-small sd-muted">Public files stay reachable at their /f/ link even when your Google connection expires. Uploading, deleting and sharing still need the connection.</p>
           @if (reqNotice(); as n) {
             <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
           }
@@ -285,7 +296,7 @@
                   </label>
                   <label class="upload__share sd-small">
                     <input type="checkbox" [checked]="shareAfterUpload()" (change)="shareAfterUpload.set($any($event.target).checked)" />
-                    Share publicly after upload
+                    Public (shareable /f/ link)
                   </label>
                 </div>
                 @if (uploadPercent() !== null) {

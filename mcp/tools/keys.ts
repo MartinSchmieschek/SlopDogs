@@ -32,6 +32,8 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
     const userId = ctx.user?.id ?? null;
     const auskunft = await katalog.auskunftFuer(userId, { keyStore: deps.keyStore, keyOwner: owner, google });
     const verbindenUrl = GoogleOAuthKlient.basisAus() + AnmeldungsKatalog.VERBINDEN_PFAD_GOOGLE;
+    const ablaufAb = auskunft.google.verbindung?.laeuftVoraussichtlichAb ?? null;
+    const ablaufHinweis = auskunft.google.verbindung?.ablaufHinweis ?? false;
     const googleStand = auskunft.anforderungen.find((a) => a.art === 'google');
     return {
         ok: true,
@@ -53,6 +55,14 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
                 rechte: auskunft.google.verbindung?.rechte ?? [],
                 fehlendeRechte: googleStand?.fehlendeRechte ?? [],
                 lastUsedAt: auskunft.google.verbindung?.lastUsedAt ?? null,
+                verbundenSeit: auskunft.google.verbindung?.verbundenSeit ?? null,
+                laeuftVoraussichtlichAb: ablaufAb,
+                ablaufHinweis,
+                ...(ablaufHinweis && ablaufAb
+                    ? {
+                          ablaufHinweisText: `Your Google connection probably expires at ${ablaufAb} (Google test mode: 7 days after connecting). Reconnect before then: ${verbindenUrl}`,
+                      }
+                    : {}),
                 verbindenUrl,
                 hinweis: auskunft.google.verbindung?.ungueltig
                     ? 'verbindung_ungueltig: Google no longer accepts this connection (expired — in Google’s test mode after 7 days — or revoked). ' +
@@ -106,7 +116,7 @@ export function getKeyTools(): ToolDef[] {
             description:
                 'Lists your keys, masked: alias, last4, allowedDomains, kennelGrants, quotaPerDay, createdAt, lastUsedAt, and verlangtVon ' +
                 '(which loaded base dogs need that alias, with package). Also offeneAnforderungen (what loaded base dogs need that you have not set up) ' +
-                'and verbindungen.google (status verbunden | verbindung_ungueltig | nicht_verbunden — verbindung_ungueltig means expired or revoked, reconnect; account mail, granted rights, missing rights, verbindenUrl to connect in a browser). Never a value, never a token.',
+                'and verbindungen.google (status verbunden | verbindung_ungueltig | nicht_verbunden — verbindung_ungueltig means expired or revoked, reconnect; account mail, granted rights, missing rights, verbundenSeit, laeuftVoraussichtlichAb (estimate; null = no expiry known), ablaufHinweis = true within 24 h before that (then ablaufHinweisText with the reconnect link), verbindenUrl to connect in a browser). Never a value, never a token.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             handler: async (_args, ctx, deps) => asKeyTool(ctx, deps, (owner) => listKeysMitAnforderungen(owner, ctx, deps)),
         },

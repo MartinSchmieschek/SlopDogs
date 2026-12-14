@@ -12,11 +12,12 @@ export function accountTabOf(raw: string | null | undefined): AccountTab {
  * The tabs someone sees: signed in, the three plus `beta` for admins; signed out, only `beta` — for the local
  * super-user, who manages beta keys without an account of its own — or nothing (then: to the login).
  * In the server's local mode there are no personal tokens (/auth/tokens isn't there) and no Google Drive,
- * so no `tokens` and no `files` tab.
+ * so no `tokens` and no `files` tab. Without the Drive base dog in the server's app config (`files` false) there is
+ * no `files` tab either.
  */
-export function visibleAccountTabs(signedIn: boolean, betaAdmin: boolean, localMode = false): AccountTab[] {
+export function visibleAccountTabs(signedIn: boolean, betaAdmin: boolean, localMode = false, files = true): AccountTab[] {
   if (!signedIn) return betaAdmin ? ['beta'] : [];
-  const tabs = localMode ? ACCOUNT_TABS.filter((t) => t !== 'tokens' && t !== 'files') : [...ACCOUNT_TABS];
+  const tabs = ACCOUNT_TABS.filter((t) => !(localMode && t === 'tokens') && !((localMode || !files) && t === 'files'));
   return betaAdmin ? [...tabs, 'beta'] : tabs;
 }
 

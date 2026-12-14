@@ -2,11 +2,13 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 
-/** The fields of `GET /api/health` the footer line needs. */
+/** The fields of `GET /api/health` the footer line and the feature switches need. */
 interface HealthVersion {
   version?: string | null;
   core?: string | null;
   commit?: string | null;
+  /** What the server's app config built: `dateien` only when it loads the Drive base dog. */
+  funktionen?: { dateien?: boolean } | null;
 }
 
 /**
@@ -16,12 +18,25 @@ interface HealthVersion {
 @Injectable({ providedIn: 'root' })
 export class ServerVersionService {
   private readonly http = inject(HttpClient);
-  private pending: Promise<string> | null = null;
+  private pending: Promise<HealthVersion | null> | null = null;
 
-  line(): Promise<string> {
-    this.pending ??= firstValueFrom(this.http.get<HealthVersion>('/api/health'))
-      .then((h) => (h?.version ? [`v${h.version}`, h.core ? `core ${h.core}` : '', h.commit ?? ''].filter(Boolean).join(' · ') : ''))
-      .catch(() => '');
+  /** `GET /api/health` once per page load; null when it fails. */
+  private health(): Promise<HealthVersion | null> {
+    this.pending ??= firstValueFrom(this.http.get<HealthVersion>('/api/health')).catch(() => null);
     return this.pending;
+  }
+
+  async line(): Promise<string> {
+    const h = await this.health();
+    return h?.version ? [`v${h.version}`, h.core ? `core ${h.core}` : '', h.commit ?? ''].filter(Boolean).join(' · ') : '';
+  }
+
+  /**
+   * Does this server have files (`/api/dateien`, `/f/`)? Only when its app config loads the Drive base dog. An older
+   * server without the field, or a failed request, counts as yes — then the tab shows what the API answers.
+   */
+  async files(): Promise<boolean> {
+    const h = await this.health();
+    return h?.funktionen?.dateien !== false;
   }
 }
