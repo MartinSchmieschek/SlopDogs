@@ -262,7 +262,7 @@ export class EigeneHandTests {
             );
             await this.check(
                 'B1 eigene Hand: Editor-Version gepinnt, Editor entfernt, Besitzer speichert Kopf neu — Pin bleibt fremd',
-                () => this.editorPinFall(kennels),
+                () => StehendeUhr.waehrend(() => this.editorPinFall(kennels)),
             );
             await this.check('B1 eigene Hand: uebertragener oder Editor-Mimic wird nicht adoptiert (mayAdopt)', async () =>
                 this.adoptionFall(),
@@ -271,7 +271,7 @@ export class EigeneHandTests {
                 this.healFall(kennels),
             );
             await this.check('B1 eigene Hand: Sammel-Bestaetigung nur fuer dogIds, Vorschau und Antwort nennen die Dogs', () =>
-                this.sammelListeFall(kennels),
+                StehendeUhr.waehrend(() => this.sammelListeFall(kennels)),
             );
             await this.check('B1 eigene Hand: Super-User legt fuer einen anderen an — unbestaetigt', () => this.superUserFall(kennels));
         } finally {
@@ -998,4 +998,31 @@ export class EigeneHandTests {
         readKennelCallAggregates: async () => [],
         deleteKennelStats: async () => {},
     } as unknown as IKennelStatsStore;
+}
+
+/**
+ * Eine stehende Uhr: jedes `new Date()` und `Date.now()` liefert waehrend `fn` dieselbe Millisekunde. So stellt der Test
+ * den Fall der CI (Linux) nach, in dem schnelle Speicherungen derselben Lineage den gleichen Zeitstempel bekommen — die
+ * Kopfwahl darf dann nie eine andere Zeile treffen als die zuletzt gespeicherte.
+ */
+class StehendeUhr {
+    static async waehrend<T>(fn: () => Promise<T>): Promise<T> {
+        const Echt = Date;
+        const fest = Echt.now();
+        class Fest extends Echt {
+            constructor(...args: unknown[]) {
+                if (args.length === 0) super(fest);
+                else super(...(args as [string | number | Date]));
+            }
+            static now(): number {
+                return fest;
+            }
+        }
+        globalThis.Date = Fest as DateConstructor;
+        try {
+            return await fn();
+        } finally {
+            globalThis.Date = Echt;
+        }
+    }
 }

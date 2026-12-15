@@ -726,7 +726,8 @@ export class KennelRunHandler {
             // If nothing is remembered, fall back to the newest match overall.
             const rememberedCands = candidates.filter((c) => memory.has(c.lineageId));
             const pool = rememberedCands.length > 0 ? rememberedCands : candidates;
-            pool.sort((a, b) => b.createdAt - a.createdAt);
+            // Gleichstand: die groessere Versions-id — wie jede Kopfwahl (store/VersionsZeit.ts).
+            pool.sort((a, b) => b.createdAt - a.createdAt || (a.versionId < b.versionId ? 1 : a.versionId > b.versionId ? -1 : 0));
             // Die Konfig nur fuer den Sieger; verschwand seine Zeile seit der Kopfwahl, ist der naechste dran.
             for (const winner of pool) {
                 const cfg = await winner.loadCfg();

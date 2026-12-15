@@ -9,7 +9,7 @@
   },
   "api/AbstractController.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 31
+      "count": 28
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 2
@@ -373,7 +373,7 @@
   },
   "store/PrismaStore.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 52
+      "count": 47
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 1
