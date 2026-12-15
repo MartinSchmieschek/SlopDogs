@@ -10,8 +10,17 @@ export class HealthRouteHandler {
         private readonly version: ServerVersion,
         private readonly mode: ServerMode,
         private readonly uptimeSec: () => number = () => Math.round(process.uptime()),
-        /** Was die App-Config gebaut hat: `dateien` nur mit dem Drive-Base-Dog (die UI blendet sonst den Tab aus). */
-        private readonly funktionen: { dateien: boolean } = { dateien: true },
+        /**
+         * Was die App-Config gebaut hat: je registriertem Plugin `<name>: true` (Teil 7.8), `dateien` sonst false — die UI
+         * blendet ohne Datei-Plugin den Tab aus.
+         */
+        private readonly funktionen: Readonly<Record<string, boolean>> = { dateien: true },
+        /**
+         * Gestoerte Teile einer Funktion (Teil 7, M2), z. B. `{ systemKennelFremd: ['datei'] }`: der System-Kennel eines
+         * Plugins ist von einem Kennel mit Besitzer belegt. `funktionen` bleibt dabei true — Hochladen, Liste und Ablage
+         * arbeiten; nur die oeffentlichen Datei-Adressen nicht. Leer = kein Feld in der Antwort.
+         */
+        private readonly stoerungen: () => Readonly<Record<string, readonly string[]>> = () => ({}),
     ) {}
 
     /** VOR ConfigRouteHandler registrieren — sonst antwortet `/api/:subpath` fuer `health`. */
@@ -28,6 +37,12 @@ export class HealthRouteHandler {
             mode: this.mode,
             uptimeSec: this.uptimeSec(),
             funktionen: this.funktionen,
+            ...this.stoerungenFeld(),
         });
+    }
+
+    private stoerungenFeld(): { stoerungen?: Record<string, readonly string[]> } {
+        const alle = Object.entries(this.stoerungen()).filter(([, liste]) => liste.length > 0);
+        return alle.length > 0 ? { stoerungen: Object.fromEntries(alle) } : {};
     }
 }

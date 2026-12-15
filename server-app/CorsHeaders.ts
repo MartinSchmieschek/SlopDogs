@@ -14,19 +14,27 @@ export class CorsHeaders {
      * Retry-After bei 429/503 (#24, Punkt 18), X-SlopDogs-Cache und Age beim Ergebnis-Cache.
      */
     static readonly EXPOSED = 'Retry-After, X-SlopDogs-Cache, Age';
+    static readonly ALLOW_HEADERS = 'Content-Type, Authorization';
+    /**
+     * Unter `/k/` dazu die Kopfzeilen fuer Dateien aus Kennels (Teil 7): Bereiche (Medien, Fortsetzen) und bedingte Abrufe.
+     * Die lesbaren Antwort-Kopfzeilen einer Datei setzt die Datei-Auslieferung selbst (DateiAuslieferung.EXPOSE).
+     */
+    static readonly ALLOW_HEADERS_KENNEL = 'Content-Type, Authorization, Range, If-None-Match, If-Range';
 
-    constructor(private readonly allowedOrigin: AllowedOriginResolver) {}
-
-    /** `/f/<id>` — oeffentlich freigegebene Dateien (Teil 3). */
-    static isOeffentlicheDatei(path: string): boolean {
-        return path.startsWith('/f/');
-    }
+    /**
+     * `istKurzweg`: ein oeffentlicher Kurzweg eines Plugins (Teil 7.8, z. B. `/f/<id>` des Datei-Plugins, eine 308 auf
+     * `/k/…`) — zur Laufzeit gefragt, weil die Plugins erst nach dieser Middleware feststehen. Ohne: keiner.
+     */
+    constructor(
+        private readonly allowedOrigin: AllowedOriginResolver,
+        private readonly istKurzweg: (path: string) => boolean = () => false,
+    ) {}
 
     middleware(): RequestHandler {
         return (req: Request, res: Response, next: NextFunction) => {
             const allow = this.allowedOrigin(req);
-            if (CorsHeaders.isOeffentlicheDatei(req.path)) {
-                // /f/<id>: oeffentliche Dateien ohne Login — fuer jede Seite lesbar, auch die /k/-Sandbox (Origin null).
+            if (this.istKurzweg(req.path)) {
+                // Kurzweg eines Plugins: oeffentlich ohne Login — fuer jede Seite lesbar, auch die /k/-Sandbox (Origin null).
                 // `*` ohne Allow-Credentials: der Browser gibt keine Antwort mit Cookie frei. Range fuer Medien.
                 res.setHeader('Access-Control-Allow-Origin', '*');
                 res.setHeader('Access-Control-Allow-Headers', 'Range, If-None-Match, If-Range');
@@ -49,7 +57,10 @@ export class CorsHeaders {
                 res.setHeader('Vary', 'Origin');
             }
             res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-            res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+            res.setHeader(
+                'Access-Control-Allow-Headers',
+                SecurityHeaders.isKennelPath(req.path) ? CorsHeaders.ALLOW_HEADERS_KENNEL : CorsHeaders.ALLOW_HEADERS,
+            );
             res.setHeader('Access-Control-Expose-Headers', CorsHeaders.EXPOSED);
             if (req.method === 'OPTIONS') {
                 res.sendStatus(204);

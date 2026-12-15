@@ -17,8 +17,19 @@
  *                     Der Zustand je Quelle ist begrenzt und wird geraeumt — sonst waere der Blocker selbst
  *                     das naechste Speicherleck.
  *
- * RunGates buendelt beide Toepfe (heavy, public) und die gemeinsame Sperre je Quelle: ein Aufrufer, der
- * ueber /k/, /api/kennels/:id/run und MCP zugleich laeuft, zaehlt EINMAL.
+ * RunGates buendelt die Toepfe (heavy, public, datei) und zwei Sperren je Quelle. Jeder Lauf wird genau einmal
+ * zugelassen: ein Topf, eine Sperre, ein Token. Die normalen Laeufe aller Wege (/k/, /k/:id/openapi.json,
+ * /api/kennels/:id/run und /execute, MCP) teilen sich EINE Sperre je Quelle (`sources`) — wer ueber mehrere Wege zugleich
+ * laeuft, hat dort trotzdem nur `maxInflight` gleichzeitig und einen Token-Bucket, nicht einen je Weg.
+ *
+ * Datei-Laeufe (Teil 7, B2: /k/ eines Kennels aus Datei-Lead plus hoechstens QueryRetriever/BodyRetriever) zaehlen NICHT
+ * dort, sondern in ihrem eigenen kleinen Topf (`dateiRuns`) und ihrer eigenen Sperre je Quelle (`dateiSources`): eine
+ * Bilderseite oder ein <video> mit Range-Anfragen ruft dieselbe Datei-Adresse in kurzer Folge mehrfach ab. Auch dort
+ * zaehlt jeder Abruf als Lauf (Token, Statistik). Ein Aufrufer hat also zwei getrennte Budgets: ausgeschoepfte normale
+ * Laeufe sperren seine Dateien nicht, und umgekehrt. Treffer des Ergebnis-Caches haben ein drittes (`cacheHits`).
+ * Die Datei-Sperre weist Gleichzeitigkeit nicht sofort ab: was ueber `maxInflight` hinausgeht, wartet kurz in einer
+ * Schlange je Quelle (`wartenMax`, `wartenMs`) — eine Bildergalerie laedt im Browser 6+ Bilder parallel; 429 gibt es erst,
+ * wenn diese Schlange oder ihre Wartezeit ueberlaeuft. Wartende halten keinen Lauf und keinen Topf-Platz.
  */
 
 import { ipKeyGenerator } from 'express-rate-limit';
@@ -111,13 +122,28 @@ export interface SourceRunGateOptions {
     burst: number;
     /** Obergrenze fuer gleichzeitig verfolgte Quellen. */
     maxTrackedSources?: number;
+    /**
+     * Schlange je Quelle ueber `maxInflight` hinaus (Default 0 = sofort 429). Wer dort steht, hat sein Token schon
+     * genommen (er zaehlt wie jeder Lauf), haelt aber keinen Lauf: die Gleichzeitigkeit bleibt `maxInflight`.
+     */
+    wartenMax?: number;
+    /** Hoechste Wartezeit in der Schlange je Quelle; danach 429 source_concurrency. */
+    wartenMs?: number;
     /** Uhr — austauschbar fuer Tests. */
     now?: () => number;
 }
 
-/** Zustand einer Quelle: laufende Laeufe und ein Token-Bucket mit lazy Nachfuellung. */
+/** Ein Wartender in der Schlange einer Quelle: bekommt einen Pass, sobald ein Lauf derselben Quelle endet. */
+interface QuellWartender {
+    gewaehrt: (pass: SourcePass) => void;
+    abgelehnt: (denial: AdmissionDenial) => void;
+    timer: ReturnType<typeof setTimeout>;
+}
+
+/** Zustand einer Quelle: laufende Laeufe, ihre Schlange und ein Token-Bucket mit lazy Nachfuellung. */
 class SourceState {
     inflight = 0;
+    readonly warten: QuellWartender[] = [];
     private tokens: number;
     private refilledAt: number;
 
@@ -150,7 +176,7 @@ class SourceState {
     /** Nichts laeuft und der Bucket ist voll: der Eintrag traegt keine Information mehr. */
     isIdle(now: number): boolean {
         this.refill(now);
-        return this.inflight === 0 && this.tokens >= this.burst;
+        return this.inflight === 0 && this.warten.length === 0 && this.tokens >= this.burst;
     }
 }
 
@@ -172,6 +198,10 @@ export class SourcePass {
 export interface SourceRunGateStats {
     trackedSources: number;
     maxInflight: number;
+    wartenMax: number;
+    wartenMs: number;
+    /** Gerade in den Schlangen je Quelle. */
+    waiting: number;
     perMinute: number;
     burst: number;
     rejectedConcurrencySinceBoot: number;
@@ -191,6 +221,8 @@ export class SourceRunGate {
     private readonly burst: number;
     private readonly perMs: number;
     private readonly maxTracked: number;
+    private readonly wartenMax: number;
+    private readonly wartenMs: number;
     private readonly now: () => number;
     private lastSweepAt = 0;
     private rejectedConcurrency = 0;
@@ -202,6 +234,8 @@ export class SourceRunGate {
         this.burst = Math.max(1, options.burst);
         this.perMs = options.perMinute / 60_000;
         this.maxTracked = options.maxTrackedSources ?? SourceRunGate.DEFAULT_MAX_TRACKED_SOURCES;
+        this.wartenMax = Math.max(0, options.wartenMax ?? 0);
+        this.wartenMs = options.wartenMs ?? 0;
         this.now = options.now ?? Date.now;
     }
 
@@ -214,6 +248,40 @@ export class SourceRunGate {
     }
 
     /**
+     * Die Sperre je Quelle fuer Datei-Laeufe (Teil 7, B2): GET/HEAD/POST /k/<kennel> eines Kennels aus Datei-Lead plus
+     * hoechstens QueryRetriever/BodyRetriever (KennelRunHandler.istDateiLauf). Jeder Abruf nimmt ein Token — er zaehlt wie
+     * jeder Lauf, nur gegen dieses Budget statt gegen RUNS_PER_SOURCE_*.
+     *
+     * Werte: 2 gleichzeitig (aktiv + im Topf wartend) — ein Datei-Lauf haelt seinen Platz nur, bis die Datei-Ausgabe
+     * feststeht (die Quelle laedt erst danach, in der Auslieferung); mehr braucht keine Quelle. Was darueber hinausgeht,
+     * wartet bis 15 s in einer Schlange von 16 je Quelle, statt 429 zu bekommen: eine Galerie mit 8 <img> laedt im
+     * Browser 6+ parallel, und die Bilder sollen alle kommen. Stoss 60 — eine Seite mit einer
+     * Bildergalerie laedt ihre Vorschaubilder auf einmal. 120 pro Minute (2/s) — ein <video> springt mit Range-Anfragen,
+     * ein Leser blaettert. Die Auslieferung selbst deckelt DateiAuslieferung je Quelle und im Prozess.
+     */
+    static fuerDateien(): SourceRunGate {
+        return new SourceRunGate({
+            maxInflight: SourceRunGate.DATEI_MAX_INFLIGHT,
+            perMinute: SourceRunGate.DATEI_PER_MINUTE,
+            burst: SourceRunGate.DATEI_BURST,
+            wartenMax: SourceRunGate.DATEI_WARTEN_MAX,
+            wartenMs: SourceRunGate.DATEI_WARTEN_MS,
+        });
+    }
+
+    /** Datei-Laeufe je Quelle in der Schlange ueber DATEI_MAX_INFLIGHT hinaus. */
+    static readonly DATEI_WARTEN_MAX = 16;
+    /** Hoechste Wartezeit eines Datei-Laufs in der Schlange seiner Quelle. */
+    static readonly DATEI_WARTEN_MS = 15_000;
+
+    /** Datei-Laeufe je Quelle gleichzeitig (aktiv + wartend). */
+    static readonly DATEI_MAX_INFLIGHT = 2;
+    /** Datei-Laeufe je Quelle und Minute (Nachfuellrate). */
+    static readonly DATEI_PER_MINUTE = 120;
+    /** Datei-Laeufe je Quelle direkt hintereinander. */
+    static readonly DATEI_BURST = 60;
+
+    /**
      * Das eigene Budget der Cache-Treffer je Quelle (Ergebnis-Cache D3/E7): ein Treffer startet keinen Lauf, kostet
      * aber DB-Abfragen. Stoss = ein Sechstel der Minute, gleichzeitig hoechstens so viele wie pro Minute.
      */
@@ -224,13 +292,28 @@ export class SourceRunGate {
 
     /**
      * Darf diese Quelle einen Lauf beginnen? Erst die Gleichzeitigkeit (kostet kein Token), dann der
-     * Bucket. Der Pass zaehlt, bis der Lauf endet — aktiv ODER wartend.
+     * Bucket. Der Pass zaehlt, bis der Lauf endet — aktiv ODER im Topf wartend. Ohne Schlange je Quelle.
      */
     enter(sourceKey: string): { ok: true; pass: SourcePass } | { ok: false; denial: AdmissionDenial } {
+        const entered = this.enterOderWarte(sourceKey, null);
+        if (entered.ok === 'wartet') throw new Error('SourceRunGate.enter: ohne Wartende darf nie gewartet werden');
+        return entered;
+    }
+
+    /**
+     * Wie `enter`, aber mit Schlange je Quelle (`wartenMax` > 0 und `warte` gesetzt): ist die Gleichzeitigkeit
+     * ausgeschoepft, nimmt der Aufruf sein Token und wartet hoechstens `wartenMs`, bis ein Lauf derselben Quelle endet —
+     * dann `warte.gewaehrt(pass)`, sonst `warte.abgelehnt(429)`. `abbrechen()` nimmt ihn aus der Schlange (Aufrufer weg).
+     */
+    enterOderWarte(
+        sourceKey: string,
+        warte: { gewaehrt: (pass: SourcePass) => void; abgelehnt: (denial: AdmissionDenial) => void } | null,
+    ): { ok: true; pass: SourcePass } | { ok: false; denial: AdmissionDenial } | { ok: 'wartet'; abbrechen: () => void } {
         const now = this.now();
         this.sweepIfDue(now);
         const state = this.stateOf(sourceKey, now);
-        if (state.inflight >= this.maxInflight) {
+        const voll = state.inflight >= this.maxInflight;
+        if (voll && (!warte || state.warten.length >= this.wartenMax)) {
             this.rejectedConcurrency++;
             return { ok: false, denial: AdmissionDenial.sourceConcurrency(this.maxInflight) };
         }
@@ -239,19 +322,58 @@ export class SourceRunGate {
             this.rejectedRate++;
             return { ok: false, denial: AdmissionDenial.sourceRate(this.perMinute, token.retryAfterSec) };
         }
-        state.inflight++;
-        return {
-            ok: true,
-            pass: new SourcePass(() => {
-                state.inflight = Math.max(0, state.inflight - 1);
-            }),
+        if (!voll) {
+            state.inflight++;
+            return { ok: true, pass: this.passFor(state) };
+        }
+        const wartender: QuellWartender = {
+            gewaehrt: warte!.gewaehrt,
+            abgelehnt: warte!.abgelehnt,
+            timer: setTimeout(() => {
+                if (!SourceRunGate.entferne(state, wartender)) return;
+                this.rejectedConcurrency++;
+                wartender.abgelehnt(AdmissionDenial.sourceConcurrency(this.maxInflight));
+            }, this.wartenMs),
         };
+        // Ein Wartender haelt den Prozess nicht am Leben (bei HTTP haelt ihn die Socket).
+        wartender.timer.unref?.();
+        state.warten.push(wartender);
+        return {
+            ok: 'wartet',
+            abbrechen: () => {
+                if (SourceRunGate.entferne(state, wartender)) clearTimeout(wartender.timer);
+            },
+        };
+    }
+
+    /** Ein Pass: beim Laufende geht der Lauf-Platz der Quelle an den naechsten Wartenden, sonst frei. */
+    private passFor(state: SourceState): SourcePass {
+        return new SourcePass(() => {
+            const naechster = state.warten.shift();
+            if (!naechster) {
+                state.inflight = Math.max(0, state.inflight - 1);
+                return;
+            }
+            clearTimeout(naechster.timer);
+            // inflight bleibt: der Platz wechselt nur den Halter.
+            naechster.gewaehrt(this.passFor(state));
+        });
+    }
+
+    private static entferne(state: SourceState, wartender: QuellWartender): boolean {
+        const index = state.warten.indexOf(wartender);
+        if (index < 0) return false;
+        state.warten.splice(index, 1);
+        return true;
     }
 
     stats(): SourceRunGateStats {
         return {
             trackedSources: this.sources.size,
             maxInflight: this.maxInflight,
+            wartenMax: this.wartenMax,
+            wartenMs: this.wartenMs,
+            waiting: [...this.sources.values()].reduce((sum, st) => sum + st.warten.length, 0),
             perMinute: this.perMinute,
             burst: this.burst,
             rejectedConcurrencySinceBoot: this.rejectedConcurrency,
@@ -301,7 +423,7 @@ export class SourceRunGate {
     private evictOldestIdle(): void {
         for (const [key, state] of this.sources) {
             if (this.sources.size < this.maxTracked) return;
-            if (state.inflight === 0) this.sources.delete(key);
+            if (state.inflight === 0 && state.warten.length === 0) this.sources.delete(key);
         }
     }
 }
@@ -379,7 +501,7 @@ export class PendingAdmission {
 }
 
 export interface RunAdmissionOptions {
-    /** Fuer Log und Statistik: 'heavy' | 'public'. */
+    /** Fuer Log und Statistik: 'heavy' | 'public' | 'datei'. */
     name: string;
     maxConcurrent: number;
     queueTimeoutMs: number;
@@ -411,6 +533,8 @@ export class RunAdmission {
     private rejectedQueueFull = 0;
     private rejectedQueueTimeout = 0;
     private withdrawn = 0;
+    /** Anfragen, die noch in der Schlange ihrer Quelle stehen (vor dem Topf). */
+    private readonly quellWartende = new Map<PendingAdmission, () => void>();
 
     constructor(private readonly options: RunAdmissionOptions) {}
 
@@ -419,32 +543,55 @@ export class RunAdmission {
     }
 
     /**
-     * Bittet um einen Platz. Mit `sourceKey` und `sourceGate` gilt zuerst die Sperre je Quelle (429 sofort).
-     * Danach: freier Platz -> sofort; sonst Schlange (FIFO) bis zum Wartebudget; volle Schlange -> 503 sofort.
+     * Bittet um einen Platz. Mit `sourceKey` und `sourceGate` gilt zuerst die Sperre je Quelle (429 sofort, oder —
+     * wenn die Sperre eine Schlange je Quelle hat — erst nach deren Ueberlauf). Danach: freier Platz -> sofort; sonst
+     * Schlange (FIFO) bis zum Wartebudget; volle Schlange -> 503 sofort.
      */
     request(sourceKey?: string | null, sourceGate?: SourceRunGate | null): PendingAdmission {
         const pending = new PendingAdmission((p) => this.withdraw(p));
-        let pass = SourcePass.NONE;
-        if (sourceKey && sourceGate) {
-            const entered = sourceGate.enter(sourceKey);
-            if (!entered.ok) {
-                pending.decide({ granted: false, denial: entered.denial });
-                return pending;
-            }
-            pass = entered.pass;
+        if (!sourceKey || !sourceGate) {
+            this.zumTopf(pending, SourcePass.NONE);
+            return pending;
         }
+        const entered = sourceGate.enterOderWarte(sourceKey, {
+            gewaehrt: (pass) => {
+                this.quellWartende.delete(pending);
+                if (pending.isClosed) {
+                    pass.leave();
+                    return;
+                }
+                this.zumTopf(pending, pass);
+            },
+            abgelehnt: (denial) => {
+                this.quellWartende.delete(pending);
+                pending.decide({ granted: false, denial });
+            },
+        });
+        if (entered.ok === 'wartet') {
+            this.quellWartende.set(pending, entered.abbrechen);
+            return pending;
+        }
+        if (!entered.ok) {
+            pending.decide({ granted: false, denial: entered.denial });
+            return pending;
+        }
+        this.zumTopf(pending, entered.pass);
+        return pending;
+    }
 
+    /** Mit dem Pass der Quelle in den Topf: freier Platz, Schlange oder 503. */
+    private zumTopf(pending: PendingAdmission, pass: SourcePass): void {
         if (this.active < this.options.maxConcurrent) {
             this.active++;
             pending.decide({ granted: true, ticket: this.ticketFor(pass) });
-            return pending;
+            return;
         }
 
         if (this.waiting.length >= this.options.queueMax) {
             this.rejectedQueueFull++;
             pass.leave();
             pending.decide({ granted: false, denial: AdmissionDenial.queueFull() });
-            return pending;
+            return;
         }
 
         const waiter: Waiter = {
@@ -455,7 +602,6 @@ export class RunAdmission {
         // Ein Wartender darf den Prozess nicht am Leben halten (bei HTTP haelt ihn die Socket).
         waiter.timer.unref?.();
         this.waiting.push(waiter);
-        return pending;
     }
 
     /** In-process (MCP): wartet auf die Entscheidung. */
@@ -508,6 +654,13 @@ export class RunAdmission {
     }
 
     private withdraw(pending: PendingAdmission): void {
+        const abbrechen = this.quellWartende.get(pending);
+        if (abbrechen) {
+            this.quellWartende.delete(pending);
+            abbrechen();
+            this.withdrawn++;
+            return;
+        }
         const index = this.waiting.findIndex((w) => w.pending === pending);
         if (index < 0) return;
         const [waiter] = this.waiting.splice(index, 1);
@@ -551,21 +704,44 @@ export class RunSource {
 export interface RunGatesStats {
     pots: RunAdmissionStats[];
     sources: SourceRunGateStats;
+    /** Die Sperre je Quelle der Datei-Laeufe (Teil 7, B2); ihr Topf steht als `datei` in `pots`. */
+    fileSources: SourceRunGateStats;
     rejected429SinceBoot: number;
     rejected503SinceBoot: number;
 }
 
 /**
  * Alle Zulassungen eines Prozesses: `heavy` (UI-Listen, Werkstatt-Laeufe, MCP-Laeufe), `publicRuns`
- * (/k/:id, /k/:id/openapi.json) und die gemeinsame Sperre je Quelle.
+ * (/k/:id, /k/:id/openapi.json), `dateiRuns` (Datei-Laeufe auf /k/) und die Sperren je Quelle (normal, Datei, Treffer).
  */
 export class RunGates {
+    /**
+     * Der Topf der Datei-Laeufe (Teil 7, B2), getrennt von `public`: ein Datei-Lauf ist kurz (Base-Dogs, keine Sandbox; die
+     * Quelle laedt erst in der Auslieferung, nach der Rueckgabe des Platzes) — 2 gleichzeitig reichen, der Rest wartet
+     * hoechstens 30 s in einer Schlange von 30. So kann eine Medienfolge den Topf der Seiten nicht fuellen, und eine
+     * Besucherwelle auf Seiten haelt keine Datei auf.
+     */
+    static readonly DATEI_TOPF: Readonly<RunAdmissionOptions> = Object.freeze({
+        name: 'datei',
+        maxConcurrent: 2,
+        queueTimeoutMs: 30_000,
+        queueMax: 30,
+    });
+
+    static dateiTopf(): RunAdmission {
+        return new RunAdmission({ ...RunGates.DATEI_TOPF });
+    }
+
     constructor(
         readonly heavy: RunAdmission,
         readonly publicRuns: RunAdmission,
         readonly sources: SourceRunGate,
         /** Treffer des Ergebnis-Caches: eigenes Budget, kein Lauf-Platz (E7). */
         readonly cacheHits: SourceRunGate = SourceRunGate.cacheHitsFromEnv(),
+        /** Datei-Laeufe (KennelRunHandler.istDateiLauf): eigene Sperre je Quelle (Teil 7, B2). */
+        readonly dateiSources: SourceRunGate = SourceRunGate.fuerDateien(),
+        /** Datei-Laeufe: eigener Topf, getrennt von `publicRuns` (Teil 7, B2). */
+        readonly dateiRuns: RunAdmission = RunGates.dateiTopf(),
     ) {}
 
     static fromEnv(): RunGates {
@@ -584,6 +760,8 @@ export class RunGates {
             }),
             SourceRunGate.fromEnv(),
             SourceRunGate.cacheHitsFromEnv(),
+            SourceRunGate.fuerDateien(),
+            RunGates.dateiTopf(),
         );
     }
 
@@ -596,12 +774,18 @@ export class RunGates {
     }
 
     stats(): RunGatesStats {
-        const pots = [this.heavy.stats(), this.publicRuns.stats()];
+        const pots = [this.heavy.stats(), this.publicRuns.stats(), this.dateiRuns.stats()];
         const sources = this.sources.stats();
+        const fileSources = this.dateiSources.stats();
         return {
             pots,
             sources,
-            rejected429SinceBoot: sources.rejectedConcurrencySinceBoot + sources.rejectedRateSinceBoot,
+            fileSources,
+            rejected429SinceBoot:
+                sources.rejectedConcurrencySinceBoot +
+                sources.rejectedRateSinceBoot +
+                fileSources.rejectedConcurrencySinceBoot +
+                fileSources.rejectedRateSinceBoot,
             rejected503SinceBoot: pots.reduce((sum, p) => sum + p.rejectedQueueFullSinceBoot + p.rejectedQueueTimeoutSinceBoot, 0),
         };
     }

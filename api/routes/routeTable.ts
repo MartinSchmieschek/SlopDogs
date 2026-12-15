@@ -20,11 +20,20 @@ export const PUBLIC_ROUTE = {
 } as const;
 export const PUBLIC_ROUTES = [PUBLIC_ROUTE.kennel, PUBLIC_ROUTE.docs, PUBLIC_ROUTE.openapi] as const;
 
-/** Oeffentlich freigegebene Dateien aus dem Drive ihres Besitzers (Teil 3): GET und HEAD, ohne Login. */
-export const DATEI_ROUTE = {
-    oeffentlich: '/f/:publicId',
-} as const;
-export const DATEI_ROUTES = [DATEI_ROUTE.oeffentlich] as const;
+/**
+ * Routen, die ein Plugin mitbringt (Teil 7.8): das Datei-Plugin `dateien` aus dogs-drive montiert sie nur, wenn sein
+ * Base-Dog in der Config steht (PluginRouteHandler: unter `/api/<plugin>` und den Kurzweg `/f/:id`). Sie stehen deshalb
+ * NICHT in EXPRESS_APP_ROUTES — den Abgleich mit dem Stack macht der StartupTest mit der Registry (PluginRegistry.vonApp).
+ * Hier nur, damit Texte sie nennen duerfen (Doc-Lint). `/f/:publicId` ist eine 308-Umleitung auf `/k/datei?datei=<id>`.
+ */
+export const PLUGIN_DOKU_ROUTES = [
+    '/api/dateien',
+    '/api/dateien/hochladen-adresse',
+    '/api/dateien/hochladen/:token',
+    '/api/dateien/:id/freigabe',
+    '/api/dateien/:id',
+    '/f/:publicId',
+] as const;
 
 /** Buehne: Angular-Routen (`/dogs` seit P6 U5; `/account`, `/login` seit U7; kein `/dogs/:id`, 8.21). */
 export const SPA_ROUTES = ['/kennels', '/kennels/:id', '/kennels/:id/edit', '/dogs', '/account', '/login'] as const;
@@ -80,16 +89,6 @@ export const API_ROUTE = {
     anmeldungen: '/api/anmeldungen',
     /** Google-Verbindung trennen (DELETE, auch POST): widerrufen und loeschen — vor ConfigRouteHandler registriert. */
     verbindungGoogle: '/api/verbindungen/google',
-    /** Dateien im eigenen Drive (Teil 3): Liste (GET) — angemeldet, eigene Verbindung, vor ConfigRouteHandler registriert. */
-    dateien: '/api/dateien',
-    /** Einmal-Adresse fuer den Upload (POST, SameOriginGuard). */
-    dateienHochladeAdresse: '/api/dateien/hochladen-adresse',
-    /** Upload mit Einmal-Token (PUT, roher Body, ohne JSON-Parser, hoechstens 25 MB). */
-    dateienHochladen: '/api/dateien/hochladen/:token',
-    /** Freigeben (POST) und Entziehen (DELETE). */
-    dateiFreigabe: '/api/dateien/:id/freigabe',
-    /** Loeschen (DELETE): in den Drive-Papierkorb, Freigabe faellt mit. */
-    dateiById: '/api/dateien/:id',
     /** Eigene Seiten je Nutzer (Landing `/`, Liste `/kennels`): GET und PUT — vor ConfigRouteHandler registriert. */
     myPages: '/api/my-pages',
     /** Beta (2026-09-26): Status fuer alle — vor ConfigRouteHandler registriert. */
@@ -136,11 +135,6 @@ export const API_ROUTES = [
     '/api/keys/:alias',
     '/api/anmeldungen',
     '/api/verbindungen/google',
-    '/api/dateien',
-    '/api/dateien/hochladen-adresse',
-    '/api/dateien/hochladen/:token',
-    '/api/dateien/:id/freigabe',
-    '/api/dateien/:id',
     '/api/my-pages',
     '/api/beta',
     '/api/beta/keys',
@@ -198,7 +192,6 @@ export const MOUNTED_ROUTES = [
  */
 export const EXPRESS_APP_ROUTES = [
     ...PUBLIC_ROUTES,
-    ...DATEI_ROUTES,
     ...Object.values(CONFIG_ROUTE),
     ...Object.values(ACL_ROUTE),
     API_ROUTE.kennelRun,
@@ -219,11 +212,6 @@ export const EXPRESS_APP_ROUTES = [
     API_ROUTE.keyByAlias,
     API_ROUTE.anmeldungen,
     API_ROUTE.verbindungGoogle,
-    API_ROUTE.dateien,
-    API_ROUTE.dateienHochladeAdresse,
-    API_ROUTE.dateienHochladen,
-    API_ROUTE.dateiFreigabe,
-    API_ROUTE.dateiById,
     API_ROUTE.myPages,
     API_ROUTE.beta,
     API_ROUTE.betaKeys,
@@ -238,7 +226,7 @@ export const FRONTEND_ROUTES = [ROOT_ROUTE.landing, ROOT_ROUTE.robots, ROOT_ROUT
 /** Alle Pfade, die ein Text nennen darf (Doc-Lint). Alt-Pfade nur in Zeilen, die `308` oder `legacy` sagen. */
 export const DOCUMENTED_ROUTES = [
     ...PUBLIC_ROUTES,
-    ...DATEI_ROUTES,
+    ...PLUGIN_DOKU_ROUTES,
     ...SPA_ROUTES,
     ...API_ROUTES,
     ...MOUNTED_ROUTES,

@@ -16,6 +16,8 @@
  * Zugelassener auf oder ist die Antwort fertig ('finish'), geht der Platz genau einmal zurueck.
  * Frueher hingen die Listener erst nach dem Durchlassen — ein in der Schlange Aufgelegter erbte
  * spaeter den Platz, antwortete ins Leere (kein 'finish', 'close' schon vorbei) und gab ihn nie zurueck.
+ * Die Zulassung im Handler (`admitLease`, Review B2) haelt den Platz dagegen bis zum Ende des LAUFS: ein Aufgelegter, dessen
+ * Lauf weiterlaeuft, behaelt ihn, bis der Handler den Lease zurueckgibt (Notbremse: `LEASE_NOTFRIST_NACH_CLOSE_MS`).
  *
  * Zwei Instanzen, zwei Toepfe: `heavy()` fuer UI-Listen und Runs der Werkstatt,
  * `publicRuns()` fuer oeffentliche Kennel-Laeufe. Getrennt, damit die UI nicht hinter einer Besucherwelle wartet.
@@ -23,7 +25,8 @@
  * Ergebnis-Cache (0.4.0, E7/D3): `/k/:id` und `/api/kennels/:id/execute` haengen NICHT mehr an der Middleware. Ihr
  * Handler schlaegt erst im Cache nach; ein Treffer kostet keinen Lauf-Platz und kein Lauf-Token, nur das eigene
  * Treffer-Budget (`admitCacheHit`). Erst ein Fehlschlag fragt — mit denselben Toepfen und derselben Sperre je Quelle
- * wie bisher — `admit()` im Handler.
+ * wie bisher — `admit()` im Handler. Datei-Laeufe (Teil 7, B2) laesst der Handler in ihren eigenen Topf `datei` und ihre
+ * eigene Sperre je Quelle zu (RunGates.dateiRuns/dateiSources) — an keiner Middleware.
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
@@ -180,27 +183,84 @@ export class HeavyRequestLimiter {
     }
 
     /**
-     * Zulassung im Handler — dieselbe Regel wie die Middleware (Topf, Schlange, Sperre je Quelle, Platz haengt an der
-     * Verbindung), nur spaeter: nach dem Nachschlagen im Ergebnis-Cache. true = der Lauf darf starten (der Platz geht
-     * mit 'finish'/'close' zurueck); false = abgewiesen, die Antwort ist schon geschrieben (oder der Aufrufer ist weg).
+     * Notbremse fuer einen vergessenen Lease (B2): legt der Aufrufer auf, waehrend sein Lauf noch laeuft, bleibt der Platz
+     * belegt, bis der Halter ihn zurueckgibt — spaetestens aber nach dieser Frist (mit Fehlerzeile). Ohne sie waere ein
+     * Halter, der die Rueckgabe vergisst, ein dauerhaft toter Platz (bei 1 Platz: /k/ bis zum Neustart tot). 120 s =
+     * das lange Wartebudget der Schlangen; laenger laeuft kein ordentlicher Lauf (Datei-Altbestand: 60 s Gesamtfrist).
+     */
+    static readonly LEASE_NOTFRIST_NACH_CLOSE_MS = 120_000;
+
+    /**
+     * Zulassung im Handler — dieselbe Regel wie die Middleware (Topf, Schlange, Sperre je Quelle), nur spaeter: nach dem
+     * Nachschlagen im Ergebnis-Cache. Der Platz geht zurueck wie bei `admitLease` — wer `admit` nutzt, gibt ihn also nur
+     * mit 'finish' (fertige Antwort) oder der Notbremse zurueck; neue Aufrufer nehmen `admitLease` und geben im finally
+     * zurueck. true = der Lauf darf starten; false = abgewiesen, die Antwort ist schon geschrieben (oder der Aufrufer ist weg).
      */
     public static async admit(req: Request, res: Response, admission: RunAdmission, sourceGate: SourceRunGate | null): Promise<boolean> {
-        if (HeavyRequestLimiter.isGone(res)) return false;
+        return (await HeavyRequestLimiter.admitLease(req, res, admission, sourceGate)) !== null;
+    }
+
+    /**
+     * Wie `admit`, liefert aber die Rueckgabe des Platzes (den Lease). Der Halter gibt ihn zurueck, sobald sein Lauf
+     * endet — im finally um den Lauf, und gern frueher: etwa wenn der Lauf fertig ist und nur noch eine Datei geladen und
+     * hinausgestroemt wird (Teil 7, B2: eine langsame Quelle oder ein langsamer Download hielte sonst einen Lauf-Platz und
+     * die Gleichzeitigkeit seiner Quelle). Das Lauf-Kontingent (Token je Quelle) ist beim Zulassen abgebucht und bleibt es.
+     * Idempotent. null = abgewiesen bzw. weg.
+     *
+     * Wann der Platz zurueckgeht (Review B2):
+     *   - wartend aufgelegt: sofort raus aus der Schlange (kein Platz geerbt, Pass der Quelle zurueck);
+     *   - zugelassen, aber noch nicht beim Halter (aufgelegt zwischen Zulassung und Rueckgabe): sofort;
+     *   - 'finish' (Antwort fertig): sofort — danach laeuft nichts mehr, was den Platz braucht;
+     *   - beim Halter, und der Aufrufer legt auf ('close' ohne fertige Antwort): NICHT — sein Lauf laeuft weiter und haelt
+     *     Speicher und Quelle. Frueher gab 'close' hier frei: wer immer wieder auflegte, liess je Quelle beliebig viele
+     *     Laeufe gleichzeitig laufen (im Datei-Topf bis zum Stoss von 60, je bis 25 MB im Altbestand). Jetzt geht der
+     *     Platz mit dem Ende des Laufs zurueck (Aufruf des Leases), spaetestens nach `LEASE_NOTFRIST_NACH_CLOSE_MS`.
+     */
+    public static async admitLease(
+        req: Request,
+        res: Response,
+        admission: RunAdmission,
+        sourceGate: SourceRunGate | null,
+    ): Promise<(() => void) | null> {
+        if (HeavyRequestLimiter.isGone(res)) return null;
         const pending = admission.request(sourceGate ? RunSource.ofRequest(req) : null, sourceGate);
-        const done = (): void => pending.close();
-        res.once('close', done);
-        res.once('finish', done);
+        let beimHalter = false;
+        let notbremse: ReturnType<typeof setTimeout> | null = null;
+        const zurueck = (): void => {
+            if (notbremse) clearTimeout(notbremse);
+            notbremse = null;
+            pending.close();
+        };
+        const aufgelegt = (): void => {
+            // Wartend oder noch nicht beim Halter, oder die Antwort ist fertig: niemand braucht den Platz mehr.
+            if (!beimHalter || res.writableFinished || pending.isClosed) {
+                zurueck();
+                return;
+            }
+            // Der Lauf laeuft weiter: der Platz bleibt, bis der Halter ihn zurueckgibt — oder die Notbremse greift.
+            notbremse = setTimeout(() => {
+                if (pending.isClosed) return;
+                console.error(
+                    `[HeavyRequestLimiter:${admission.name}] Lease ${HeavyRequestLimiter.LEASE_NOTFRIST_NACH_CLOSE_MS} ms nach dem Auflegen nicht zurueckgegeben — Notbremse gibt den Platz frei`,
+                );
+                zurueck();
+            }, HeavyRequestLimiter.LEASE_NOTFRIST_NACH_CLOSE_MS);
+            notbremse.unref?.();
+        };
+        res.once('close', aufgelegt);
+        res.once('finish', zurueck);
         const outcome = await pending.outcome;
         if (!outcome.granted) {
             if (outcome.denial.reason !== 'cancelled' && !HeavyRequestLimiter.isGone(res))
                 HeavyRequestLimiter.sendDenial(res, outcome.denial);
-            return false;
+            return null;
         }
         if (HeavyRequestLimiter.isGone(res)) {
-            pending.close();
-            return false;
+            zurueck();
+            return null;
         }
-        return true;
+        beimHalter = true;
+        return zurueck;
     }
 
     /**

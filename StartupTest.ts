@@ -38,6 +38,7 @@ import { KennelStatsService } from './services/KennelStatsService';
 import type { IDogStatsStore, IKennelStatsStore } from './store/IKennelStatsStore';
 import { DogStatsService } from './services/DogStatsService';
 import { EXPRESS_APP_ROUTES, FRONTEND_ROUTES, LEGACY_ROUTE } from './api/routes/routeTable';
+import { PluginRegistry } from './services/plugins/PluginRegistry';
 import { KeyStoreService, type KeyStorePrisma } from './services/KeyStoreService';
 import { PackageCandidateTests } from './test/startup/packageCandidates';
 import { SeededKennelTests } from './test/startup/seededKennelTests';
@@ -64,6 +65,9 @@ import { MyPagesTests } from './test/startup/myPagesTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
 import { AnmeldungTests } from './test/startup/anmeldungTests';
 import { SchluesselTests } from './test/startup/schluesselTests';
+import { SchreibenTests } from './test/startup/schreibenTests';
+import { EigeneHandTests } from './test/startup/eigeneHandTests';
+import { DateiAusgabeTests } from './test/startup/dateiAusgabeTests';
 import { DateienTests } from './test/startup/dateienTests';
 import { OhneDriveTests } from './test/startup/ohneDrive/ohneDriveTests';
 import type { IUserPageStore } from './store/IUserPageStore';
@@ -295,9 +299,41 @@ export class StartupTest {
                     this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
             }).run();
 
-            // Dateien im eigenen Drive (Teil 3+4): /f/, Upload-Weg, REST, MCP-Werkzeuge, Kennel-Lauf liest nur.
+            // Teil 7.9: Schreiben im Kennel-Lauf (Stufe an der Verbindung, Freigabe am Kennel, Tageslimit, Tueren, Log).
+            await new SchreibenTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore,
+                nodesController,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // B1: eigene Hand — Dogs mit fremden Editoren und uebertragene Kennels/Dogs laufen nie mit Verbindung oder Ablage.
+            await new EigeneHandTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore,
+                nodesController,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // Teil 7: Kennels liefern Dateien aus (Typ-Positivliste, Bereiche, ETag, kein Ergebnis-Cache, Swagger, rohe Query).
+            await new DateiAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // Dateien ueber das Plugin aus dogs-drive (Teil 3, 4, 7.8): Upload-Weg, REST, MCP, /k/datei, /f/ (308), Lauf liest nur.
             await new DateienTests((name, passed, error) => this.addResult(name, passed, error), {
                 nodesStore,
+                kennelsStore,
                 kennelsController: kennelsController as KennelController,
                 baseDogsMap,
             }).run();
@@ -530,6 +566,8 @@ export class StartupTest {
                     (p) => p !== LEGACY_ROUTE.kennel || KennelRunHandler.legacyRedirectEnabled(),
                 ),
             );
+            // Teil 7.8: Routen und Kurzwege der Plugins stehen nicht in der Tabelle — sie kommen aus der Registry der App.
+            for (const p of PluginRegistry.vonApp(app)?.expressPfade() ?? []) expected.add(p);
             const missing = [...expected].filter((p) => !registered.has(p));
             const extra = [...registered].filter((p) => !expected.has(p));
             if (missing.length || extra.length) {

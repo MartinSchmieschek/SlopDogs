@@ -10,6 +10,8 @@
 // SlopDogs — und unter `sandbox` zeigt Chrome ein PDF gar nicht. Eine Luecke im Betrachter (z. B. pdf.js
 // CVE-2024-4367) waere dann Skript mit Zugriff auf die Sitzung. Inline erst mit einer eigenen Datei-Domain ohne Cookies.
 
+import { bereinigeDateiname } from '@martinschmieschek/slopdogs-core';
+
 export type DateiKlasse = 'bild' | 'audio' | 'video' | 'pdf' | 'text' | 'download';
 
 export interface AuslieferKoepfe {
@@ -89,12 +91,15 @@ export class DateiTypRegel {
     }
 
     /**
-     * `inline|attachment; filename="<ASCII>"; filename*=UTF-8''<percent>` (RFC 6266/5987). Der ASCII-Teil ersetzt alles
-     * ausser druckbarem ASCII (ohne `"` und `\`) durch `_`; Steuerzeichen und Zeilenumbrueche kommen nie in die Kopfzeile.
+     * `inline|attachment; filename="<ASCII>"; filename*=UTF-8''<percent>` (RFC 6266/5987). Der Name geht zuerst durch core
+     * `bereinigeDateiname` (B5): wohlgeformt (einsame Surrogate → U+FFFD), ohne Steuer- und Format-Zeichen (Cc/Cf, also auch
+     * Bidi-Overrides wie U+202E und Zero-Width), an Codepoint-Grenzen auf 255 gekuerzt — ein Emoji an der Grenze wird nie
+     * halbiert (sonst wirft encodeURIComponent). Der ASCII-Teil ersetzt dann jeden Codepoint ausser druckbarem ASCII (ohne
+     * `"` und `\`) durch genau ein `_`. Gilt fuer jeden Namen: Dog-Ausgaben, Uploads, Plugin-Antworten.
      */
     static disposition(art: 'inline' | 'attachment', name: string): string {
-        const sauber = (name || 'datei').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255) || 'datei';
-        const ascii = sauber.replace(/[^\x20-\x7e]|["\\]/g, '_');
+        const sauber = bereinigeDateiname(name);
+        const ascii = sauber.replace(/[^\x20-\x7e]|["\\]/gu, '_');
         const utf8 = encodeURIComponent(sauber).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
         return `${art}; filename="${ascii}"; filename*=UTF-8''${utf8}`;
     }

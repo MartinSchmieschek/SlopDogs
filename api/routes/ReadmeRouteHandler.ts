@@ -2,7 +2,7 @@
 // For those who seek the truth, the README awaits in luminous plain text.
 import fs from 'fs';
 import path from 'path';
-import { DateiDienstQuelle } from '../../services/dateien/DateiDienstQuelle';
+import type { PluginRegistry } from '../../services/plugins/PluginRegistry';
 
 export class ReadmeRouteHandler {
     // Dev (ts-node): rootDir ist der Repo-Root — README.md liegt direkt daneben.
@@ -11,10 +11,10 @@ export class ReadmeRouteHandler {
     // probieren (gleiches Muster wie loadSkill im MCP-Router).
     private candidatePaths: string[];
 
-    /** `mitDateien` false: ohne die Abschnitte zur Dateifunktion (die Config laedt keinen Drive-Dog). */
+    /** `plugins`: Abschnitte `<!-- <name> -->` fehlender Plugins fallen weg (Teil 7.8); ohne Registry bleibt der Text ganz. */
     constructor(
         rootDir: string,
-        private readonly mitDateien = true,
+        private readonly plugins: Pick<PluginRegistry, 'ohneFremdeAbschnitte'> | null = null,
     ) {
         this.candidatePaths = [path.join(rootDir, 'README.md'), path.join(rootDir, '..', 'README.md')];
     }
@@ -28,7 +28,7 @@ export class ReadmeRouteHandler {
         for (const p of this.candidatePaths) {
             try {
                 const roh = fs.readFileSync(p, 'utf-8');
-                const content = this.mitDateien ? roh : DateiDienstQuelle.ohneDateiAbschnitte(roh);
+                const content = this.plugins ? this.plugins.ohneFremdeAbschnitte(roh) : roh;
                 res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
                 res.send(content);
                 return;

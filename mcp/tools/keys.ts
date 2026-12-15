@@ -5,7 +5,8 @@
 
 import { KeyStoreError, type KeyView, type UserKeyInput } from '../../services/KeyStoreService';
 import { AnmeldungsKatalog } from '../../services/anmeldungen/AnmeldungsKatalog';
-import { GoogleOAuthKlient } from '../../services/verbindungen/GoogleOAuth';
+import { GoogleOAuthKlient, VerbindungsFehler } from '../../services/verbindungen/GoogleOAuth';
+import { SCHREIB_LIMIT, SCHREIB_STUFEN, SchreibEinstellung } from '../../services/schreiben/SchreibEinstellung';
 import type { AuthCtx } from '../auth/middleware';
 import { type ToolDef, type ToolDeps, ok, fail } from './types';
 
@@ -35,6 +36,8 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
     const ablaufAb = auskunft.google.verbindung?.laeuftVoraussichtlichAb ?? null;
     const ablaufHinweis = auskunft.google.verbindung?.ablaufHinweis ?? false;
     const googleStand = auskunft.anforderungen.find((a) => a.art === 'google');
+    // Teil 7.9: Schreib-Stufe, Limit und heute durch Besucher verbraucht — nur mit Verbindung.
+    const schreibStand = userId && auskunft.google.verbindung?.verbunden ? await google.schreibStand(userId) : null;
     // Teil 6: je Alias die Schluessel (mehrere moeglich) mit Nutzung, Limit und heutigem Besucher-Verbrauch, dazu wer
     // ihn verlangt — auch Aliase, die ein Base-Dog verlangt, fuer die es noch keinen Schluessel gibt.
     const aliase = [
@@ -69,6 +72,7 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
                 verbundenSeit: auskunft.google.verbindung?.verbundenSeit ?? null,
                 laeuftVoraussichtlichAb: ablaufAb,
                 ablaufHinweis,
+                ...(schreibStand ? SchreibEinstellung.sicht(schreibStand) : {}),
                 ...(ablaufHinweis && ablaufAb
                     ? {
                           ablaufHinweisText: `Your Google connection probably expires at ${ablaufAb} (Google test mode: 7 days after connecting). Reconnect before then: ${verbindenUrl}`,
@@ -148,9 +152,42 @@ export function getKeyTools(): ToolDef[] {
             description:
                 'Lists your keys, masked: id, alias, last4, allowedDomains, nutzung, tageslimitBesucher (0 = explicitly unlimited), besucherLimit (the same in words), besucherHeute (visitor calls today, Europe/Berlin), kennelGrants, quotaPerDay, createdAt, lastUsedAt, and verlangtVon ' +
                 '(which loaded base dogs need that alias, with package). schluesselJeAlias groups them per alias (oldest first — the order a run picks them), including aliases a base dog needs that have no key yet. Also offeneAnforderungen (what loaded base dogs need that you have not set up) ' +
-                'and verbindungen.google (status verbunden | verbindung_ungueltig | nicht_verbunden — verbindung_ungueltig means expired or revoked, reconnect; account mail, granted rights, missing rights, verbundenSeit, laeuftVoraussichtlichAb (estimate; null = no expiry known), ablaufHinweis = true within 24 h before that (then ablaufHinweisText with the reconnect link), verbindenUrl to connect in a browser). Never a value, never a token.',
+                'and verbindungen.google (status verbunden | verbindung_ungueltig | nicht_verbunden — verbindung_ungueltig means expired or revoked, reconnect; account mail, granted rights, missing rights, verbundenSeit, laeuftVoraussichtlichAb (estimate; null = no expiry known), ablaufHinweis = true within 24 h before that (then ablaufHinweisText with the reconnect link), verbindenUrl to connect in a browser; ' +
+                'when connected also schreibStufe (aus | nur_ich | auch_andere — may kennel runs write into your Drive, see set_verbindung_schreiben), schreibLimitDateien, schreibLimitMb, schreibHeuteDateien and schreibHeuteMb (written by visitors today, Europe/Berlin) and schreibFolge (what the level means)). Never a value, never a token.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             handler: async (_args, ctx, deps) => asKeyTool(ctx, deps, (owner) => listKeysMitAnforderungen(owner, ctx, deps)),
+        },
+        {
+            name: 'set_verbindung_schreiben',
+            description:
+                "Sets whether kennel runs may write files into your Google Drive (only into SlopDogs/<kennel>; create or overwrite their own files there, never delete or share). schreibStufe: 'aus' (default, runs only read), " +
+                "'nur_ich' (your own runs, only in kennels whose non-base dogs are all yours — a foreign kennel never writes into your Drive), " +
+                "'auch_andere' (also anyone — signed in or anonymous — running a kennel YOU own that you allowed with update_kennel {besucherSchreiben: true} and whose non-base dogs are all yours (only dogs you own); they write with your connection into your Drive and fill its storage, up to the daily limit). " +
+                `schreibLimitDateien (${SCHREIB_LIMIT.dateien.min}-${SCHREIB_LIMIT.dateien.max}, default ${SCHREIB_LIMIT.dateien.standard}) and schreibLimitMb (${SCHREIB_LIMIT.mb.min}-${SCHREIB_LIMIT.mb.max}, default ${SCHREIB_LIMIT.mb.standard}) cap visitor writes per day (midnight Europe/Berlin); then writing fails with limit_erreicht until midnight. ` +
+                'Max 25 MB per file. Your own connection only; needs a Google connection (list_keys). Reconnecting keeps the level; disconnecting resets it to aus.',
+            inputSchema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                    schreibStufe: { type: 'string', enum: [...SCHREIB_STUFEN] },
+                    schreibLimitDateien: { type: 'integer', minimum: SCHREIB_LIMIT.dateien.min, maximum: SCHREIB_LIMIT.dateien.max },
+                    schreibLimitMb: { type: 'integer', minimum: SCHREIB_LIMIT.mb.min, maximum: SCHREIB_LIMIT.mb.max },
+                },
+            },
+            handler: async (args, ctx, deps) => {
+                const userId = ctx.user?.id;
+                if (!userId) return fail('login_required: set_verbindung_schreiben changes your own Google connection — sign in first.');
+                const google = deps.anmeldungen?.google;
+                if (!google) return fail('verbindungen_aus: Google connections are off on this server.');
+                try {
+                    const stand = await google.setzeSchreiben(userId, SchreibEinstellung.parse(args));
+                    if (!stand) return fail('nicht_verbunden: No Google connection — connect first (list_keys: verbindenUrl).');
+                    return ok({ ok: true, ...SchreibEinstellung.sicht(stand) });
+                } catch (err) {
+                    if (err instanceof VerbindungsFehler) return fail(`${err.code}: ${err.message}`);
+                    throw err;
+                }
+            },
         },
         {
             name: 'delete_key',

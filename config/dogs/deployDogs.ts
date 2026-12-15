@@ -49,7 +49,13 @@ import {
 import { SnowRetriever, SnowQueryPact } from '@martinschmieschek/slopdogs-dogs-snow';
 import { HumidityRetriever, HumidityQueryPact } from '@martinschmieschek/slopdogs-dogs-humidity';
 import { RainRadarRetriever, RainRadarQueryPact } from '@martinschmieschek/slopdogs-dogs-rain-radar';
-import { DriveDateienRetriever, DriveDateienQueryPact } from '@martinschmieschek/slopdogs-dogs-drive';
+import {
+    DriveDateienRetriever,
+    DriveDateienQueryPact,
+    DriveDateiAusgabeRetriever,
+    DriveAblageRetriever,
+    DriveAblagePact,
+} from '@martinschmieschek/slopdogs-dogs-drive';
 import { ThunderstormRetriever, ThunderstormQueryPact } from '@martinschmieschek/slopdogs-dogs-storm';
 import { SpeciesRetriever, BiodiversityQueryPact } from '@martinschmieschek/slopdogs-dogs-biodiversity';
 import { BirdRetriever, BirdQueryPact } from '@martinschmieschek/slopdogs-dogs-birds';
@@ -85,6 +91,8 @@ export const allBaseDogClasses = [
     HumidityRetriever,
     RainRadarRetriever,
     DriveDateienRetriever,
+    DriveDateiAusgabeRetriever,
+    DriveAblageRetriever,
     ThunderstormRetriever,
     SpeciesRetriever,
     BirdRetriever,
@@ -118,6 +126,7 @@ export const allPacts = [
     HumidityQueryPact,
     RainRadarQueryPact,
     DriveDateienQueryPact,
+    DriveAblagePact,
     ThunderstormQueryPact,
     BiodiversityQueryPact,
     BirdQueryPact,

@@ -293,6 +293,11 @@ export class KennelResultCache {
         const outcome = LeadOutcome.of(waves, leadRef);
         if (outcome.memoryPressure) return { reason: 'memory pressure', downgrade: false };
         if (outcome.status !== 'ok' && outcome.status !== 'empty') return { reason: `lead ${outcome.status}`, downgrade: false };
+        // Datei-Ergebnisse (Teil 7) nie, auch kleine nicht: Binaerdaten (bis 25 MB je Datei) gehoeren nicht in die Cache-DB
+        // (1 GB fuer alles), ein Strom ist nur einmal lesbar und eine Quelle laedt erst beim Ausliefern. Abgelegt waere nur
+        // die Sicht — ein Treffer lieferte dann JSON statt der Datei. Jeder Abruf ist ein Lauf (10-0). Herabstufung, damit
+        // der Besitzer in get_kennel sieht, warum seine resultCacheTtl hier nicht greift.
+        if (outcome.datei) return { reason: 'datei: the lead delivers a file — files are never cached', downgrade: true };
         if (!trace.allDogsOk && !ticket.policy.relaxed) return { reason: 'a dog did not end ok', downgrade: false };
         if (trace.mimicsChanged) return { reason: 'the run saved or healed mimics', downgrade: false };
         const runnable = ticket.fingerprint.runnable;

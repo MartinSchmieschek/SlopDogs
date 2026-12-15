@@ -239,3 +239,18 @@
     width: 9ch;
   }
 }
+
+// Visitors writing to the owner's Drive (Teil 7.9): the switch and its hint.
+.write-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  cursor: pointer;
+}
+
+.warn {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  background: var(--warn-soft);
+  border-left: 2px solid var(--warn-ink);
+}

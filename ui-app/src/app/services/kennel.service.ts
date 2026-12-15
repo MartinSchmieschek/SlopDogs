@@ -7,6 +7,7 @@ import { Waves } from '../models/dog-entry.model';
 import { apiAbsoluteUrl } from '../config/api-base';
 import { publicKennelPath } from '../config/public-paths';
 import type { SeededKennelDeleteReport } from '../data/seeded-kennels';
+import type { OwnershipDogs } from '../utils/ownership-preview';
 
 export interface ApiResponse<T = any> {
   ok: boolean;
@@ -187,6 +188,21 @@ export class KennelService {
   /** Owner only: allow the owner's visitor keys in this kennel (`PUT` with `{ besucherSchluessel: true }`). */
   confirmVisitorKeys(id: string): Observable<ApiResponse<IKennelConfig>> {
     return this.http.put<ApiResponse<IKennelConfig>>(`${this.baseUrl}/${encodeURIComponent(id)}`, { besucherSchluessel: true });
+  }
+
+  /**
+   * Owner only: accept this kennel and the owner's own dogs in it as theirs (`PUT` with `{ besitzBestaetigen: true }`).
+   * The answer lists those dogs in `eigeneDogs` (accepted, frozen, pinned) — see utils/ownership-preview.ts.
+   */
+  confirmOwnership(id: string): Observable<ApiResponse<IKennelConfig> & { eigeneDogs?: OwnershipDogs }> {
+    return this.http.put<ApiResponse<IKennelConfig> & { eigeneDogs?: OwnershipDogs }>(`${this.baseUrl}/${encodeURIComponent(id)}`, {
+      besitzBestaetigen: true,
+    });
+  }
+
+  /** Owner only: allow (true) or stop (false) visitors writing into the owner's Drive in this kennel. */
+  setVisitorsWrite(id: string, allow: boolean): Observable<ApiResponse<IKennelConfig>> {
+    return this.http.put<ApiResponse<IKennelConfig>>(`${this.baseUrl}/${encodeURIComponent(id)}`, { besucherSchreiben: allow });
   }
 
   update(id: string, data: Partial<IKennelConfig>): Observable<ApiResponse<IKennelConfig>> {

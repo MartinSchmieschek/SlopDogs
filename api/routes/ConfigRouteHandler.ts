@@ -27,12 +27,21 @@ import { IStore } from '../../store/IStore';
 import { paramString } from '../utils/routeParams';
 import { KennelController } from '../KennelController';
 import { ListQuery } from './ListQuery';
-import { firstRefusedDogRef, refusedDogRefMessage, type RefusedDogRef } from '../../services/dogAccess';
+import {
+    BesitzBestaetigung,
+    bestaetigeEigeneDogs,
+    firstRefusedDogRef,
+    refusedDogRefMessage,
+    type DogKopfSpeicher,
+    type EigeneDogsBestaetigt,
+    type RefusedDogRef,
+} from '../../services/dogAccess';
 import type { KennelStatsService } from '../../services/KennelStatsService';
 import type { KennelFavoriteService } from '../../services/KennelFavoriteService';
 import type { KennelListe } from '../../services/KennelListe';
 import type { DogStatsService } from '../../services/DogStatsService';
 import type { SeededKennelDelete } from '../../services/SeededKennelDelete';
+import { BesucherSchreibenSchalter } from '../../services/schreiben/BesucherSchreibenSchalter';
 import { API_ROUTE } from './routeTable';
 
 /**
@@ -391,12 +400,20 @@ export class ConfigRouteHandler {
                 }
             }
             input = applyCreateDefaults(input, req.ctx);
+            // B1 (Xata): bestaetigt angelegt nur, wenn der Anlegende selbst Besitzer ist — nie aus dem Rumpf.
+            input.anlegerId = req.ctx?.user?.id ?? null;
             if (subpath === 'kennels') {
                 // Teil 6 (H1): Besucher-Schluessel bestaetigt nur der Besitzer selbst — wer anlegt und Besitzer ist.
                 const ohne = { ...input };
                 delete ohne.besucherSchluessel;
+                delete ohne.besucherSchreiben;
                 const selbst = req.ctx?.user?.id ?? null;
-                input = { ...ohne, besucherSchluesselVon: selbst && ohne.ownerId === selbst ? selbst : null };
+                // Teil 7.9: Schreiben fuer Besucher gibt der Besitzer nie beim Anlegen frei, nur per Schalter (PUT).
+                input = {
+                    ...ohne,
+                    besucherSchluesselVon: selbst && ohne.ownerId === selbst ? selbst : null,
+                    besucherSchreibenVon: null,
+                };
             }
 
             const result = await controller.create(input);
@@ -405,6 +422,9 @@ export class ConfigRouteHandler {
             } else if (result.code === KennelController.ID_TAKEN) {
                 // Doppelte Kennel-ID ist ein Konflikt, kein Serverfehler — Liste und Kennel zeigen den Text am Feld.
                 res.status(409).json({ error: KennelController.ID_TAKEN, error_description: 'That ID is taken.' });
+            } else if (result.code === KennelController.ID_RESERVED) {
+                // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) — gesperrt wie eine vergebene.
+                res.status(409).json({ error: KennelController.ID_RESERVED, error_description: 'That ID belongs to a system kennel.' });
             } else if (result.code === KennelController.TTL_REFUSED) {
                 res.status(400).json({ error: KennelController.TTL_REFUSED, error_description: result.error });
             } else {
@@ -485,6 +505,11 @@ export class ConfigRouteHandler {
             if (!(existing.ok && existing.data)) {
                 input = applyCreateDefaults(input, req.ctx);
             }
+            // B1: die Besitz-Bestaetigung nie aus dem Rumpf — speichert der Besitzer, nimmt er den Dog an (neu: er legt an);
+            // speichert ein Editor, erlischt sie.
+            const besitzerB1 =
+                existing.ok && existing.data ? ((existing.data as { ownerId?: string | null }).ownerId ?? null) : (input.ownerId ?? null);
+            input.besitzBestaetigtVon = BesitzBestaetigung.nachSpeichern(besitzerB1, req.ctx?.user?.id ?? null);
 
             // The controller handles versioning — a new incarnation is forged with a fresh GUID.
             const result = await controller.save(input);
@@ -502,6 +527,22 @@ export class ConfigRouteHandler {
             console.error(`[ConfigRouteHandler.handleSave] Fehler:`, e);
             res.status(500).json({ error: String(e) });
         }
+    }
+
+    /**
+     * B1: bestaetigt der Besitzer einen Kennel ausdruecklich, nimmt er auch seine eigenen Dogs darin an (dogAccess.ts,
+     * bestaetigeEigeneDogs). Sonst nichts — null.
+     */
+    private async eigeneDogsMitBestaetigen(
+        subpath: string,
+        bestaetigen: boolean,
+        kennel: unknown,
+        nutzer: string | null,
+    ): Promise<EigeneDogsBestaetigt | null> {
+        if (subpath !== 'kennels' || !bestaetigen || !nutzer) return null;
+        const nodes = this.registry.get('nodes');
+        if (!nodes) return null;
+        return bestaetigeEigeneDogs(nodes as unknown as DogKopfSpeicher, (kennel as { dogIds?: unknown } | null)?.dogIds, nutzer);
     }
 
     /**
@@ -547,9 +588,31 @@ export class ConfigRouteHandler {
                 runners: _runnersIn,
                 frozen: _frozenIn,
                 besucherSchluessel: schalterIn,
+                besucherSchreiben: schreibenIn,
+                besitzBestaetigen: besitzSchalterIn,
                 ...body
             } = req.body ?? {};
             delete body.besucherSchluesselVon;
+            delete body.besucherSchreibenVon;
+            delete body.besitzBestaetigtVon;
+            // B1: speichert der Besitzer selbst (Kennel oder Dog), nimmt er ihn damit als eigenen an; speichert jemand anders
+            // (Editor, Super-User), erlischt die Bestaetigung — bis dahin bekommt der Lauf keine Verbindung und keine Ablage.
+            // `besitzBestaetigen: true` ist dasselbe ohne weitere Aenderung, nur fuer den Besitzer; am Kennel nimmt es auch
+            // seine eigenen Dogs darin an.
+            const besitzerB1 = (existing.data as { ownerId?: string | null }).ownerId ?? null;
+            const selbstB1 = req.ctx?.user?.id ?? null;
+            if (besitzSchalterIn !== undefined && besitzSchalterIn !== true) {
+                res.status(400).json({
+                    error: 'invalid_besitz_bestaetigen',
+                    error_description: 'besitzBestaetigen only takes true (confirm).',
+                });
+                return;
+            }
+            if (besitzSchalterIn === true && !(besitzerB1 && selbstB1 === besitzerB1)) {
+                res.status(403).json({ error: 'Only the owner may confirm this as their own' });
+                return;
+            }
+            body.besitzBestaetigtVon = BesitzBestaetigung.nachSpeichern(besitzerB1, selbstB1);
             // Teil 6 (H1): speichert der Besitzer selbst, bestaetigt er damit die Besucher-Schluessel dieses Kennels
             // (nach einer Uebertragung sind sie bis dahin aus). Der Schalter `besucherSchluessel: true` ist dasselbe ohne
             // weitere Aenderung; ein Editor oder der Super-User bestaetigt nie fuer den Besitzer.
@@ -569,6 +632,17 @@ export class ConfigRouteHandler {
                     res.status(403).json({ error: 'Only the owner may confirm visitor keys for this kennel' });
                     return;
                 }
+                // Teil 7.9: „Besucher duerfen schreiben“ ist eine bewusste Einzelfreigabe — nur der Schalter des Besitzers
+                // setzt (true) oder nimmt zurueck (false); sein Speichern allein aendert sie nie.
+                const schreiben = BesucherSchreibenSchalter.auswerten(schreibenIn, besitzer, selbst);
+                if (!schreiben.ok) {
+                    res.status(schreiben.status).json({ error: schreiben.fehler, error_description: schreiben.text });
+                    return;
+                }
+                if (schreiben.wert !== undefined) body.besucherSchreibenVon = schreiben.wert;
+                // Void (Teil 7): speichert ein Nicht-Besitzer (Editor), erlischt die Schreib-Freigabe — sonst koennte er
+                // Dogs in einen freigegebenen Kennel setzen, die ins Drive des Besitzers schreiben. Der Besitzer schaltet neu.
+                else if (!(besitzer && selbst === besitzer)) body.besucherSchreibenVon = null;
             }
             const nextVisibility = normalizeVisibility(body.visibility);
             if (nextVisibility && nextVisibility !== (existing.data as any).visibility && !canManageAcl(existing.data, req.ctx)) {
@@ -599,7 +673,8 @@ export class ConfigRouteHandler {
 
             const result = await controller.save({ ...body, id });
             if (result.ok) {
-                res.status(200).json({ ok: true, id: result.id, data: result.data });
+                const eigeneDogs = await this.eigeneDogsMitBestaetigen(subpath, besitzSchalterIn === true, result.data, selbstB1);
+                res.status(200).json({ ok: true, id: result.id, data: result.data, ...(eigeneDogs ? { eigeneDogs } : {}) });
             } else if (result.code === KennelController.TTL_REFUSED) {
                 res.status(400).json({ error: KennelController.TTL_REFUSED, error_description: result.error });
             } else {

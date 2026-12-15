@@ -2,6 +2,7 @@
 // granular kennel-detail accessors (defaultBody, defaultQuery, task, layout, versions).
 // Each respects the visibility/ownership rules; super-user (dev mode) bypasses.
 
+import { KennelController } from '../../api/KennelController';
 import { KennelListe } from '../../services/KennelListe';
 import {
     accessOf,
@@ -42,12 +43,19 @@ import { SPUREN_NODES_FIELD_HINT, SPUREN_TASK_FIELD_HINT } from '../spuren-brief
 import { REDACTED_TEXT, kennelRunView, redactWavesForCtx } from '../../services/wavesRedaction';
 import { KennelSnapshotCache } from '../snapshots/KennelSnapshotCache';
 import { dogVersionsOf } from '../../services/dogVersions';
-import { firstRefusedDogRef, refusedDogRefMessage } from '../../services/dogAccess';
+import {
+    BesitzBestaetigung,
+    bestaetigeEigeneDogs,
+    firstRefusedDogRef,
+    refusedDogRefMessage,
+    type DogKopfSpeicher,
+} from '../../services/dogAccess';
 import { ListQuery, USAGE_FILTERS, USAGE_FILTER_HELP } from '../../api/routes/ListQuery';
 import { KennelCacheClassifier, type CacheClassView } from '../../services/kennelCache/KennelCacheClassifier';
 import { KennelResultCache } from '../../services/kennelCache/KennelResultCache';
 import { RESULT_CACHE_INFINITE, ResultCacheTtl } from '../../services/kennelCache/ResultCacheTtl';
 import { DogReuseAdvisor, type BuiltDog, type ReuseCandidate, type ReuseHint } from '../../services/DogReuseAdvisor';
+import { BesucherSchreibenSchalter } from '../../services/schreiben/BesucherSchreibenSchalter';
 
 /** Status notebook — see mcp/skill.md § Spuren & Rechtfertigung */
 const KENNEL_TRACE_NODE_SCHEMA = {
@@ -164,13 +172,14 @@ function spurenReport(task: unknown, nodes: unknown, dogIds: unknown) {
 /**
  * Teil 6 (H1): Wer einen Kennel anlegt und sein Besitzer ist, bestaetigt damit die Besucher-Schluessel. Legt der
  * Super-User fuer jemand anderen an, bestaetigt niemand — der Besitzer tut es selbst (update_kennel).
+ * Teil 7.9: Schreiben fuer Besucher gibt ein Anlegen nie frei — nur update_kennel {besucherSchreiben: true} des Besitzers.
  */
 function mitBesucherBestaetigung<T extends { ownerId?: string | null }>(
     input: T,
     ctx: AuthCtx | undefined,
-): T & { besucherSchluesselVon: string | null } {
+): T & { besucherSchluesselVon: string | null; besucherSchreibenVon: null } {
     const selbst = ctx?.user?.id ?? null;
-    return { ...input, besucherSchluesselVon: selbst && input.ownerId === selbst ? selbst : null };
+    return { ...input, besucherSchluesselVon: selbst && input.ownerId === selbst ? selbst : null, besucherSchreibenVon: null };
 }
 
 export class PflichtEltern {
@@ -292,6 +301,8 @@ function resultCacheTtlChangeRefused(existing: AclEntity, requested: unknown, ct
 
 /** Die Ablehnung der Landing-Sperre als Werkzeug-Text: Code und Grund. */
 const LANDING_LOCKED = `${LandingKennels.LOCK_CODE}: ${LandingKennels.LOCK_MESSAGE}`;
+/** B1-Nachtrag: `update_kennel besitzBestaetigen: "preview"` — die Liste der mitbestaetigten Dogs, ohne etwas zu aendern. */
+const BESITZ_VORSCHAU = 'preview';
 
 /**
  * Warum eine Kennel-Mutation abgewiesen wird: wer nicht lesen darf, erfaehrt nichts (not found); ein Landing-Kennel
@@ -359,6 +370,8 @@ function kennelHeader(k: any, ctx: AuthCtx) {
         hasEdges: Array.isArray(k.edges) && k.edges.length > 0,
         resultCacheTtl: ResultCacheTtl.fromValue(k.resultCacheTtl).value,
         frozen: isFrozen(k),
+        // B1: hat der Besitzer den Kennel als eigenen angenommen? Sonst keine Verbindung, keine Ablage (update_kennel besitzBestaetigen).
+        besitzBestaetigt: BesitzBestaetigung.bestaetigt(k),
         myRights: rightsOf(k, ctx),
         createdAt: k.createdAt,
         updatedAt: k.updatedAt,
@@ -616,7 +629,9 @@ export function getKennelTools(): ToolDef[] {
                     applyCreateDefaults({ ...args, dogIds: pflicht.dogIds, nodes: pflicht.kommentiere(args.nodes) }, ctx),
                     ctx,
                 );
-                const result = await deps.kennelsController.create(input);
+                // B1-Nachtrag: das Anlegen bestaetigt nur, wenn der Anlegende selbst der Besitzer ist (nicht fuer Super-User,
+                // die fuer jemand anderen anlegen).
+                const result = await deps.kennelsController.create({ ...input, anlegerId: ctx?.user?.id ?? null });
                 if (!result.ok) return fail(result.error ?? 'create failed');
                 const d = result.data as any;
                 return ok({
@@ -739,6 +754,10 @@ export function getKennelTools(): ToolDef[] {
             handler: async (args, ctx, deps) => {
                 if (!canMutate(null, ctx)) return fail('Login required to build kennels');
                 if (landingRefusesCreate(args.id, ctx)) return fail(LANDING_LOCKED);
+                // Teil 7 (M2): die ID eines System-Kennels legt niemand an — vor dem ersten neuen Dog, ohne Rollback.
+                if (typeof args.id === 'string' && deps.kennelsController.istSystemId(args.id.trim())) {
+                    return fail(KennelController.systemIdAbgelehnt(args.id.trim()).error ?? 'id_reserved');
+                }
                 return await buildKennel(args, ctx, deps);
             },
         },
@@ -765,6 +784,23 @@ export function getKennelTools(): ToolDef[] {
                         description:
                             "owner only: confirm that base dogs in this kennel may use your keys shared for visitors (set_key nutzung 'besucher'). " +
                             'Any update by the owner confirms too; a transfer of the kennel clears it. Editors keep it: base dogs an editor adds use the confirmed visitor keys too, up to their daily limit.',
+                    },
+                    besitzBestaetigen: {
+                        anyOf: [
+                            { type: 'boolean', enum: [true] },
+                            { type: 'string', enum: [BESITZ_VORSCHAU] },
+                        ],
+                        description:
+                            'owner only: accept this kennel — and your own dogs listed in its dogIds — as yours. Until then (after a transfer, after an editor saved it, or for kennels from before this check) your Google connection and visitor writing stay off in it. ' +
+                            `First call it with "${BESITZ_VORSCHAU}" (alone, no other fields): nothing changes, the answer lists in eigeneDogs which of your dogs would be accepted with it (bestaetigt: ref, id, lineageId, displayName), which stay unaccepted because they are frozen (gefroren) or pinned to an unaccepted old version (gepinnt — re-pin them to the lineage or the newest version). ` +
+                            'SHOW THIS LIST TO THE USER and let them confirm before you call it with true — a dog someone else handed over or slipped in must not be accepted unseen. The answer to true lists the dogs accepted with it the same way; show it too. ' +
+                            'Any update by the owner accepts the kennel too (not its dogs). Old versions (?version=) and pinned dog versions are never accepted by this — only the newest version.',
+                    },
+                    besucherSchreiben: {
+                        type: 'boolean',
+                        description:
+                            "owner only: true allows visitors of this kennel (signed in or anonymous) to write files into SlopDogs/<kennel> in YOUR Google Drive through base dogs — only while your Google connection's write level is 'auch_andere' (set_verbindung_schreiben), up to its daily limit; false stops it. " +
+                            'Never set by creating or saving: an explicit per-kennel decision. A transfer of the kennel clears it; old versions (?version=) never write for visitors. Only dogs you own: while any non-base dog in the kennel belongs to someone else (an editor too), visitors write nothing — its author could change that dog after you allowed writing.',
                     },
                     ...RESULT_CACHE_TTL_FIELD,
                     ...KENNEL_TRACE_FIELDS,
@@ -797,17 +833,68 @@ export function getKennelTools(): ToolDef[] {
                 );
                 const nodes = pflicht.kommentiere(args.nodes !== undefined ? args.nodes : existing.data.nodes);
                 // Teil 6 (H1): speichert der Besitzer selbst, bestaetigt er die Besucher-Schluessel; sonst nie.
-                const { besucherSchluessel: schalter, ...rest } = args;
+                const { besucherSchluessel: schalter, besucherSchreiben: schreibenSchalter, besitzBestaetigen, ...rest } = args;
+                delete rest.besucherSchluesselVon;
+                delete rest.besucherSchreibenVon;
+                delete rest.besitzBestaetigtVon;
+                delete rest.anlegerId;
                 const besitzer = (existing.data as { ownerId?: string | null }).ownerId ?? null;
                 const selbst = ctx?.user?.id ?? null;
+                // B1: speichert der Besitzer, nimmt er den Kennel an; speichert jemand anders, erlischt die Annahme.
+                if (besitzBestaetigen !== undefined && besitzBestaetigen !== true && besitzBestaetigen !== BESITZ_VORSCHAU)
+                    return fail(`besitzBestaetigen only takes true (confirm) or "${BESITZ_VORSCHAU}"`);
+                if (besitzBestaetigen !== undefined && !(besitzer && selbst === besitzer)) {
+                    return fail('Only the owner may confirm this kennel as their own');
+                }
+                // B1-Nachtrag: die Vorschau aendert nichts — sie nennt die eigenen Dogs, die ein Bestaetigen mit annaehme.
+                if (besitzBestaetigen === BESITZ_VORSCHAU) {
+                    const andere = Object.keys(args).filter((k) => k !== 'id' && k !== 'besitzBestaetigen');
+                    if (andere.length > 0)
+                        return fail(`besitzBestaetigen "${BESITZ_VORSCHAU}" takes no other fields (${andere.join(', ')})`);
+                    const vorschau = await bestaetigeEigeneDogs(
+                        deps.nodesController as unknown as DogKopfSpeicher,
+                        (existing.data as { dogIds?: unknown }).dogIds,
+                        selbst as string,
+                        { vorschau: true },
+                    );
+                    const k = existing.data as unknown as {
+                        lineageId?: string;
+                        name?: string;
+                        ownerId?: string | null;
+                        besitzBestaetigtVon?: string | null;
+                    };
+                    return ok({
+                        id: k.lineageId || id,
+                        lineageId: k.lineageId,
+                        name: k.name,
+                        besitzBestaetigt: BesitzBestaetigung.bestaetigt(k),
+                        eigeneDogs: vorschau,
+                        hinweis:
+                            'Preview only — nothing changed. Show eigeneDogs to the user; call again with besitzBestaetigen: true once they agree.',
+                    });
+                }
                 if (schalter !== undefined && schalter !== true) return fail('besucherSchluessel only takes true (confirm)');
                 if (schalter === true && !(besitzer && selbst === besitzer)) {
                     return fail('Only the owner may confirm visitor keys for this kennel');
                 }
-                const bestaetigung = besitzer && selbst === besitzer ? { besucherSchluesselVon: besitzer } : {};
+                // Teil 7.9: Schreiben fuer Besucher nur per ausdruecklichem Schalter des Besitzers (true/false).
+                const schreiben = BesucherSchreibenSchalter.auswerten(schreibenSchalter, besitzer, selbst);
+                if (!schreiben.ok) return fail(`${schreiben.fehler}: ${schreiben.text}`);
+                const bestaetigung = {
+                    ...(besitzer && selbst === besitzer ? { besucherSchluesselVon: besitzer } : {}),
+                    ...(schreiben.wert !== undefined ? { besucherSchreibenVon: schreiben.wert } : {}),
+                    // Void (Teil 7): speichert ein Nicht-Besitzer (Editor), erlischt die Schreib-Freigabe; der Besitzer schaltet neu.
+                    ...(schreiben.wert === undefined && !(besitzer && selbst === besitzer) ? { besucherSchreibenVon: null } : {}),
+                    besitzBestaetigtVon: BesitzBestaetigung.nachSpeichern(besitzer, selbst),
+                };
                 const result = await deps.kennelsController.save({ ...rest, id, dogIds: pflicht.dogIds, nodes, ...bestaetigung } as any);
                 if (!result.ok) return fail(result.error ?? 'update failed');
                 const d = result.data as any;
+                // B1: ausdrueckliches Bestaetigen nimmt auch die eigenen Dogs des Besitzers in diesem Kennel an.
+                const eigeneDogs =
+                    besitzBestaetigen === true && selbst
+                        ? await bestaetigeEigeneDogs(deps.nodesController as unknown as DogKopfSpeicher, d?.dogIds, selbst)
+                        : null;
                 return ok({
                     ...(pflicht.ergaenzt.length ? { ergaenzt: pflicht.ergaenzt } : {}),
                     id: result.id,
@@ -817,6 +904,9 @@ export function getKennelTools(): ToolDef[] {
                     visibility: d?.visibility ?? 'public',
                     spuren: spurenReport(d?.task, d?.nodes, d?.dogIds),
                     resultCacheTtl: ResultCacheTtl.fromValue(d?.resultCacheTtl).value,
+                    besucherSchreiben: !!d?.ownerId && d?.besucherSchreibenVon === d?.ownerId,
+                    besitzBestaetigt: BesitzBestaetigung.bestaetigt(d),
+                    ...(eigeneDogs ? { eigeneDogs } : {}),
                     ...(await cacheClassOf(d, ctx, deps)),
                 });
             },
@@ -867,7 +957,7 @@ export function getKennelTools(): ToolDef[] {
         {
             name: 'run_kennel',
             description:
-                "Runs a kennel and returns the full Waves payload — every dog's yield, code, vmContext, errors and timing. WARNING: this can be megabytes per call (5–20 MB on rich kennels). Prefer refresh_kennel_snapshot + the get_snapshot_* / get_kennel_snapshot_* tools for granular access. Use run_kennel only when you truly need every dog's details in one shot. Dogs you may not read come without code and context; if you may only run the kennel (run-only), you get just its shape: {ok, waves:[{dogCount}], leadResult, durationMs, dogs:[{status}]}. Optional `vmTimeoutMs` overrides the per-dog VM execution budget for this single run (resolution: vmTimeoutMs > SLOPDOGS_VM_TIMEOUT_MS env > 10000ms default, capped at SLOPDOGS_VM_TIMEOUT_MAX_MS, default 60000) -- not persisted. Runs share the server run queue: too many concurrent runs or too many runs per minute from you are refused (429), a full queue answers 503.",
+                "Runs a kennel and returns the full Waves payload — every dog's yield, code, vmContext, errors and timing. WARNING: this can be megabytes per call (5–20 MB on rich kennels). Prefer refresh_kennel_snapshot + the get_snapshot_* / get_kennel_snapshot_* tools for granular access. Use run_kennel only when you truly need every dog's details in one shot. Dogs you may not read come without code and context; if you may only run the kennel (run-only), you get just its shape: {ok, waves:[{dogCount}], leadResult, durationMs, dogs:[{status}]}. Optional `vmTimeoutMs` overrides the per-dog VM execution budget for this single run (resolution: vmTimeoutMs > SLOPDOGS_VM_TIMEOUT_MS env > 10000ms default, capped at SLOPDOGS_VM_TIMEOUT_MAX_MS, default 60000) -- not persisted. Runs share the server run queue: too many concurrent runs or too many runs per minute from you are refused (429), a full queue answers 503. A dog that returns a file (output type {art:'datei'}) shows only its view {art, name, mimeType, groesse} in the Waves, never the bytes.",
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -901,9 +991,15 @@ export function getKennelTools(): ToolDef[] {
                 if (!admitted.ok) return admitted.result;
                 const startedAt = Date.now();
                 try {
-                    const waves = await deps.kennelRunHandler.runKennel(config, query, body, authCtxToCapabilityCtx(ctx), vmTimeoutMs, {
-                        source: 'mcp-run',
-                    });
+                    const waves = await deps.kennelRunHandler.runKennel(
+                        config,
+                        query,
+                        body,
+                        authCtxToCapabilityCtx(ctx),
+                        vmTimeoutMs,
+                        { source: 'mcp-run' },
+                        { rohQuery: deps.kennelRunHandler.rohQueryFuer(config, args.query as Record<string, unknown> | undefined) },
+                    );
                     // Kennel-RUN (W3, W17 Stufe 1): only the run's shape, the lead status and the lead result.
                     if (access === 'run') return ok(kennelRunView(waves, config, Date.now() - startedAt));
                     // SECURITY (2026-09-13): strip code/runtime of nodes this caller may not read.
@@ -928,7 +1024,9 @@ export function getKennelTools(): ToolDef[] {
             description:
                 "Runs a kennel and returns ONLY the lead dog's result — the public-facing payload, identical to `GET " +
                 KENNEL_PUBLIC_PREFIX +
-                '/<kennelId>`. Use this when you want the spoils, not the diagnostic. The lead is the first entry in dogIds. Optional `vmTimeoutMs` overrides the per-dog VM execution budget for this run (resolution: vmTimeoutMs > SLOPDOGS_VM_TIMEOUT_MS env > 10000ms default, capped at SLOPDOGS_VM_TIMEOUT_MAX_MS, default 60000) -- not persisted. Runs share the server run queue: too many concurrent runs or too many runs per minute from you are refused (429), a full queue answers 503. If the kennel has a resultCacheTtl, a still-valid cached lead result is returned without a run (same payload); the owner can force a fresh run with bypassCache.',
+                '/<kennelId>`. Use this when you want the spoils, not the diagnostic. The lead is the first entry in dogIds. Optional `vmTimeoutMs` overrides the per-dog VM execution budget for this run (resolution: vmTimeoutMs > SLOPDOGS_VM_TIMEOUT_MS env > 10000ms default, capped at SLOPDOGS_VM_TIMEOUT_MAX_MS, default 60000) -- not persisted. Runs share the server run queue: too many concurrent runs or too many runs per minute from you are refused (429), a full queue answers 503. If the kennel has a resultCacheTtl, a still-valid cached lead result is returned without a run (same payload); the owner can force a fresh run with bypassCache. If the lead delivers a file (output type {art: "datei"}), you get only its view {art, name, mimeType, groesse} plus `adresse` (' +
+                KENNEL_PUBLIC_PREFIX +
+                '/<kennelId>?…): GET that address to receive the file itself (its own content type, Range, ETag; every call is a run, never cached).',
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -982,13 +1080,29 @@ export function getKennelTools(): ToolDef[] {
                     return admitted.result;
                 }
                 try {
-                    const waves = await deps.kennelRunHandler.runKennel(config, query, body, authCtxToCapabilityCtx(ctx), vmTimeoutMs, {
-                        source: 'mcp-execute',
-                    });
+                    const rohQuery = deps.kennelRunHandler.rohQueryFuer(config, args.query as Record<string, unknown> | undefined);
+                    const waves = await deps.kennelRunHandler.runKennel(
+                        config,
+                        query,
+                        body,
+                        authCtxToCapabilityCtx(ctx),
+                        vmTimeoutMs,
+                        { source: 'mcp-execute' },
+                        { rohQuery },
+                    );
                     if (ticket) await ticket.settle(waves, dogIds[0]);
                     // Derselbe Ausgang wie GET /k/<id> (LeadOutcome): ok -> Ergebnis; empty -> null (kein Fehler);
                     // failed -> Tool-Fehler (Speicher-Waechter: "Server busy", voruebergehend); not_run -> Tool-Fehler.
                     const lead = LeadOutcome.of(waves, dogIds[0]);
+                    // Teil 7: eine Datei geht nie durch MCP — nur ihre Sicht und die Adresse, unter der /k/ sie ausliefert.
+                    if (lead.status === 'ok' && lead.datei) {
+                        const suche = new URLSearchParams(
+                            Object.entries(args.query ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'),
+                        );
+                        const pfad = publicKennelPath((config as { lineageId?: string }).lineageId ?? config.id);
+                        const qs = suche.toString();
+                        return ok({ ...lead.datei.toJSON(), adresse: qs ? `${pfad}?${qs}` : pfad });
+                    }
                     if (lead.status === 'ok') return ok(lead.result);
                     if (lead.status === 'empty') return ok({ result: null, hint: EMPTY_LEAD_HINT });
                     if (lead.memoryPressure) {
@@ -1265,7 +1379,7 @@ async function buildKennel(args: Record<string, any>, ctx: AuthCtx, deps: ToolDe
                 createInput.imitates = spec.imitates;
             }
 
-            const withDefaults = applyCreateDefaults(createInput, ctx);
+            const withDefaults = { ...applyCreateDefaults(createInput, ctx), anlegerId: ctx?.user?.id ?? null };
             const created = await deps.nodesController.create(withDefaults);
             if (!created.ok) {
                 await rollback(`create_node failed for "${spec.displayName}": ${created.error}`);
@@ -1333,7 +1447,7 @@ async function buildKennel(args: Record<string, any>, ctx: AuthCtx, deps: ToolDe
         }
         kennelInput.nodes = pflicht.kommentiere(kennelInput.nodes);
         const kennelWithDefaults = mitBesucherBestaetigung(applyCreateDefaults(kennelInput, ctx), ctx);
-        const kennelResult = await deps.kennelsController.create(kennelWithDefaults);
+        const kennelResult = await deps.kennelsController.create({ ...kennelWithDefaults, anlegerId: ctx?.user?.id ?? null });
         if (!kennelResult.ok) {
             await rollback(`create_kennel failed: ${kennelResult.error}`);
             return fail(`create_kennel failed: ${kennelResult.error ?? 'unknown error'}`);

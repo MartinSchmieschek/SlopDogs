@@ -182,7 +182,16 @@ export class AclManager {
         return { entity_type: entityType, id, action: `${listRole}_removed`, user };
     }
 
-    /** Owner-Transfer: der neue Owner verlaesst alle Listen, er hat ohnehin alles. */
+    /**
+     * Owner-Transfer: der neue Owner verlaesst alle Listen, er hat ohnehin alles.
+     *
+     * B1 (15.12.): die Uebertragung ist einseitig (keine Zustimmung des Empfaengers). Deshalb nimmt sie keine Editoren
+     * mit — ein Editor des alten Besitzers (etwa dessen Zweitkonto) aenderte sonst den Code, den der neue Besitzer mit
+     * seiner Verbindung ausfuehrt — und sie leert die Besitz-Bestaetigung: der Empfaenger nimmt die Entitaet erst an,
+     * wenn er sie selbst speichert oder bestaetigt (`besitzBestaetigen: true`). Bis dahin ist sie fuer Verbindung,
+     * Ablage und besitzerDogs fremd (services/dogAccess.ts). Alte Versionen behalten ihre eigene (dann fremde)
+     * Bestaetigung — ein Pin oder `?version=` auf sie bleibt fremd, auch nachdem der Empfaenger den Kopf annimmt.
+     */
     async transfer(entityType: EntityType, id: string, userRef: string, ctx: AuthCtx | undefined) {
         const entity = await this.loadManaged(entityType, id, ctx);
         const user = await this.resolveUser(String(userRef));
@@ -194,7 +203,8 @@ export class AclManager {
         if (entity.ownerId === user.id) return { entity_type: entityType, id, owner: user, action: 'already_owner' };
         await this.save(entityType, id, {
             ownerId: user.id,
-            editors: serializeList(parseList(entity.editors).filter((e) => e !== user.id)),
+            editors: null,
+            besitzBestaetigtVon: null,
             viewers: serializeList(parseList(entity.viewers).filter((v) => v !== user.id)),
             runners: serializeList(parseList(entity.runners).filter((r) => r !== user.id)),
         });
@@ -240,7 +250,8 @@ export class AclManager {
 
     /**
      * release_ownership: an das System abgeben (ownerId null). Danach aendert sie nur noch ein Maintainer — auch der
-     * bisherige Owner und seine Editoren nicht mehr. Nur der Owner selbst (oder der Super-User).
+     * bisherige Owner und seine Editoren nicht mehr. Nur der Owner selbst (oder der Super-User). B1: die Editoren-Liste
+     * und die Besitz-Bestaetigung gehen mit der Abgabe (ein Maintainer, der sie spaeter weitergibt, gibt sie ohne weiter).
      */
     async release(entityType: EntityType, id: string, ctx: AuthCtx | undefined) {
         const entity = await this.load(entityType, id);
@@ -251,7 +262,7 @@ export class AclManager {
             throw new AclError('forbidden', 'Only the current owner may release ownership');
         }
         if (isFrozen(entity)) throw new AclError('frozen', `${entityType} ${id} is frozen — unfreeze it first`);
-        await this.save(entityType, id, { ownerId: null });
+        await this.save(entityType, id, { ownerId: null, editors: null, besitzBestaetigtVon: null });
         return { entity_type: entityType, id, action: 'ownership_released' };
     }
 
@@ -307,7 +318,7 @@ export function getAclTools(): ToolDef[] {
         {
             name: 'grant_access',
             description:
-                'Grant a user access to a kennel or node. Rights are ordered NONE < RUN < READ < EDIT < OWN. role="runner" adds them to runners[] — run without read: they may run the entity and use it as a parent (output only, never code, config or defaults). role="reader" (alias "viewer") adds them to viewers[] — read code and config. role="editor" adds them to editors[] — change it. role="owner" transfers ownership — irreversible without the new owner consenting. Only the owner (or super-user) may grant; for an entity without owner (it belongs to the system) only a maintainer — nobody else can claim it. Not while the entity is frozen. user can be an email or a User.id GUID.',
+                'Grant a user access to a kennel or node. Rights are ordered NONE < RUN < READ < EDIT < OWN. role="runner" adds them to runners[] — run without read: they may run the entity and use it as a parent (output only, never code, config or defaults). role="reader" (alias "viewer") adds them to viewers[] — read code and config. role="editor" adds them to editors[] — change it. role="owner" transfers ownership — irreversible without the new owner consenting; the transfer drops all editors, and the Google connection and visitor writing of the new owner stay off for it until the new owner saves it or confirms it (update_kennel / save_node with besitzBestaetigen: true — for a kennel first besitzBestaetigen: "preview" and show the user the listed dogs). Only the owner (or super-user) may grant; for an entity without owner (it belongs to the system) only a maintainer — nobody else can claim it. Not while the entity is frozen. user can be an email or a User.id GUID.',
             inputSchema: {
                 type: 'object',
                 required: ['entity_type', 'id', 'user', 'role'],
@@ -357,7 +368,7 @@ export function getAclTools(): ToolDef[] {
         {
             name: 'release_ownership',
             description:
-                'Hands a kennel or node over to the system — sets ownerId to null. WARNING: irreversible for you. Afterwards nobody but a maintainer (SLOPDOGS_MAINTAINER_EMAILS) can change, delete, freeze or hand it on — not you, not its editors. Signed-in users keep reading and running it. Only the current owner (or super-user) can release; not while frozen. editors[], viewers[] and runners[] stay stored but grant no edit right any more. To keep changing it yourself, do not release it; to let others build on it, make it public and let them copy it.',
+                'Hands a kennel or node over to the system — sets ownerId to null. WARNING: irreversible for you. Afterwards nobody but a maintainer (SLOPDOGS_MAINTAINER_EMAILS) can change, delete, freeze or hand it on — not you, not its editors. Signed-in users keep reading and running it. Only the current owner (or super-user) can release; not while frozen. editors[] are cleared; viewers[] and runners[] stay stored. To keep changing it yourself, do not release it; to let others build on it, make it public and let them copy it.',
             inputSchema: {
                 type: 'object',
                 required: ['entity_type', 'id'],

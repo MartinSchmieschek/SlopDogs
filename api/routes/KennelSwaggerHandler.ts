@@ -1,8 +1,10 @@
 // The KennelSwaggerHandler — Xata's herald, forging truth from the hunt into OpenAPI scrolls.
 // Its heralds are the stars it fells, the sky and Earth aflame.
-import { castGrimoire } from '@martinschmieschek/slopdogs-core/swaggrid';
-import { publicKennelDocsPath, publicKennelOpenApiPath } from '@martinschmieschek/slopdogs-core/runtime';
-import { toSwaggridCast } from '../../services/swaggridAdapter';
+import { castGrimoire, type OpenApiGrimoire } from '@martinschmieschek/slopdogs-core/swaggrid';
+import { publicKennelDocsPath, publicKennelOpenApiPath, type IKennelConfig } from '@martinschmieschek/slopdogs-core/runtime';
+import { LEAD_ONLY_HERALD, toSwaggridCast } from '../../services/swaggridAdapter';
+import { DateiSpec } from '../../services/dateiAusgabe/DateiSpec';
+import type { Waves } from '../../services/WavesConverter';
 import { KennelRunHandler } from './KennelRunHandler';
 import { accessOf } from '../../mcp/auth/visibility';
 import { REDACTED_TEXT, redactWavesForCtx } from '../../services/wavesRedaction';
@@ -62,11 +64,27 @@ export class KennelSwaggerHandler {
                 res.status(404).json({ error: `Kennel ${req.params.id} not found` });
                 return;
             }
+            // Teil 7 (6b): deklariert der Lead-Base-Dog eine Datei-Ausgabe (`static ausgabe`), entsteht die Spec ohne Lauf —
+            // ein Probelauf braeuchte eine gueltige Datei-Eingabe und kostete einen Abruf bei der Quelle.
+            const deklaration = this.runHandler.ausgabeDesLeads(config);
+            if (deklaration) {
+                const spec = this.specOhneLauf(config, access);
+                DateiSpec.beschreibe(spec, Object.keys(spec.paths ?? {})[0] ?? '', DateiSpec.ausDeklaration(deklaration));
+                this.augmentForVisibility(spec, config, req);
+                res.json(spec);
+                return;
+            }
             const query = this.runHandler.mergeQueryParams(config.defaultQuery, req.query);
             const body = config.defaultBody;
-            const rawWaves = await this.runHandler.runKennel(config, query, body, this.runHandler.toCapabilityCtx(req.ctx), undefined, {
-                source: 'swagger',
-            });
+            const rawWaves = await this.runHandler.runKennel(
+                config,
+                query,
+                body,
+                this.runHandler.toCapabilityCtx(req.ctx),
+                undefined,
+                { source: 'swagger' },
+                { rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query) },
+            );
             // Ein toter Lead liefert keine ehrliche Spec (kein Schema, kein Beispiel) — dieselbe Antwort wie
             // /k/:id: 503 + Retry-After beim Speicher-Waechter, sonst 502 lead_failed. "empty" bleibt 200:
             // ein Lead ohne Wert ist eine gueltige, nur beispiellose Spec.
@@ -79,12 +97,14 @@ export class KennelSwaggerHandler {
             // may not read inside a readable kennel are redacted exactly like /run.
             const waves = access === 'read' ? await redactWavesForCtx(rawWaves, req.ctx, this.nodesStore) : rawWaves;
 
-            const spec: any = castGrimoire(
-                toSwaggridCast(config, waves, {
-                    includeDefaults: access === 'read',
-                    leadOnly: access !== 'read',
-                }),
-            );
+            const cast = toSwaggridCast(config, waves, {
+                includeDefaults: access === 'read',
+                leadOnly: access !== 'read',
+            });
+            const spec: any = castGrimoire(cast);
+            // Teil 7 (6b): ein Sandbox-Lead hat im Doku-Lauf eine Datei geliefert (runKennel hat sie schon verworfen).
+            const datei = LeadOutcome.of(rawWaves, leadRef).datei;
+            if (datei) DateiSpec.beschreibe(spec, cast.publicPath, DateiSpec.ausErgebnis(datei));
             this.augmentForVisibility(spec, config, req);
             res.json(spec);
         } catch (err) {
@@ -92,6 +112,19 @@ export class KennelSwaggerHandler {
             // W13 wie die Lauf-Handler: nur READ-Leser sehen den Text eines Laufs, nie einen Stack.
             res.status(500).json({ error: access === 'read' ? (err as any)?.message || String(err) : REDACTED_TEXT });
         }
+    }
+
+    /**
+     * Die Spec eines Kennels mit deklarierter Datei-Ausgabe, ohne Lauf: nur der Lead (Name fuer READ-Leser, sonst neutral),
+     * kein Beispiel-Ergebnis — DateiSpec ersetzt Antworten und Parameter danach.
+     */
+    private specOhneLauf(config: IKennelConfig, access: Access): OpenApiGrimoire {
+        const leadOnly = access !== 'read';
+        const cast = toSwaggridCast(config, [] as Waves, { includeDefaults: access === 'read', leadOnly });
+        const lead = leadOnly ? LEAD_ONLY_HERALD : String(config.dogIds?.[0] ?? '').replace(/^base:/, '');
+        cast.heraldId = lead;
+        cast.strata = [[{ id: lead, name: lead, essence: undefined, bound: false }]];
+        return castGrimoire(cast);
     }
 
     /**

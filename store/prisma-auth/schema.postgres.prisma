@@ -109,6 +109,14 @@ model UserVerbindung {
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?
   ungueltigSeit DateTime?                  // Anbieter nahm den Refresh-Token nicht mehr an (invalid_grant) — neu verbinden
+  // Teil 7.9: Schreiben im Kennel-Lauf. Stufe aus | nur_ich | auch_andere; Tageslimit fuer auch_andere (Besucher eigener
+  // Kennels) je Berliner Tag, atomar gezaehlt. Additiv: eine alte Zeile gilt als aus. Bytes passen in Int (Limit <= 1024 MiB).
+  schreibStufe        String  @default("aus")
+  schreibLimitDateien Int     @default(50)
+  schreibLimitMb      Int     @default(50)
+  schreibHeuteDateien Int     @default(0)
+  schreibHeuteBytes   Int     @default(0)
+  schreibTag          String?                   // YYYY-MM-DD Europe/Berlin des Zaehlerstands
 
   @@unique([userId, anbieter])
 }

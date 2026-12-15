@@ -155,6 +155,9 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         if (d.resultCacheTtlSec !== undefined) updateData.resultCacheTtlSec = d.resultCacheTtlSec;
         if (d.resultCacheInfinite !== undefined) updateData.resultCacheInfinite = Boolean(d.resultCacheInfinite);
         if (d.besucherSchluesselVon !== undefined) updateData.besucherSchluesselVon = d.besucherSchluesselVon;
+        if (d.besucherSchreibenVon !== undefined) updateData.besucherSchreibenVon = d.besucherSchreibenVon;
+        // B1: die Besitz-Bestaetigung — fehlt sie (heal, rename, Freeze, Kaskade), bleibt die Zeile, wie sie ist.
+        if (d.besitzBestaetigtVon !== undefined) updateData.besitzBestaetigtVon = d.besitzBestaetigtVon;
         if (d.createdAt !== undefined) updateData.createdAt = d.createdAt;
         if (d.updatedAt !== undefined) updateData.updatedAt = d.updatedAt;
 
@@ -232,6 +235,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 resultCacheTtlSec: row.resultCacheTtlSec ?? null,
                 resultCacheInfinite: Boolean(row.resultCacheInfinite),
                 besucherSchluesselVon: row.besucherSchluesselVon ?? null,
+                besucherSchreibenVon: row.besucherSchreibenVon ?? null,
+                besitzBestaetigtVon: row.besitzBestaetigtVon ?? null,
                 lineageId: row.lineageId,
                 parentId: row.parentId,
                 displayName: row.displayName,
@@ -505,7 +510,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         // (Gruppe: Spalte vor Konfig vor id; neuestes createdAt, bei Gleichstand die erste Zeile).
         const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
       SELECT "id", "lineageId", "createdAt", "visibility", "ownerId", "editors", "viewers", "runners", "frozen",
-        ${this.cfgString('lineageId')} AS "cfgLineageId", ${this.cfgString('imitates')} AS "imitates"
+        "besitzBestaetigtVon", ${this.cfgString('lineageId')} AS "cfgLineageId", ${this.cfgString('imitates')} AS "imitates"
       FROM "Dog" WHERE "type" = 'MimicDog'
     `);
         const time = (row: any) => (row.createdAt ? new Date(row.createdAt).getTime() : 0);
@@ -527,6 +532,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             viewers: r.viewers ?? null,
             runners: r.runners ?? null,
             frozen: Boolean(r.frozen),
+            besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
         }));
     }
 
@@ -579,6 +585,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 resultCacheTtlSec: r.resultCacheTtlSec ?? null,
                 resultCacheInfinite: Boolean(r.resultCacheInfinite),
                 besucherSchluesselVon: r.besucherSchluesselVon ?? null,
+                besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+                besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
                 lineageId: r.lineageId,
                 parentId: r.parentId,
                 displayName: r.displayName,
@@ -606,6 +614,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             viewers: r.viewers,
             runners: r.runners,
             frozen: Boolean(r.frozen),
+            besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
             createdAt: r.createdAt,
             serializedDogConfig: r.serializedDogConfig,
         };
@@ -835,6 +844,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             resultCacheTtlSec: r.resultCacheTtlSec ?? null,
             resultCacheInfinite: Boolean(r.resultCacheInfinite),
             besucherSchluesselVon: r.besucherSchluesselVon ?? null,
+            besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+            besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
             createdAt: r.createdAt ?? null,
             updatedAt: r.updatedAt ?? null,
             serializedDogConfig: r.serializedDogConfig,
@@ -889,6 +900,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                     resultCacheTtlSec: r.resultCacheTtlSec ?? null,
                     resultCacheInfinite: Boolean(r.resultCacheInfinite),
                     besucherSchluesselVon: r.besucherSchluesselVon ?? null,
+                    besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+                    besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
                     updatedAt: r.updatedAt ?? null,
                 };
             })

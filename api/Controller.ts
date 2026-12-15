@@ -5,6 +5,7 @@ import { AbstractController, ICreateInput, IUpdateInput, IControllerResponse } f
 import { IStore } from '../store/IStore';
 import { generateVersionId, generateLineageId } from './utils/versioning';
 import { aclOf, normalizeVisibility } from '../mcp/auth/visibility';
+import { BesitzBestaetigung } from '../services/dogAccess';
 
 /**
  * A generic controller bound to a store — the first mate for any config type.
@@ -120,7 +121,17 @@ export class Controller<
             const editors = (input as any).editors !== undefined ? (input as any).editors : undefined;
             const viewers = (input as any).viewers !== undefined ? (input as any).viewers : undefined;
             const runners = (input as any).runners !== undefined ? (input as any).runners : undefined;
+            // B1: legt der Besitzer selbst an, bestaetigt das Anlegen den Besitz (auch Import, build_kennel); legt ein
+            // Super-User fuer jemand anderen an (`anlegerId` != ownerId), nicht. Nie aus der Eingabe: weder
+            // `besitzBestaetigtVon` noch der Schalter `besitzBestaetigen` noch `anlegerId` landen in der Konfig.
+            const besitzBestaetigtVon: string | null = BesitzBestaetigung.nachAnlegen(
+                typeof ownerId === 'string' && ownerId ? ownerId : null,
+                (input as { anlegerId?: string | null }).anlegerId,
+            );
             const { visibility: _v, ownerId: _o, editors: _e, viewers: _w, runners: _r, frozen: _f, ...rest } = (input as any) ?? {};
+            delete rest.besitzBestaetigtVon;
+            delete rest.besitzBestaetigen;
+            delete rest.anlegerId;
 
             const entity: T = {
                 ...rest,
@@ -146,6 +157,7 @@ export class Controller<
                 ...(editors !== undefined ? { editors } : {}),
                 ...(viewers !== undefined ? { viewers } : {}),
                 ...(runners !== undefined ? { runners } : {}),
+                ...(besitzBestaetigtVon ? { besitzBestaetigtVon } : {}),
                 createdAt: new Date(),
             });
             await this.syncParentRefs(lineageId, ownerId, entity);
@@ -160,6 +172,7 @@ export class Controller<
                     ...(editors !== undefined ? { editors } : {}),
                     ...(viewers !== undefined ? { viewers } : {}),
                     ...(runners !== undefined ? { runners } : {}),
+                    besitzBestaetigtVon,
                 } as T,
             };
         } catch (error) {
@@ -186,7 +199,11 @@ export class Controller<
             // store.load() can't do that (it's findUnique-by-id only), so calling save with a
             // lineageId via that path would orphan the new version into a fresh lineage.
             // Carrion left in the deep: that legacy bug haunted grant_access on nodes.
-            const existingRow = (await this.store.findLatestVersionsByType(this.entityType, [input.id]))[0] as any;
+            // B1: ueber eine alte Versions-GUID gilt die ACL des Kopfes (wie getById, wie KennelController) — sonst holte ein
+            // Speichern ueber sie einen frueheren Besitzer oder alte Editoren zurueck. Die Besitz-Bestaetigung ist die der
+            // Zeile (withHeadAcl): sie gehoert zu genau dem Inhalt, auf dem das Speichern aufsetzt.
+            const foundRow = (await this.store.findLatestVersionsByType(this.entityType, [input.id]))[0] as any;
+            const existingRow = foundRow ? await this.withHeadAcl(foundRow, input.id) : foundRow;
             let existingInner: Record<string, any> | null = null;
             let existingLineageId: string | undefined;
             let existingDisplayName: string | undefined;
@@ -220,11 +237,20 @@ export class Controller<
             const inputRunners = (input as any).runners;
             const nextVisibility = normalizeVisibility(inputVisibility) ?? existingRow?.visibility ?? undefined;
             const nextOwnerId = inputOwnerId !== undefined ? inputOwnerId : (existingRow?.ownerId ?? undefined);
-            const nextEditors = inputEditors !== undefined ? inputEditors : (existingRow?.editors ?? undefined);
-            const nextViewers = inputViewers !== undefined ? inputViewers : (existingRow?.viewers ?? undefined);
-            const nextRunners = inputRunners !== undefined ? inputRunners : (existingRow?.runners ?? undefined);
             const visibilityChanged = (existingRow?.visibility ?? undefined) !== nextVisibility;
             const ownerChanged = (existingRow?.ownerId ?? undefined) !== nextOwnerId;
+            // B1: eine Uebertragung (oder Abgabe) nimmt keine Editoren mit — sie konnten den Code aendern, den der neue
+            // Besitzer ausfuehrt. Nur wer ausdruecklich Editoren mitgibt (Super-User), setzt sie.
+            const nextEditors = inputEditors !== undefined ? inputEditors : ownerChanged ? null : (existingRow?.editors ?? undefined);
+            const nextViewers = inputViewers !== undefined ? inputViewers : (existingRow?.viewers ?? undefined);
+            const nextRunners = inputRunners !== undefined ? inputRunners : (existingRow?.runners ?? undefined);
+            // B1: die Besitz-Bestaetigung — gesetzt nur von den Eingaengen (Besitzer speichert/bestaetigt: er; jemand
+            // anders speichert: null). Ohne Angabe bleibt sie, ausser der Besitzer wechselt: dann ist sie leer.
+            const existingBestaetigt: string | null = existingRow?.besitzBestaetigtVon ?? null;
+            const inputBestaetigt = (input as unknown as { besitzBestaetigtVon?: string | null }).besitzBestaetigtVon;
+            const nextBestaetigt: string | null =
+                inputBestaetigt !== undefined ? (inputBestaetigt ?? null) : ownerChanged ? null : existingBestaetigt;
+            const bestaetigtChanged = nextBestaetigt !== existingBestaetigt;
             const editorsChanged = JSON.stringify(existingRow?.editors ?? null) !== JSON.stringify(nextEditors ?? null);
             const viewersChanged = JSON.stringify(existingRow?.viewers ?? null) !== JSON.stringify(nextViewers ?? null);
             const runnersChanged = JSON.stringify(existingRow?.runners ?? null) !== JSON.stringify(nextRunners ?? null);
@@ -243,6 +269,12 @@ export class Controller<
                 ...inputCfgFields
             } = input as any;
             const { id: _prevId, serializedDogConfig: _stripNested, ...priorCfg } = (existingInner || {}) as any;
+            // B1: die Bestaetigung lebt in der Spalte, nie in der Konfig (weder als Wert noch als Schalter).
+            for (const cfg of [inputCfgFields, priorCfg]) {
+                delete cfg.besitzBestaetigtVon;
+                delete cfg.besitzBestaetigen;
+                delete cfg.anlegerId;
+            }
             const nextCfg = {
                 ...priorCfg,
                 ...inputCfgFields,
@@ -261,7 +293,8 @@ export class Controller<
                 !ownerChanged &&
                 !editorsChanged &&
                 !viewersChanged &&
-                !runnersChanged
+                !runnersChanged &&
+                !bestaetigtChanged
             ) {
                 return {
                     ok: true,
@@ -287,6 +320,7 @@ export class Controller<
                 ...(nextEditors !== undefined ? { editors: nextEditors } : {}),
                 ...(nextViewers !== undefined ? { viewers: nextViewers } : {}),
                 ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
+                besitzBestaetigtVon: nextBestaetigt,
                 createdAt: new Date(),
             });
             await this.syncParentRefs(lineageId, nextOwnerId, nextCfg);
@@ -301,6 +335,7 @@ export class Controller<
                     ...(nextEditors !== undefined ? { editors: nextEditors } : {}),
                     ...(nextViewers !== undefined ? { viewers: nextViewers } : {}),
                     ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
+                    besitzBestaetigtVon: nextBestaetigt,
                 } as T,
             };
         } catch (error) {
@@ -335,6 +370,8 @@ export class Controller<
             if (r.viewers !== undefined && r.viewers !== null) (parsed as any).viewers = r.viewers;
             if (r.runners !== undefined && r.runners !== null) (parsed as any).runners = r.runners;
             (parsed as any).frozen = Boolean(r.frozen);
+            // B1: die Bestaetigung DIESER Zeile (withHeadAcl laesst sie einer alten Version) — nie ein Feld aus der Konfig.
+            (parsed as unknown as { besitzBestaetigtVon: string | null }).besitzBestaetigtVon = r.besitzBestaetigtVon ?? null;
             return { ok: true, data: parsed };
         } catch (error) {
             return { ok: false, error: String(error), data: null };
@@ -344,12 +381,15 @@ export class Controller<
     /**
      * A row found by its version GUID carries the ACL columns of its lineage head. A row found
      * by lineageId already IS the head. One extra query, only on the version-GUID path.
+     *
+     * B1-Nachtrag: ausser der Besitz-Bestaetigung — sie bleibt die dieser Zeile. Ein Pin auf eine alte Version laeuft
+     * deren Code; bestaetigt ist er nur, wenn der heutige Besitzer genau diese Zeile bestaetigt hat (dogAccess.ts).
      */
     private async withHeadAcl(row: any, requestedId: string): Promise<any> {
         if (!row?.lineageId || row.lineageId === requestedId || row.id !== requestedId) return row;
         const head: any = (await this.store.findLatestVersionsByType(this.entityType, [row.lineageId]))[0];
         if (!head || head.id === row.id) return row;
-        return { ...row, ...aclOf(head) };
+        return { ...row, ...aclOf(head), besitzBestaetigtVon: row.besitzBestaetigtVon ?? null };
     }
 
     /**

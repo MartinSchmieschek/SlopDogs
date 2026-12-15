@@ -390,6 +390,45 @@
   }
 }
 
+// Write level of the Google connection (Teil 7.9): three radios, the daily limit for visitors.
+.req__write {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: var(--s2) 0 0;
+  border: 0;
+  border-top: 1px dashed var(--line);
+
+  legend {
+    padding: 0;
+  }
+}
+
+.req__radio {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.req__limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
+
+  label {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+  }
+
+  .sd-field {
+    width: 7ch;
+  }
+}
+
 // Keys grouped by alias: a heading row with the count, the keys below.
 .kgroup {
   margin-top: var(--s3);

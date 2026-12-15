@@ -190,6 +190,44 @@
                         <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Reconnect Google</button>
                       </div>
                     }
+                    @if (g.verbindung?.verbunden && !expired && write(); as w) {
+                      <fieldset class="req__write">
+                        <legend class="sd-label">Kennel runs writing to your Drive</legend>
+                        @for (l of writeLevels; track l.value) {
+                          <label class="req__radio sd-small">
+                            <input type="radio" name="sd-write-level" [value]="l.value" [checked]="writeLevel() === l.value"
+                              [disabled]="writeBusy()" (change)="writeLevel.set(l.value)" />
+                            <span><strong>{{ l.label }}</strong> — {{ l.effect }}</span>
+                          </label>
+                        }
+                        @if (writeLevel() === 'auch_andere') {
+                          <div class="req__limits">
+                            <label class="sd-small">Files per day
+                              <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'Files per day, ' + writeLimit.files.min + ' to ' + writeLimit.files.max"
+                                [value]="writeFiles()" [disabled]="writeBusy()" (input)="writeFiles.set($any($event.target).value)" />
+                            </label>
+                            <label class="sd-small">MB per day
+                              <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'MB per day, ' + writeLimit.mb.min + ' to ' + writeLimit.mb.max"
+                                [value]="writeMb()" [disabled]="writeBusy()" (input)="writeMb.set($any($event.target).value)" />
+                            </label>
+                          </div>
+                          <p class="req__what sd-small sd-muted">Resets at midnight (Berlin time); then writing fails until the next day. Max 25 MB per file.
+                            Today visitors wrote {{ w.schreibHeuteDateien ?? 0 }} {{ (w.schreibHeuteDateien ?? 0) === 1 ? 'file' : 'files' }} ({{ w.schreibHeuteMb ?? 0 }} MB).
+                            Each kennel needs its own permission: “Visitors may write to my Drive” in its settings.</p>
+                        }
+                        @if (writeLimitError(); as e) {
+                          <p class="req__notice req__notice--error sd-small" role="alert">{{ e }}</p>
+                        }
+                        @if (writeNotice(); as n) {
+                          <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
+                        }
+                        <div class="req__actions">
+                          <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="writeDirty()"
+                            [disabled]="!writeDirty() || writeBusy() || !!writeLimitError()" [attr.aria-busy]="writeBusy()"
+                            (click)="saveWriteLevel()">{{ writeBusy() ? 'Saving…' : 'Save' }}</button>
+                        </div>
+                      </fieldset>
+                    }
                     @if (r.fehlendeRechte?.length) {
                       <p class="req__what sd-small">Missing permissions:
                         @for (x of r.fehlendeRechte; track x) { <span class="sd-data">{{ x }}</span>{{ $last ? '' : ', ' }} }

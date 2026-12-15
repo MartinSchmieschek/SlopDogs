@@ -12,7 +12,8 @@ import type { IVerbindung, VerbindungsAnfrage } from '@martinschmieschek/slopdog
 import type { IVerbindungsAnbieter, VerbindungsAnfrageAnAnbieter } from '@martinschmieschek/slopdogs-core/runtime';
 import type { KeyRunState } from '../keysCapability';
 import { GoogleOAuthKlient, GoogleRechte, VerbindungsFehler, type FetchFn } from './GoogleOAuth';
-import type { VerbindungsSicht, VerbindungsStore } from './VerbindungsStore';
+import type { SchreibEingabe, SchreibStand } from '../schreiben/SchreibEinstellung';
+import type { SchreibZaehlung, VerbindungsSicht, VerbindungsStore } from './VerbindungsStore';
 import { VerbindungsAblauf, type VerbindungsAblaufSicht } from './VerbindungsAblauf';
 
 interface GecachterToken {
@@ -79,6 +80,24 @@ export class GoogleVerbindungen {
     async status(userId: string): Promise<VerbindungsSicht | null> {
         if (!this.store.aktiv) return null;
         return this.store.finde(userId, 'google');
+    }
+
+    /** Teil 7.9: Schreib-Stufe, Tageslimit und heutiger Verbrauch der eigenen Verbindung; null ohne (oder ohne Master-Key). */
+    async schreibStand(userId: string, now: Date = new Date(this.now())): Promise<SchreibStand | null> {
+        if (!this.store.aktiv) return null;
+        return this.store.schreibStand(userId, 'google', now);
+    }
+
+    /** Teil 7.9: Stufe/Limit der EIGENEN Verbindung setzen (die Tuer prueft die Anmeldung); null ohne Verbindung. */
+    async setzeSchreiben(userId: string, eingabe: SchreibEingabe): Promise<SchreibStand | null> {
+        if (!this.store.aktiv) return null;
+        return this.store.setzeSchreiben(userId, 'google', eingabe, new Date(this.now()));
+    }
+
+    /** Teil 7.9: einen Besucher-Schreibvorgang atomar zaehlen (Stufe auch_andere, Tageslimit). */
+    async zaehleSchreiben(userId: string, bytes: number, now: Date = new Date(this.now())): Promise<SchreibZaehlung> {
+        if (!this.store.aktiv) return 'schreiben_aus';
+        return this.store.zaehleSchreiben(userId, 'google', bytes, now);
     }
 
     /** Seit wann verbunden und wann die Verbindung voraussichtlich ablaeuft; null ohne Verbindung (oder ohne Master-Key). */

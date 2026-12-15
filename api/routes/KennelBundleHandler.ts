@@ -275,6 +275,14 @@ export class KennelBundleHandler {
                 return;
             }
 
+            // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) legt niemand an — vor jedem geschriebenen Dog.
+            if (this.kennelsController.istSystemId(kennelId)) {
+                res.status(409).json({
+                    error: KennelController.ID_RESERVED,
+                    error_description: `Kennel id ${kennelId} belongs to a system kennel of this server. Choose another id in the import dialog.`,
+                });
+                return;
+            }
             if (isKennelIdTakenInList(kennelId, kennelRows)) {
                 res.status(400).json({ error: `Kennel id is already in use: ${kennelId}. Choose a free id in the import dialog.` });
                 return;
@@ -352,6 +360,9 @@ export class KennelBundleHandler {
                     serializedDogConfig: JSON.stringify(cfg),
                     visibility: dogAcl.visibility,
                     ownerId: dogAcl.ownerId,
+                    // B1: der Importierende legt an — eine frische Lineage ohne Editoren, von ihm bestaetigt (wie jedes
+                    // Anlegen). Fremde Dogs bleiben Stubs mit Pin und damit fremde Hand.
+                    besitzBestaetigtVon: dogAcl.ownerId ?? null,
                     createdAt: new Date(),
                 });
             }
@@ -391,6 +402,10 @@ export class KennelBundleHandler {
                 ownerId: kennelAcl.ownerId,
                 // Teil 6 (H1): ein importierter Kennel nutzt Besucher-Schluessel erst, wenn sein Besitzer bestaetigt.
                 besucherSchluesselVon: null,
+                // Teil 7.9: ebenso die Schreib-Freigabe — nie aus dem Bundle, nur per Schalter des Besitzers.
+                besucherSchreibenVon: null,
+                // B1: keine Editoren aus dem Bundle (es traegt keine ACL); die Besitz-Bestaetigung setzt create() auf den
+                // Importierenden — er hat den Code selbst eingespielt, wie ein Anlegen.
             };
             // Die Ergebnis-TTL reist mit; passt sie nicht (Form, oder die Klasse der importierten Crew laesst sie nicht
             // zu), entsteht der Kennel ohne Cache und die Antwort sagt warum — der Import scheitert daran nicht.

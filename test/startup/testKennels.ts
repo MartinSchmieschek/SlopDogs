@@ -22,6 +22,11 @@ export interface TestDogAcl {
     runners?: string;
     /** Eingefroren (unveraenderlich). */
     frozen?: boolean;
+    /**
+     * B1: wer den Dog als eigenen bestaetigt hat. Fehlt es, gilt der Dog als vom Besitzer angelegt (= ownerId, wie jedes
+     * Anlegen ueber die Eingaenge); `null` spielt Altbestand oder eine Uebertragung nach.
+     */
+    besitzBestaetigtVon?: string | null;
 }
 
 export class TestKennels {
@@ -65,6 +70,7 @@ export class TestKennels {
             parentId: null,
             displayName,
             serializedDogConfig: JSON.stringify(config),
+            besitzBestaetigtVon: acl.ownerId,
             ...acl,
             createdAt: new Date(Date.now() + this.dogVersions.length),
         });

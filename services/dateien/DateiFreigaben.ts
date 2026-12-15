@@ -1,12 +1,15 @@
-// Die Tabelle DateiFreigabe (Teil 3): welche Drive-Datei unter welcher oeffentlichen ID auf /f/ liegt.
+// Die Tabelle DateiFreigabe (Teil 3; seit Teil 7 die allgemeine Freigabe-Tabelle, die der Server Plugins als
+// `IPluginFreigaben` gibt): welche Datei eines Besitzers unter welcher oeffentlichen ID ausgeliefert wird.
 //
-// Die Tabelle ist die Wahrheit fuer /f/: Freigeben legt eine Zeile an, Entziehen loescht sie — danach liefert /f/
-// sofort 404 (abgesehen vom 60-s-Cache der Clients). Jede schreibende Methode ist an den Besitzer gebunden
-// (`ownerId` im where): ein Nutzer aendert nie die Freigaben eines anderen. Die oeffentliche ID ist zufaellig
+// Die Tabelle ist die Wahrheit fuer die Auslieferung: Freigeben legt eine Zeile an, Entziehen loescht sie — danach
+// liefert die Adresse sofort 404 (abgesehen vom 60-s-Cache der Clients). Was in Drive selbst geschieht (Papierkorb,
+// Aenderungen), verfolgt der Server nicht (Entscheid 10-0, 14.12.). Jede schreibende Methode ist an den Besitzer
+// gebunden (`ownerId` im where): ein Nutzer aendert nie die Freigaben eines anderen. Die oeffentliche ID ist zufaellig
 // (128 Bit, base64url) und nie die Drive-ID.
 //
 // `driveOeffentlich` (seit dogs-drive 0.2.0): die Datei ist zusaetzlich in Drive selbst fuer „Jeder mit dem Link“
-// freigegeben. Dann laedt /f/ sie zuerst ohne die Verbindung des Besitzers. Altbestand (false) heilt /f/ nach.
+// freigegeben und laedt ohne die Verbindung des Besitzers. Altbestand (false) heilt das Plugin beim Start
+// (`ohneOeffentlich`).
 //
 // `kontoMail`: das Google-Konto der Verbindung beim Freigeben. Ist inzwischen ein anderes Konto verbunden, sieht
 // SlopDogs die Datei nicht (`drive.file`) — Entziehen und Loeschen brechen dann klar ab, statt „nicht gefunden“ als
@@ -71,9 +74,18 @@ export class DateiFreigaben {
     async freigeben(
         ownerId: string,
         driveFileId: string,
-        daten: DateiFreigabeDaten & { driveOeffentlich: boolean; kontoMail: string | null },
+        eingabe: DateiFreigabeDaten & { driveOeffentlich?: boolean; kontoMail?: string | null },
     ): Promise<DateiFreigabeZeile> {
         const where = { ownerId_driveFileId: { ownerId, driveFileId } };
+        // Nur bekannte Felder in die Zeile (ein Plugin reicht die Form aus core, nie mehr); fehlende wie bisher.
+        const daten = {
+            name: eingabe.name,
+            mimeType: eingabe.mimeType,
+            size: eingabe.size,
+            etag: eingabe.etag,
+            driveOeffentlich: eingabe.driveOeffentlich === true,
+            kontoMail: typeof eingabe.kontoMail === 'string' ? eingabe.kontoMail : null,
+        };
         try {
             return (await this.prisma.dateiFreigabe.upsert({
                 where,
@@ -94,7 +106,8 @@ export class DateiFreigaben {
 
     /** Nach einem Ersetzen: Name, Typ, Groesse, ETag der freigegebenen Zeile nachziehen (falls freigegeben). */
     async aktualisiere(ownerId: string, driveFileId: string, daten: DateiFreigabeDaten): Promise<void> {
-        await this.prisma.dateiFreigabe.updateMany({ where: { ownerId, driveFileId }, data: { ...daten } });
+        const { name, mimeType, size, etag } = daten;
+        await this.prisma.dateiFreigabe.updateMany({ where: { ownerId, driveFileId }, data: { name, mimeType, size, etag } });
     }
 
     /** Entziehen (und Loeschen der Datei): die Zeile des Besitzers geht weg. Liefert ihre oeffentliche ID, null ohne Zeile. */
@@ -129,7 +142,21 @@ export class DateiFreigaben {
         return count;
     }
 
-    /** /f/ fand die Datei in Drive nicht mehr: die Zeile ist tot. */
+    /**
+     * Altbestand: Zeilen ohne Drive-Freigabe (`driveOeffentlich = false`), die aeltesten zuerst, hoechstens `limit` — fuer
+     * die Heilung beim Start des Datei-Plugins.
+     */
+    async ohneOeffentlich(limit: number): Promise<DateiFreigabeZeile[]> {
+        const take = Math.max(0, Math.min(1_000, Math.floor(Number(limit) || 0)));
+        if (take === 0) return [];
+        return (await this.prisma.dateiFreigabe.findMany({
+            where: { driveOeffentlich: false },
+            orderBy: { createdAt: 'asc' },
+            take,
+        })) as DateiFreigabeZeile[];
+    }
+
+    /** Eine Zeile entfernen (das Plugin entscheidet, wann; die Auslieferung selbst loescht nie). */
     async vergiss(publicId: string): Promise<void> {
         await this.prisma.dateiFreigabe.deleteMany({ where: { publicId } });
     }

@@ -67,3 +67,27 @@ export interface IVerbindungGetrennt {
   geloescht: boolean;
   widerrufen: boolean;
 }
+
+/** May kennel runs write into your Drive (Teil 7.9)? Off by default. */
+export type SchreibStufe = 'aus' | 'nur_ich' | 'auch_andere';
+
+/** GET/PUT /api/verbindungen/google: your connection's write level, daily limit for visitors and today's use. */
+export interface ISchreibStand {
+  ok: true;
+  verbunden: boolean;
+  schreibStufe?: SchreibStufe;
+  schreibLimitDateien?: number;
+  schreibLimitMb?: number;
+  /** Written by visitors today (midnight Europe/Berlin). */
+  schreibHeuteDateien?: number;
+  schreibHeuteMb?: number;
+  schreibTag?: string;
+  /** What the level means, in words. */
+  schreibFolge?: string;
+}
+
+export interface ISchreibEingabe {
+  schreibStufe?: SchreibStufe;
+  schreibLimitDateien?: number;
+  schreibLimitMb?: number;
+}
