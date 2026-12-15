@@ -1,7 +1,14 @@
 // The KennelRunHandler — the huntmaster who unleashes the hounds.
 // Vome speaks: to cosmic madness laws submit — the waves obey the dependency graph.
+import type { AbrufAnmelden, DateiGrenzen } from '../../services/dateien/DateiGrenzen';
 import type { Request, Response } from 'express';
-import { DateiErgebnis, ausgabeVon, type DateiAusgabeDeklaration, type ICacheHandler } from '@martinschmieschek/slopdogs-core';
+import {
+    DateiErgebnis,
+    ausgabeVon,
+    type DateiAusgabeDeklaration,
+    type ICacheHandler,
+    type VerbindungsLuecke,
+} from '@martinschmieschek/slopdogs-core';
 import {
     SerializedDog,
     MimicDog,
@@ -38,9 +45,10 @@ import { HeavyRequestLimiter } from '../../server-app/heavyRequestLimiter';
 import { RunSource, positiveIntFromEnv, type RunGates } from '../../server-app/runAdmission';
 import { ResultCacheTtl, type ResultCacheTtlValue } from '../../services/kennelCache/ResultCacheTtl';
 import { ResultCacheAdvice, type ResultCacheOwnerNotes } from '../../services/kennelCache/ResultCacheAdvice';
-import type { GoogleVerbindungen, LaufVerbindungsAnbieter } from '../../services/verbindungen/GoogleVerbindungen';
+import type { GoogleVerbindungen, LaufVerbindungsAnbieter, LaufVerbindungsRegeln } from '../../services/verbindungen/GoogleVerbindungen';
 import type { BaseDogSchluessel, LaufSchluesselAnbieter } from '../../services/schluessel/BaseDogSchluessel';
 import { DateiAuslieferung } from '../../services/dateiAusgabe/DateiAuslieferung';
+import { ablageRegelLuecke } from '../../services/schreiben/KennelAblageTor';
 
 /** Lead-Yield mit { snapshot, live } — Lobby-Konvention fuer den Socket-Dog. */
 function isLobbyLeadShape(v: any): boolean {
@@ -108,6 +116,11 @@ export interface IKennelRunDeps {
      * des Datei-Pakets). Ohne: jeder Base-Dog bekommt `freigabe() === null` und `ablage() === null`.
      */
     laufErweiterungen?: KennelLaufErweiterungen;
+    /**
+     * Teil 8 (Punkt 4) / Teil 5: die Datei-Grenzen je Besitzer — Besucher-Abrufe ueber /k/datei?datei= und ueber die
+     * Kennel-Ordner-Verbindung zaehlen, groesste Datei des Besitzers. Ohne: nichts wird gezaehlt, Grenze 25 MB.
+     */
+    grenzen?: DateiGrenzen;
 }
 
 /** Was eine Freigabe-Tabelle fuer einen Lauf erfaehrt. */
@@ -116,6 +129,11 @@ export interface FreigabenLaufKontext {
     nutzerId: string | null;
     /** Endet mit dem Lauf: ein Anbieter, der Zustand haelt, gibt ihn hier frei und antwortet danach nicht mehr. */
     laufEnde: AbortSignal;
+    /**
+     * Teil 8 (Punkt 4): der Anbieter meldet den Besitzer jeder Freigabe, die er im Lauf herausgibt. Der Lauf merkt ihn sich
+     * (serverseitig, nie aus dem Ergebnis des Dogs) — /k/ zaehlt den Abruf dann gegen dessen Besucher-Grenzen.
+     */
+    beiFreigabe?: (besitzerId: string) => void;
 }
 
 /**
@@ -133,6 +151,11 @@ export interface AblageLaufKontext {
     besucherSchreibenBestaetigt: boolean;
     /** DogRunPolicy.verbindungenErlaubt: der Ausfuehrende hat den Kennel in der Hand und alle Nicht-Base-Dogs sind von ihm. */
     eigeneDogs: boolean;
+    /**
+     * Warum `eigeneDogs` false ist (DogRunPolicy.verbindungsLueckeGrund samt Bestaetigen-Pfad: fremder Kennel, fremde Dogs,
+     * nicht bestaetigt), null bei `eigeneDogs`. Fuer `luecke` der Ablage (core 0.3.8). Fehlt es: fremder Kennel.
+     */
+    eigeneDogsLuecke?: VerbindungsLuecke | null;
     /**
      * DogRunPolicy.besitzerDogs (M1): alle Nicht-Base-Dogs des Laufs gehoeren dem Kennel-Besitzer. Ohne das schreibt kein
      * Besucher ins Drive des Besitzers (`auch_andere`) — ein fremder Dog-Autor (auch ein Editor) koennte seinen Dog nach
@@ -198,6 +221,23 @@ const ANONYMOUS: AuthCtx = { user: null, isSuperUser: false };
 /** Wer einen Lauf ausgeloest hat — die Quelle der Zaehlung (P4 4.5). */
 export interface KennelRunAttribution {
     source: KennelCallSource;
+}
+
+/**
+ * Teil 8 (Punkt 4): die Besitzer der Freigaben, die ein Lauf nachgeschlagen hat — an seine Waves gebunden (wie
+ * KeyRunState), serverseitig gemeldet vom Freigaben-Anbieter (FreigabenLaufKontext.beiFreigabe), nie aus dem Ergebnis eines
+ * Dogs gelesen. Waves ohne Eintrag: keine Freigabe.
+ */
+class LaufFreigabeBesitzer {
+    private static readonly je = new WeakMap<object, ReadonlySet<string>>();
+
+    static attach(waves: Waves, besitzer: ReadonlySet<string>): void {
+        LaufFreigabeBesitzer.je.set(waves as object, besitzer);
+    }
+
+    static of(waves: Waves): ReadonlySet<string> {
+        return LaufFreigabeBesitzer.je.get(waves as object) ?? new Set<string>();
+    }
 }
 
 export class KennelRunHandler {
@@ -472,8 +512,15 @@ export class KennelRunHandler {
         // Die Dogs des Laufs, sobald gefuellt — auch wenn der Lauf danach scheitert, gibt das finally ihre Dateien frei (N7).
         let laufDogs: readonly unknown[] = [];
         let behalten: DateiErgebnis | null = null;
+        // Teil 8 (Punkt 4): die Besitzer der Freigaben, die dieser Lauf nachgeschlagen hat — /k/ zaehlt den Abruf gegen sie.
+        const freigabeBesitzer = new Set<string>();
         try {
             const policy = new DogRunPolicy(config, capabilityCtx);
+            // Teil 5: der Schalter des Besitzers (Kennel-Ordner fuer die Haende) gilt nur an der Kopfversion; die Abfrage
+            // nur, wenn diese Zeile ihn traegt. Scheitert sie: zu.
+            const ordnerKopf = policy.kennelOrdnerOffen
+                ? await this.deps.kennelsController.isHeadVersion(config).catch(() => false)
+                : false;
             const mimicAdopter = await this.createMimicAdopter(config, policy);
             // P4c: jeder Lauf traegt seinen Kennel und einen eigenen Laufzustand (benutzte Schluessel,
             // Memo) — die Capabilities aller Dogs teilen ihn. Ohne Request-Kontext bleibt es anonym.
@@ -491,16 +538,23 @@ export class KennelRunHandler {
                 query || {},
                 body,
                 [],
-                this.deps.cacheHandler,
+                KennelRunHandler.kennelCache(this.deps.cacheHandler, lineageId, KennelRunHandler.kennelBesitzer(config)),
                 mimicAdopter,
             );
             kennelRun.setCapabilityContext(runCtx);
             // Anmeldung als Baustein: Base-Dogs mit `static anmeldung` bekommen die Verbindung des Ausfuehrenden — nur in
             // Kennels, die er selbst in der Hand hat, ohne fremde Dogs (DogRunPolicy.verbindungenErlaubt). Wer eine bekommt,
             // macht den Lauf persoenlich: der Ergebnis-Cache legt ihn nie geteilt ab (KeyRunState.personalUses).
+            // core 0.3.8: ohne Verbindung nennt `luecke` den Grund (Regel des Laufs vor dem Zustand der Verbindung), und die
+            // Haende des Kennels lesen den Kennel-Ordner des Besitzers (Teil 5, DogRunPolicy.kennelOrdnerErlaubt).
             const verbindungen = this.deps.verbindungen;
             laufAnbieter = verbindungen
-                ? verbindungen.anbieterFuer(KennelRunHandler.ausfuehrenderNutzer(capabilityCtx), () => policy.verbindungenErlaubt(), keyRun)
+                ? verbindungen.anbieterFuer(
+                      KennelRunHandler.ausfuehrenderNutzer(capabilityCtx),
+                      () => policy.verbindungenErlaubt(),
+                      keyRun,
+                      this.verbindungsRegeln(config, lineageId, policy, ordnerKopf),
+                  )
                 : null;
             // Teil 6: API-Schluessel fuer Base-Dogs — eigener vor dem fuer Besucher freigegebenen des Kennel-Besitzers. Kein
             // persoenlicher Lauf: die Antworten der Dienste haengen nicht am Nutzer (Windy traegt den Fingerabdruck im Cache).
@@ -518,7 +572,12 @@ export class KennelRunHandler {
                 schluessel: laufSchluessel,
                 // Teil 7: rohe Query-Werte, Freigabe-Tabelle und Ablage (Andockstelle laufErweiterungen).
                 rohQuery: lauf?.rohQuery ?? null,
-                freigaben: this.deps.laufErweiterungen?.freigaben?.({ nutzerId: ausfuehrender, laufEnde: laufEnde.signal }) ?? null,
+                freigaben:
+                    this.deps.laufErweiterungen?.freigaben?.({
+                        nutzerId: ausfuehrender,
+                        laufEnde: laufEnde.signal,
+                        beiFreigabe: (besitzerId) => freigabeBesitzer.add(besitzerId),
+                    }) ?? null,
                 ablage: this.ablageFuerLauf(config, lineageId, ausfuehrender, policy, laufEnde.signal),
                 beiPersoenlich: (grund) => keyRun.notePersonalUse(grund),
             });
@@ -559,6 +618,7 @@ export class KennelRunHandler {
             waveCount = (waves as any).wave?.length;
             KeyRunState.attach(waves, keyRun);
             KennelRunTrace.attach(waves, trace);
+            LaufFreigabeBesitzer.attach(waves, freigabeBesitzer);
             // Der Ausgang des Leads, einmal aus der Season entschieden und an die Waves gehaengt:
             // ok | empty (lief, lieferte nichts) | failed (Fehler, auch leerer Text) | not_run (lief nie).
             // Jeder Weg nach aussen liest ihn ueber LeadOutcome.of(waves) — kein 200 mit leerem Rumpf mehr.
@@ -612,6 +672,9 @@ export class KennelRunHandler {
      * Die Ablage eines Laufs (Teil 7.9) ueber die Andockstelle — erst gefragt, wenn ein Dog `kontext.ablage()` ruft: dann
      * sind alle Dogs geladen und die Regel „alle Nicht-Base-Dogs vom Ausfuehrenden“ (DogRunPolicy.verbindungenErlaubt) ist
      * endgueltig. Die Kopf-Pruefung kostet eine Abfrage und laeuft deshalb auch erst dann, einmal je Lauf.
+     *
+     * core 0.3.8: der Wrapper besteht immer (der Core fragt `luecke` nur bei einem Anbieter). Stellt die Andockstelle fuer
+     * diesen Lauf keinen, nennt er den Grund aus der Regel des Laufs (ablageRegelLuecke); sonst fragt er den Anbieter.
      */
     private ablageFuerLauf(
         config: IKennelConfig,
@@ -625,31 +688,91 @@ export class KennelRunHandler {
         const besitzerId = KennelRunHandler.kennelBesitzer(config);
         // Das Feld kommt mit dem Kennel-Schema der Schreib-Stufen; bis dahin fehlt es und keiner ist bestaetigt.
         const bestaetigt = (config as { besucherSchreibenVon?: unknown }).besucherSchreibenVon;
-        let anbieter: Promise<IAblageAnbieter | null> | null = null;
-        const anbieterHolen = (): Promise<IAblageAnbieter | null> => {
-            anbieter ??= (async () => {
-                const kopfVersion = await this.deps.kennelsController.isHeadVersion(config);
-                return (
-                    erweiterungen.ablage?.({
-                        kennelId: lineageId,
-                        nutzerId,
-                        besitzerId,
-                        besucherSchreibenBestaetigt: !!besitzerId && bestaetigt === besitzerId,
-                        eigeneDogs: policy.verbindungenErlaubt(),
-                        besitzerDogs: policy.besitzerDogs(),
-                        kopfVersion,
-                        laufEnde,
-                    }) ?? null
-                );
+        let entschieden: Promise<{ ctx: AblageLaufKontext; anbieter: IAblageAnbieter | null }> | null = null;
+        const holen = () => {
+            entschieden ??= (async () => {
+                const ctx: AblageLaufKontext = {
+                    kennelId: lineageId,
+                    nutzerId,
+                    besitzerId,
+                    besucherSchreibenBestaetigt: !!besitzerId && bestaetigt === besitzerId,
+                    eigeneDogs: policy.verbindungenErlaubt(),
+                    eigeneDogsLuecke: KennelRunHandler.regelLuecke(policy, lineageId),
+                    besitzerDogs: policy.besitzerDogs(),
+                    kopfVersion: await this.deps.kennelsController.isHeadVersion(config),
+                    laufEnde,
+                };
+                return { ctx, anbieter: erweiterungen.ablage?.(ctx) ?? null };
             })();
-            return anbieter;
+            return entschieden;
         };
         return {
             ablage: async (anfrage) => {
                 if (laufEnde.aborted) return null;
-                const a = await anbieterHolen();
-                return a ? a.ablage(anfrage) : null;
+                const { anbieter } = await holen();
+                return anbieter ? anbieter.ablage(anfrage) : null;
             },
+            luecke: async (anfrage) => {
+                if (laufEnde.aborted) return null;
+                const { ctx, anbieter } = await holen();
+                if (!anbieter) return ablageRegelLuecke(ctx);
+                return anbieter.luecke ? anbieter.luecke(anfrage) : null;
+            },
+        };
+    }
+
+    /**
+     * Was der Lauf-Anbieter der Verbindungen ueber die Freigabe hinaus weiss (core 0.3.8): der Grund der Regel und — bei
+     * einem Kennel mit Besitzer — der Zugang zum Kennel-Ordner. Beides fragt er erst, wenn ein Dog es will (nach dem
+     * Fuellen, alle Dogs gezaehlt). `ordnerKopf`: laeuft die Kopfversion — nur dort gilt der Schalter des Besitzers.
+     */
+    private verbindungsRegeln(config: IKennelConfig, lineageId: string, policy: DogRunPolicy, ordnerKopf: boolean): LaufVerbindungsRegeln {
+        const besitzerId = KennelRunHandler.kennelBesitzer(config);
+        return {
+            luecke: () => KennelRunHandler.regelLuecke(policy, lineageId),
+            kennelOrdner: besitzerId
+                ? {
+                      erlaubt: () => policy.kennelOrdnerErlaubt(ordnerKopf),
+                      kennelId: lineageId,
+                      besitzerId,
+                      grenzen: this.deps.grenzen ?? null,
+                  }
+                : null,
+        };
+    }
+
+    /**
+     * Der Grund der Regel des Laufs (DogRunPolicy.verbindungsLueckeGrund) als Luecke; bei `nicht_bestaetigt` mit dem Weg zu
+     * den Kennel-Einstellungen, wo der Besitzer Kennel und eigene Dogs bestaetigt. null = die Regel erlaubt.
+     */
+    static regelLuecke(policy: DogRunPolicy, lineageId: string): VerbindungsLuecke | null {
+        const grund = policy.verbindungsLueckeGrund();
+        if (!grund) return null;
+        return grund === 'nicht_bestaetigt' ? { grund, bestaetigenPfad: `/kennels/${encodeURIComponent(lineageId)}/edit` } : { grund };
+    }
+
+    /**
+     * Der Cache der Dogs eines Laufs, mit den Namensraeumen persoenlicher Base-Dogs je Kennel und Besitzer (Teil 5). Der
+     * Core legt sie unter `nutzer:<id>:`, `ordner:<id>:` (nur Kennel-Ordner, core 0.3.8) bzw. `anonym:` ab — in jedem
+     * Kennel gleich. Ein Drive-Dog mit der
+     * Kennel-Ordner-Verbindung legt aber Daten EINES Kennel-Ordners (im Drive des Besitzers) unter festen Schluesseln ab;
+     * ein Treffer in einem anderen Kennel (oder nach einer Uebertragung) gaebe sie dessen Dogs. Darum bekommt jeder
+     * Schluessel in diesen Namensraeumen Kennel und Besitzer vorne dran. Alle anderen Schluessel (geteilter Cache) bleiben.
+     */
+    static kennelCache(inner: ICacheHandler | undefined, kennelId: string, besitzerId: string | null): ICacheHandler | undefined {
+        if (!inner) return undefined;
+        const praefix = `kennel:${encodeURIComponent(kennelId)}:${encodeURIComponent(besitzerId ?? '-')}:`;
+        const k = (key: string): string =>
+            key.startsWith('nutzer:') || key.startsWith('ordner:') || key.startsWith('anonym:') ? praefix + key : key;
+        return {
+            get: <T>(key: string) => inner.get<T>(k(key)),
+            set: <T>(key: string, value: T, ttlMs: number) => inner.set<T>(k(key), value, ttlMs),
+            has: (key: string) => inner.has(k(key)),
+            getOrFetch: <T>(key: string, ttlMs: number, factory: () => Promise<T>) => inner.getOrFetch<T>(k(key), ttlMs, factory),
+            invalidate: (key: string) => inner.invalidate(k(key)),
+            invalidateByPrefix: (prefix: string) => inner.invalidateByPrefix(k(prefix)),
+            prune: () => inner.prune(),
+            getTileFeatureCache: () => inner.getTileFeatureCache(),
         };
     }
 
@@ -986,10 +1109,34 @@ export class KennelRunHandler {
     /**
      * Ein Datei-Ergebnis als Antwort (Teil 7, DateiAuslieferung). Hat der Lauf Schluessel benutzt, wird die Datei auf deren
      * Werte geprueft (Treffer: 502 bzw. Abbruch). Cache-Control: siehe dateiOeffentlich.
+     *
+     * Teil 8 (Punkt 4): kommt die Datei aus einer Freigabe (`/k/datei?datei=<publicId>`), gelten die Grenzen ihres
+     * Besitzers — seine groesste Datei (`maxBytes`) und seine Besucher-Abrufe am Tag (`abruf`; er selbst zaehlt nie). Der
+     * Besitzer kommt aus dem Lauf (die Freigaben, die der Server herausgab), nie aus dem Ergebnis des Dogs. Bei `?link=`
+     * meldet der Drive-Dog die Drive-ID, und der Server sucht sie in seiner Freigabe-Tabelle (Nira) — steht sie dort, zaehlt
+     * der Abruf gegen deren Besitzer. Ohne Freigabe (ein anderer Datei-Lead, eine fremde Drive-Datei) zaehlt nichts. Mehrere verschiedene Besitzer in einem Lauf: nicht eindeutig
+     * zuzuordnen — keine Auslieferung (409 `besitzer_unklar`).
      */
     private async sendDatei(req: Request, res: Response, waves: Waves, datei: DateiErgebnis, plan: LeadRunPlan): Promise<void> {
         const run = KeyRunState.forResult(waves);
         const oeffentlich = KennelRunHandler.dateiOeffentlich(req.ctx, run.personalUses.length > 0, plan.config);
+        const besitzer = LaufFreigabeBesitzer.of(waves);
+        if (besitzer.size > 1) {
+            datei.verwerfe();
+            DateiAuslieferung.sendeFehler(res, 409, 'besitzer_unklar');
+            return;
+        }
+        let grenzen: { abruf: AbrufAnmelden; maxBytes: number } | null;
+        try {
+            grenzen = await this.besitzerGrenzen(
+                [...besitzer][0] ?? null,
+                KennelRunHandler.ausfuehrenderNutzer(this.toCapabilityCtx(req.ctx)),
+            );
+        } catch {
+            datei.verwerfe();
+            DateiAuslieferung.sendeFehler(res, 503, 'grenzen_nicht_lesbar');
+            return;
+        }
         await DateiAuslieferung.liefere({
             req,
             res,
@@ -998,7 +1145,26 @@ export class KennelRunHandler {
             datei,
             oeffentlich,
             geheim: run.hasSecrets ? (text: string) => run.scrubText(text) !== text : null,
+            // Teil 8 (OOM): Byte-Suche nach den Formen der Werte statt Text-Kopien der ganzen Datei.
+            ...(run.hasSecrets ? { geheimnisse: () => DateiAuslieferung.geheimnisBytes(run.varianten()) } : {}),
+            ...(grenzen ?? {}),
         });
+    }
+
+    /**
+     * Die Grenzen des Besitzers einer ausgelieferten Freigabe: seine groesste Datei und die Anmeldung jedes Abrufs gegen
+     * seine Besucher-Grenzen (DateiGrenzen.reserviere; null = Tageslimit erreicht). Ohne Besitzer oder ohne Grenzen: null.
+     */
+    private async besitzerGrenzen(
+        besitzerId: string | null,
+        leserId: string | null,
+    ): Promise<{ abruf: AbrufAnmelden; maxBytes: number } | null> {
+        const grenzen = this.deps.grenzen;
+        if (!besitzerId || !grenzen) return null;
+        const maxBytes = await grenzen.maxDateiBytes(besitzerId);
+        const abruf: AbrufAnmelden = (erwarteteBytes, beginntBeiNull) =>
+            grenzen.reserviere(besitzerId, leserId, erwarteteBytes, beginntBeiNull).then((r) => (r.ok ? r.zaehler : null));
+        return { abruf, maxBytes };
     }
 
     /**

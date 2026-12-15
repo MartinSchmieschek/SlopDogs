@@ -1,10 +1,15 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import type { HttpErrorResponse } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { HttpEventType, type HttpErrorResponse } from '@angular/common/http';
+import { firstValueFrom, switchMap } from 'rxjs';
 import { KennelService } from '../../services/kennel.service';
 import { DogService } from '../../services/dog.service';
 import { AclService } from '../../services/acl.service';
 import { AnmeldungenService } from '../../services/anmeldungen.service';
+import { DateienService } from '../../services/dateien.service';
+import { ServerVersionService } from '../../services/server-version.service';
+import { apiAbsoluteUrl } from '../../config/api-base';
+import { connectGooglePath } from '../../utils/anmeldungen';
+import type { IDatei, IDateiFehler } from '../../models/datei.model';
 import type { SchreibStufe } from '../../models/anmeldung.model';
 import { KENNEL_EMOJI_PRESETS } from '../../data/kennel-emoji-presets';
 import { publicKennelPath } from '../../config/public-paths';
@@ -66,6 +71,8 @@ export class SdKennelSettingsComponent {
   private readonly acl = inject(AclService);
   private readonly confirm = inject(ConfirmService);
   private readonly anmeldungen = inject(AnmeldungenService);
+  private readonly dateien = inject(DateienService);
+  private readonly serverVersion = inject(ServerVersionService);
 
   readonly open = input(false);
   readonly kennel = input<IKennelConfig | null>(null);
@@ -125,6 +132,21 @@ export class SdKennelSettingsComponent {
     return !!k?.ownerId && k.besucherSchreibenVon === k.ownerId;
   });
   readonly switchingWrite = signal(false);
+  /** Editors may read the kennel folder in the owner's Drive here (`kennelOrdnerVon === ownerId`); a transfer clears it. */
+  readonly folderReadAllowed = computed(() => {
+    const k = this.kennel();
+    return !!k?.ownerId && k.kennelOrdnerVon === k.ownerId;
+  });
+  readonly switchingFolderRead = signal(false);
+  /** The kennel folder (SlopDogs/<kennel>) of the owner: list, upload, delete. `filesFeature` false = server without files. */
+  readonly filesFeature = signal(true);
+  readonly folderFiles = signal<IDatei[]>([]);
+  readonly folderState = signal<'loading' | 'ready' | 'error'>('loading');
+  readonly folderError = signal<string | null>(null);
+  readonly folderConnect = signal<{ reconnect: boolean; text: string; pfad: string } | null>(null);
+  readonly folderMax = signal(0);
+  readonly folderPercent = signal<number | null>(null);
+  readonly folderBusy = signal<string | null>(null);
   readonly confirmingOwnership = signal(false);
   /**
    * Not yet accepted by its owner (`besitzBestaetigtVon !== ownerId`): after a transfer, after an editor saved it, or an
@@ -159,6 +181,12 @@ export class SdKennelSettingsComponent {
       if (!this.open() || !this.own() || !this.kennel()?.ownerId) return;
       untracked(() => this.loadOwnWriteLevel());
     });
+    // The kennel folder is the owner's: listed when the owner opens the drawer.
+    effect(() => {
+      if (!this.open() || !this.own() || !this.kennel()?.ownerId) return;
+      untracked(() => this.loadFolder());
+    });
+    void this.serverVersion.files().then((on) => this.filesFeature.set(on));
     // A fresh open (or a new config while closed) resets the form; typing never gets overwritten.
     effect(() => {
       if (!this.open()) return;
@@ -384,6 +412,136 @@ export class SdKennelSettingsComponent {
         this.error.set(`Couldn't change it: ${err.error?.error_description ?? err.error?.error ?? err.status}.`);
       },
     });
+  }
+
+  /** Owner: allow or stop editors reading the kennel folder in their Drive. The header reloads, the form stays. */
+  setFolderRead(allow: boolean): void {
+    if (!this.own() || this.switchingFolderRead()) return;
+    this.switchingFolderRead.set(true);
+    this.error.set(null);
+    this.kennels.setKennelFolderRead(this.lineage(), allow).subscribe({
+      next: (res) => {
+        this.switchingFolderRead.set(false);
+        if (res && res.ok === false) {
+          this.error.set(res.error ?? "Couldn't change it.");
+          return;
+        }
+        this.ownershipChanged.emit();
+      },
+      error: (err: HttpErrorResponse) => {
+        this.switchingFolderRead.set(false);
+        this.error.set(`Couldn't change it: ${err.error?.error_description ?? err.error?.error ?? err.status}.`);
+      },
+    });
+  }
+
+  // === Kennel folder (SlopDogs/<kennel> in the owner's Drive) ===
+
+  readonly folderMaxMb = computed(() => Math.round(this.folderMax() / (1024 * 1024)));
+
+  loadFolder(): void {
+    this.folderState.set('loading');
+    this.folderConnect.set(null);
+    this.folderError.set(null);
+    this.dateien.listKennel(this.lineage()).subscribe({
+      next: (r) => {
+        this.folderFiles.set(r.dateien);
+        this.folderMax.set(r.maxBytes);
+        this.folderState.set('ready');
+      },
+      error: (err: HttpErrorResponse) => this.folderFailed(err),
+    });
+  }
+
+  /** 409 without (or with an expired) Google connection asks to connect; 403 and the rest are a message. */
+  private folderFailed(err: HttpErrorResponse): void {
+    const body: IDateiFehler | null = err.error;
+    if (err.status === 409) {
+      this.folderConnect.set({
+        reconnect: body?.error === 'verbindung_ungueltig',
+        text:
+          body?.error === 'verbindung_ungueltig'
+            ? 'Your Google connection has expired or was revoked. Reconnect to use the kennel folder.'
+            : (body?.error_description ?? 'Connect Google to use the kennel folder in your Drive.'),
+        pfad: body?.verbindenPfad ?? '',
+      });
+      this.folderState.set('ready');
+      return;
+    }
+    this.folderError.set(this.folderErrorText(err, "Couldn't load the kennel folder"));
+    this.folderState.set('error');
+  }
+
+  private folderErrorText(err: HttpErrorResponse, fallback: string): string {
+    if (err.status === 403) return 'Only the owner of this kennel may use its folder.';
+    if (err.status === 413) return `File is larger than ${this.folderMaxMb()} MB.`;
+    return err.error?.error_description ?? `${fallback} (${err.status || 'network'}).`;
+  }
+
+  /** Full-page navigation to Google; Google sends you back to these settings. */
+  connectGoogleForFolder(): void {
+    const back = `/kennels/${encodeURIComponent(this.lineage())}/edit`;
+    window.location.href = apiAbsoluteUrl(connectGooglePath(this.folderConnect()?.pfad, back));
+  }
+
+  onFolderFilePicked(input: HTMLInputElement): void {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this.folderPercent() !== null) return;
+    this.folderError.set(null);
+    if (this.folderMax() > 0 && file.size > this.folderMax()) {
+      this.folderError.set(`File is larger than ${this.folderMaxMb()} MB.`);
+      return;
+    }
+    this.folderPercent.set(0);
+    this.dateien
+      .hochladeAdresseKennel(file.name, this.lineage())
+      .pipe(switchMap((a) => this.dateien.upload(a.uploadPfad, file)))
+      .subscribe({
+        next: (event) => {
+          if (event.type === HttpEventType.UploadProgress && event.total) {
+            this.folderPercent.set(Math.round((event.loaded / event.total) * 100));
+          } else if (event.type === HttpEventType.Response) {
+            this.folderPercent.set(null);
+            this.loadFolder();
+          }
+        },
+        error: (err: HttpErrorResponse) => {
+          this.folderPercent.set(null);
+          if (err.status === 409) this.folderFailed(err);
+          else this.folderError.set(this.folderErrorText(err, "Couldn't upload"));
+        },
+      });
+  }
+
+  async removeFolderFile(file: IDatei): Promise<void> {
+    if (this.folderBusy()) return;
+    const ok = await this.confirm.ask({
+      title: 'Remove file?',
+      message: `Move “${file.name}” to the Drive trash? Runs of this kennel stop seeing it.`,
+      confirmLabel: 'Remove',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    this.folderBusy.set(file.id);
+    this.folderError.set(null);
+    this.dateien.loeschen(file.id).subscribe({
+      next: () => {
+        this.folderBusy.set(null);
+        this.folderFiles.update((list) => list.filter((f) => f.id !== file.id));
+      },
+      error: (err: HttpErrorResponse) => {
+        this.folderBusy.set(null);
+        if (err.status === 409) this.folderFailed(err);
+        else this.folderError.set(this.folderErrorText(err, "Couldn't remove"));
+      },
+    });
+  }
+
+  folderSize(bytes: number | null): string {
+    if (bytes === null) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    return bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   private loadOwnWriteLevel(): void {

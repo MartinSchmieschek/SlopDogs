@@ -1,13 +1,13 @@
 // System-Kennels der Plugins (Teil 7.8): ein Plugin nennt einen Kennel (z. B. `datei` mit dem Lead
 // `base:DriveDateiAusgabeRetriever`), den der Server beim Start OHNE Besitzer anlegt (system_owned wie die Seeds: aendern
 // nur Maintainer). Angelegt wird nur, wenn er fehlt und alle seine Base-Dogs in der Config stehen. Gibt es schon einen
-// Kennel dieser ID MIT Besitzer, bleibt er unangetastet — dann zeigt auch der Kurzweg nicht dorthin (404), damit niemand
-// eine Plugin-Adresse mit einem eigenen Kennel gleichen Namens besetzt (Kennel-Squatting). Seit M2 (Teil 7) legt niemand
+// Kennel dieser ID MIT Besitzer, bleibt er unangetastet, damit niemand eine Plugin-Adresse mit einem eigenen Kennel
+// gleichen Namens besetzt (Kennel-Squatting). Seit M2 (Teil 7) legt niemand
 // ausser dem Seed einen Kennel mit einer solchen ID an (KennelController.reserviereSystemIds); ein Altbestand von vorher
 // ist eine Stoerung: laut im Log (console.error mit Handlungsanweisung), `fremde` nennt ihn fuer /api/health, und
 // /k/<id> liefert den fremden Kennel nicht aus (KennelRunHandler.gesperrterSystemKennel).
 //
-// `istSystemKennel` beantwortet die Frage fuer den Kurzweg: es gibt den Kennel, und er hat keinen Besitzer. Die Antwort
+// `istSystemKennel` beantwortet die Frage: es gibt den Kennel, und er hat keinen Besitzer. Die Antwort
 // wird kurz gemerkt (eine Abfrage je Kennel und Minute), auch ein Nein.
 import type { PluginSystemKennel } from '@martinschmieschek/slopdogs-core';
 import type { IKennelConfig } from '@martinschmieschek/slopdogs-core/runtime';
@@ -64,7 +64,7 @@ export class SystemKennels {
                     this.fremdBelegt.add(kennel.id);
                     (this.optionen.stoerung ?? ((t: string) => console.error(t)))(
                         `[plugins] Stoerung: der System-Kennel ${kennel.id} ist belegt — ein Kennel dieser ID gehoert dem Nutzer ${vorhanden.besitzer}. ` +
-                            `Die Adressen des Plugins (/k/${kennel.id}, Kurzweg) liefern bis zur Klaerung nichts aus (503 bzw. 404); /api/health meldet ` +
+                            `Die Adressen des Plugins (/k/${kennel.id}) liefern bis zur Klaerung nichts aus (503); /api/health meldet ` +
                             `stoerungen.systemKennelFremd. Maintainer: den Kennel unter neuer ID sichern (Export, Import mit anderer ID) und den ` +
                             `Besitzer informieren, dann den Kennel ${kennel.id} loeschen und den Server neu starten — der Start legt den System-Kennel an.`,
                     );

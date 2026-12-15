@@ -205,6 +205,11 @@ export class KennelService {
     return this.http.put<ApiResponse<IKennelConfig>>(`${this.baseUrl}/${encodeURIComponent(id)}`, { besucherSchreiben: allow });
   }
 
+  /** Owner only: allow (true) or stop (false) editors reading the kennel folder (SlopDogs/<kennel>) in the owner's Drive. */
+  setKennelFolderRead(id: string, allow: boolean): Observable<ApiResponse<IKennelConfig>> {
+    return this.http.put<ApiResponse<IKennelConfig>>(`${this.baseUrl}/${encodeURIComponent(id)}`, { kennelOrdnerLesen: allow });
+  }
+
   update(id: string, data: Partial<IKennelConfig>): Observable<ApiResponse<IKennelConfig>> {
     return this.http.put<ApiResponse<IKennelConfig>>(`${this.baseUrl}/${encodeURIComponent(id)}`, data);
   }

@@ -22,9 +22,9 @@ export const PUBLIC_ROUTES = [PUBLIC_ROUTE.kennel, PUBLIC_ROUTE.docs, PUBLIC_ROU
 
 /**
  * Routen, die ein Plugin mitbringt (Teil 7.8): das Datei-Plugin `dateien` aus dogs-drive montiert sie nur, wenn sein
- * Base-Dog in der Config steht (PluginRouteHandler: unter `/api/<plugin>` und den Kurzweg `/f/:id`). Sie stehen deshalb
+ * Base-Dog in der Config steht (PluginRouteHandler: unter `/api/<plugin>`). Sie stehen deshalb
  * NICHT in EXPRESS_APP_ROUTES — den Abgleich mit dem Stack macht der StartupTest mit der Registry (PluginRegistry.vonApp).
- * Hier nur, damit Texte sie nennen duerfen (Doc-Lint). `/f/:publicId` ist eine 308-Umleitung auf `/k/datei?datei=<id>`.
+ * Hier nur, damit Texte sie nennen duerfen (Doc-Lint).
  */
 export const PLUGIN_DOKU_ROUTES = [
     '/api/dateien',
@@ -32,7 +32,6 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/dateien/hochladen/:token',
     '/api/dateien/:id/freigabe',
     '/api/dateien/:id',
-    '/f/:publicId',
 ] as const;
 
 /** Buehne: Angular-Routen (`/dogs` seit P6 U5; `/account`, `/login` seit U7; kein `/dogs/:id`, 8.21). */
@@ -89,6 +88,8 @@ export const API_ROUTE = {
     anmeldungen: '/api/anmeldungen',
     /** Google-Verbindung trennen (DELETE, auch POST): widerrufen und loeschen — vor ConfigRouteHandler registriert. */
     verbindungGoogle: '/api/verbindungen/google',
+    /** Datei-Grenzen des Kontos (Teil 8): GET und PUT — groesste Datei, Besucher-Downloads je Tag; vor ConfigRouteHandler registriert. */
+    verbindungGoogleGrenzen: '/api/verbindungen/google/grenzen',
     /** Eigene Seiten je Nutzer (Landing `/`, Liste `/kennels`): GET und PUT — vor ConfigRouteHandler registriert. */
     myPages: '/api/my-pages',
     /** Beta (2026-09-26): Status fuer alle — vor ConfigRouteHandler registriert. */
@@ -135,6 +136,7 @@ export const API_ROUTES = [
     '/api/keys/:alias',
     '/api/anmeldungen',
     '/api/verbindungen/google',
+    '/api/verbindungen/google/grenzen',
     '/api/my-pages',
     '/api/beta',
     '/api/beta/keys',
@@ -212,6 +214,7 @@ export const EXPRESS_APP_ROUTES = [
     API_ROUTE.keyByAlias,
     API_ROUTE.anmeldungen,
     API_ROUTE.verbindungGoogle,
+    API_ROUTE.verbindungGoogleGrenzen,
     API_ROUTE.myPages,
     API_ROUTE.beta,
     API_ROUTE.betaKeys,

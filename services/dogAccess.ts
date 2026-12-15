@@ -288,10 +288,24 @@ export class DogRunPolicy {
     /** Wie viele Dogs dieses Laufs dem Aufrufer fremd sind (eigener Namensraum) — zaehlt instantiate(). */
     private fremdeDogs = 0;
     /**
-     * Wie viele Dogs dieses Laufs nicht vom Aufrufer selbst stammen (Editoren, andere Besitzer, Community-Dogs, auch
-     * gefrorene) — zaehlt instantiate(). Eine Verbindung gibt es nur bei 0.
+     * Wie viele Dogs dieses Laufs aus fremder Hand stammen (anderer Besitzer, fremde Editoren, Community-Dogs, auch
+     * gefrorene) — zaehlt instantiate(). Eine Verbindung gibt es nur bei 0; Grund `fremde_dogs`.
      */
     private fremdeHaende = 0;
+    /**
+     * Wie viele Dogs dieses Laufs dem Aufrufer gehoeren, ohne fremde Editoren, aber nicht als eigene bestaetigt sind
+     * (uebertragen, Altbestand, Pin auf eine unbestaetigte Version) — zaehlt instantiate(). Eine Verbindung gibt es nur
+     * bei 0; Grund `nicht_bestaetigt` (Bestaetigen hilft, Verbinden nicht).
+     */
+    private unbestaetigteEigene = 0;
+    /**
+     * Teil 5: wie viele Nicht-Base-Dogs dieses Laufs nicht „in Kennel-Hand“ sind (Besitzer ausserhalb der Haende des
+     * Kennels, laufende Zeile nicht von ihrem Besitzer bestaetigt, ein Editor ausserhalb der Haende, Community-Dog) —
+     * zaehlt instantiate(). Die Kennel-Ordner-Verbindung gibt es nur bei 0.
+     */
+    private nichtInKennelHand = 0;
+    /** Teil 5: hat der Besitzer den Kennel-Ordner fuer die Haende des Kennels geoeffnet (`kennelOrdnerVon` = Besitzer)? */
+    readonly kennelOrdnerOffen: boolean;
     /**
      * Wie viele Dogs dieses Laufs nicht dem Kennel-Besitzer gehoeren (Editoren, andere, Community-Dogs ohne Besitzer) —
      * zaehlt instantiate(). Die Schreib-Freigabe fuer Besucher (Teil 7.9 `auch_andere`) gilt nur bei 0 (besitzerDogs).
@@ -318,6 +332,9 @@ export class DogRunPolicy {
         };
         this.runnerCtx = authOfCapability(capabilityCtx);
         this.kennelBestaetigt = BesitzBestaetigung.bestaetigt(kennel as AclEntity);
+        // Das Feld kommt mit dem Kennel-Schalter (Teil 5); fehlt es (Altbestand, aelterer Store), ist der Ordner zu.
+        const ordnerVon = (kennel as { kennelOrdnerVon?: unknown }).kennelOrdnerVon;
+        this.kennelOrdnerOffen = !!this.kennelOwnerId && ordnerVon === this.kennelOwnerId;
     }
 
     /** Darf dieser Dog in diesem Kennel ueberhaupt laufen? */
@@ -379,11 +396,49 @@ export class DogRunPolicy {
      * sein: ein einseitig uebertragener Kennel samt Dogs laeuft sonst mit der Verbindung des neuen Besitzers.
      */
     verbindungenErlaubt(): boolean {
+        return this.verbindungsLueckeGrund() === null;
+    }
+
+    /**
+     * Warum verbindungenErlaubt() nein sagt (core 0.3.8 `luecke`), oder null, wenn die Regel die Verbindung erlaubt. Nur
+     * die Regel des Laufs, nie der Zustand einer Verbindung — den fragt erst der Anbieter, und nur bei null. Reihenfolge:
+     *   1. `fremder_kennel`: kein Ausfuehrender, Super-User, Kennel ohne Besitzer (System-Kennel) oder der Ausfuehrende hat
+     *      den Kennel nicht in der Hand. Fremden verraet das nichts ueber ihn oder den Besitzer.
+     *   2. `fremde_dogs`: Dogs aus fremder Hand (anderer Besitzer, fremde Editoren, Community, dem Aufrufer unlesbar).
+     *   3. `nicht_bestaetigt`: Kennel oder eigene Dogs (auch ein Pin auf eine unbestaetigte Version) nicht als eigene
+     *      bestaetigt — nur das hindert; Bestaetigen hilft.
+     * Wie verbindungenErlaubt erst nach dem Fuellen endgueltig.
+     */
+    verbindungsLueckeGrund(): 'fremder_kennel' | 'fremde_dogs' | 'nicht_bestaetigt' | null {
         const runner = this.runnerCtx?.user?.id;
-        if (!runner || this.runnerCtx?.isSuperUser) return false;
-        if (!this.kennelOwnerId || !this.kennelBestaetigt) return false;
-        if (!this.kennelHands.has(runner)) return false;
-        return this.fremdeDogs === 0 && this.fremdeHaende === 0;
+        if (!runner || this.runnerCtx?.isSuperUser || !this.kennelOwnerId || !this.kennelHands.has(runner)) return 'fremder_kennel';
+        if (this.fremdeDogs > 0 || this.fremdeHaende > 0) return 'fremde_dogs';
+        if (!this.kennelBestaetigt || this.unbestaetigteEigene > 0) return 'nicht_bestaetigt';
+        return null;
+    }
+
+    /**
+     * Teil 5: bekommt dieser Lauf die Kennel-Ordner-Verbindung (nur lesen, nur der Ordner `SlopDogs/<kennel>` im Drive
+     * des Kennel-Besitzers)? Zwei Wege:
+     *   1. Der Besitzer selbst, wenn er auch seine volle Verbindung bekaeme (verbindungenErlaubt) — sein Ordner, seine Dogs.
+     *   2. Besitzer oder Editor (angemeldet, kein Super-User) eines Kennels mit Besitzer, dessen Besitzer den Ordner fuer
+     *      die Haende geoeffnet hat (`kennelOrdnerVon` = Besitzer), und jeder Nicht-Base-Dog ist „in Kennel-Hand“: sein
+     *      Besitzer gehoert zu den Haenden, die laufende Zeile ist von ihm bestaetigt, jeder seiner Editoren gehoert zu den
+     *      Haenden; Community-Dogs nie.
+     *
+     * Grund: im gemischten Kennel (Dogs von Besitzer und Editoren) liest jeder Dog der Haende das Ergebnis des Drive-Dogs.
+     * Der Ordner ist genau das, was der Besitzer mit diesen Haenden teilen will — nicht sein ganzes Drive. Eine
+     * Uebertragung leert Editoren und `kennelOrdnerVon` (KennelController): danach gilt Weg 2 nicht mehr, bis der neue
+     * Besitzer den Ordner selbst oeffnet. Wie verbindungenErlaubt erst nach dem Fuellen endgueltig.
+     *
+     * `kopfVersion`: laeuft die Kopfversion des Kennels? Weg 2 gilt nur dort — eine alte Version (`?version=`) traegt
+     * Editoren und Schalter von damals; ein entfernter Editor oder ein abgeschalteter Ordner bliebe sonst offen.
+     */
+    kennelOrdnerErlaubt(kopfVersion: boolean): boolean {
+        const runner = this.runnerCtx?.user?.id;
+        if (!runner || this.runnerCtx?.isSuperUser || !this.kennelOwnerId) return false;
+        if (runner === this.kennelOwnerId && this.verbindungenErlaubt()) return true;
+        return kopfVersion && this.kennelOrdnerOffen && this.kennelHands.has(runner) && this.nichtInKennelHand === 0;
     }
 
     /**
@@ -410,6 +465,22 @@ export class DogRunPolicy {
         return BesitzBestaetigung.eigeneHand(dog, this.runnerCtx?.user?.id ?? null);
     }
 
+    /** Gehoert dieser Dog dem Aufrufer, ohne fremde Editoren — und fehlt ihm nur die Bestaetigung? */
+    private eigenerUnbestaetigt(dog: AclEntity): boolean {
+        const runner = this.runnerCtx?.user?.id ?? null;
+        return !!runner && (dog.ownerId ?? null) === runner && !BesitzBestaetigung.hatFremdeEditoren(dog);
+    }
+
+    /**
+     * Teil 5: ist dieser Dog „in Kennel-Hand“? Sein Besitzer gehoert zu den Haenden des Kennels, seine laufende Zeile ist
+     * von ihm bestaetigt, und jeder seiner Editoren gehoert ebenfalls zu den Haenden. Community-Dogs (ohne Besitzer) nie.
+     */
+    private inKennelHand(dog: AclEntity): boolean {
+        const owner = dog.ownerId ?? null;
+        if (!owner || !this.kennelHands.has(owner) || !BesitzBestaetigung.bestaetigt(dog)) return false;
+        return parseList(dog.editors).every((editor) => this.kennelHands.has(editor));
+    }
+
     /** Laeuft er im eigenen Namensraum? Ja, wenn der Aufrufer seinen Code nicht lesen darf. */
     isForeignToRunner(dog: AclEntity): boolean {
         if (!this.runnerCtx || this.runnerCtx.isSuperUser) return false;
@@ -421,7 +492,8 @@ export class DogRunPolicy {
      *
      * `dog` ist die ACL des Lineage-Kopfes (Besitzer, Editoren, Sichtbarkeit); `zeileBestaetigtVon` ist die
      * Besitz-Bestaetigung der Zeile, die hier laeuft (`storageId`) — bei einem Pin eine alte Version, deren Bestaetigung
-     * nicht die des Kopfes ist. Fuer Verbindung, Ablage und besitzerDogs zaehlt nur sie (B1-Nachtrag); fehlt sie: fremd.
+     * nicht die des Kopfes ist. Fuer Verbindung, Ablage, besitzerDogs und die Kennel-Ordner-Verbindung (Teil 5) zaehlt nur
+     * sie (B1-Nachtrag); fehlt sie: fremd bzw. unbestaetigt.
      */
     instantiate(
         config: ISerializedDogConfig | IMimicDogConfig,
@@ -431,8 +503,12 @@ export class DogRunPolicy {
         zeileBestaetigtVon: string | null | undefined,
     ): SerializedDog<unknown> {
         const laufendeZeile: AclEntity = { ...dog, besitzBestaetigtVon: zeileBestaetigtVon ?? null };
-        if (!this.vonEigenerHand(laufendeZeile)) this.fremdeHaende++;
+        if (!this.vonEigenerHand(laufendeZeile)) {
+            if (this.eigenerUnbestaetigt(laufendeZeile)) this.unbestaetigteEigene++;
+            else this.fremdeHaende++;
+        }
         if (!BesitzBestaetigung.eigeneHand(laufendeZeile, this.kennelOwnerId)) this.nichtVomBesitzer++;
+        if (!this.inKennelHand(laufendeZeile)) this.nichtInKennelHand++;
         const imitates = (config as IMimicDogConfig).imitates;
         const isMimic = typeof imitates === 'string' && imitates.length > 0;
         if (!this.isForeignToRunner(dog)) {

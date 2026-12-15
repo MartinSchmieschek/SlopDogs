@@ -48,6 +48,8 @@ export interface ICreateKennelInput extends ICreateInput {
      * Eingaenge nie (bewusste Einzelfreigabe per Schalter); fehlt es, ist es leer (fail-closed).
      */
     besucherSchreibenVon?: string | null;
+    /** Teil 5: wer den Editoren das Lesen des Kennel-Ordners im eigenen Lauf freigegeben hat; beim Anlegen nie gesetzt (fail-closed). */
+    kennelOrdnerVon?: string | null;
     /** B1: wird beim Anlegen nie gelesen — es bestaetigt nur, wer als Besitzer selbst anlegt ({@link KennelController.create}). */
     besitzBestaetigtVon?: string | null;
     /**
@@ -90,6 +92,12 @@ export interface ISaveKennelInput extends IUpdateInput {
      */
     besucherSchreibenVon?: string | null;
     /**
+     * Teil 5: Freigabe „Editoren duerfen den Kennel-Ordner lesen“ — eigener Schalter, nicht an die Besitz-Bestaetigung
+     * gebunden (ein Editor-Speichern leert die Bestaetigung). Fehlt es, bleibt die gespeicherte — ausser der Besitzer
+     * wechselt: dann ist sie leer. Die Eingaenge setzen sie nur auf den ausdruecklichen Schalter des Besitzers.
+     */
+    kennelOrdnerVon?: string | null;
+    /**
      * B1: die Besitz-Bestaetigung (services/dogAccess.ts, BesitzBestaetigung). Die Eingaenge setzen sie auf den Besitzer,
      * wenn er selbst speichert oder bestaetigt, und auf null, wenn jemand anders speichert. Fehlt sie, bleibt die
      * gespeicherte — ausser der Besitzer wechselt (Uebertragung, Abgabe): dann ist sie leer.
@@ -112,6 +120,11 @@ export interface IResultCacheTtlGate {
 /** Wer die Statistik einer Lineage wegraeumt, wenn ihr Kennel stirbt (P4: KennelStatsService). */
 export interface IKennelStatsJanitor {
     forgetKennel(lineageId: string): Promise<void>;
+    /**
+     * Teil 5 (Nira): nur die Eintraege des Ergebnis-Caches dieser Lineage verwerfen (Zaehler und Sterne bleiben) — wenn
+     * sich der Kennel-Ordner-Schalter aendert. Optional.
+     */
+    forgetResults?(lineageId: string): Promise<void>;
 }
 
 /** Wohin die Crew eines gespeicherten Kennels gemeldet wird (P4b: DogReferenceIndex). */
@@ -278,6 +291,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
             const besucherSchluesselVon = input.besucherSchluesselVon ?? null;
             // Teil 7.9, fail-closed wie H1: nur wer es ausdruecklich mitgibt, gibt Besuchern das Schreiben frei.
             const besucherSchreibenVon = input.besucherSchreibenVon ?? null;
+            // Teil 5, ebenso fail-closed: das Lesen des Kennel-Ordners gibt nur der ausdrueckliche Schalter frei.
+            const kennelOrdnerVon = input.kennelOrdnerVon ?? null;
             // B1: legt der Besitzer selbst an (Eingaenge: applyCreateDefaults; Import: der Importierende), bestaetigt das
             // Anlegen den Besitz. Nie aus der Eingabe; ohne Besitzer (System) bestaetigt niemand; legt ein Super-User fuer
             // jemand anderen an (anlegerId != ownerId), bleibt es unbestaetigt, bis der Besitzer annimmt.
@@ -311,6 +326,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...ttl.columns,
                 besucherSchluesselVon,
                 besucherSchreibenVon,
+                kennelOrdnerVon,
                 besitzBestaetigtVon,
                 createdAt: config.createdAt?.toISOString(),
                 updatedAt: config.updatedAt?.toISOString(),
@@ -332,6 +348,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 resultCacheTtl: ttl.value,
                 besucherSchluesselVon,
                 besucherSchreibenVon,
+                kennelOrdnerVon,
                 besitzBestaetigtVon,
                 frozen: false,
             } as any;
@@ -382,6 +399,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
             const existingBesucherVon: string | null =
                 (existing as { besucherSchluesselVon?: string | null }).besucherSchluesselVon ?? null;
             const existingSchreibenVon: string | null = (existing as { besucherSchreibenVon?: string | null }).besucherSchreibenVon ?? null;
+            const existingOrdnerVon: string | null = (existing as { kennelOrdnerVon?: string | null }).kennelOrdnerVon ?? null;
             const existingBestaetigt: string | null = (existing as { besitzBestaetigtVon?: string | null }).besitzBestaetigtVon ?? null;
 
             // Merge new cargo with what was already in the hold.
@@ -428,12 +446,16 @@ export class KennelController extends AbstractController<IKennelConfig> {
             // Teil 7.9: dieselbe Regel fuer die Schreib-Freigabe — eine Uebertragung leert sie.
             const nextSchreibenVon: string | null =
                 input.besucherSchreibenVon !== undefined ? input.besucherSchreibenVon : ownerChanged ? null : existingSchreibenVon;
+            // Teil 5: dieselbe Regel fuer die Freigabe des Kennel-Ordners — Editor-Speichern behaelt sie, eine Uebertragung leert sie.
+            const nextOrdnerVon: string | null =
+                input.kennelOrdnerVon !== undefined ? input.kennelOrdnerVon : ownerChanged ? null : existingOrdnerVon;
             // B1: dieselbe Regel fuer die Besitz-Bestaetigung — die Eingaenge setzen sie, eine Uebertragung leert sie.
             const nextBestaetigt: string | null =
                 input.besitzBestaetigtVon !== undefined ? (input.besitzBestaetigtVon ?? null) : ownerChanged ? null : existingBestaetigt;
             const besucherChanged =
                 nextBesucherVon !== existingBesucherVon ||
                 nextSchreibenVon !== existingSchreibenVon ||
+                nextOrdnerVon !== existingOrdnerVon ||
                 nextBestaetigt !== existingBestaetigt;
             const aclNorm = (v: unknown): string => {
                 if (v === null || v === undefined) return 'null';
@@ -494,6 +516,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...nextTtl.columns,
                 besucherSchluesselVon: nextBesucherVon,
                 besucherSchreibenVon: nextSchreibenVon,
+                kennelOrdnerVon: nextOrdnerVon,
                 besitzBestaetigtVon: nextBestaetigt,
                 createdAt: new Date().toISOString(),
                 updatedAt: config.updatedAt?.toISOString(),
@@ -504,6 +527,14 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 await this.cascadeVisibilityToOwnedNodes(config.dogIds, 'public', nextOwnerId);
             }
             await this.syncCrewRefs(lineageId, nextOwnerId, config.dogIds);
+            // Teil 5 (Nira): Schalter umgelegt (auch durch eine Uebertragung) — kein Ergebnis aus der Zeit davor.
+            if (nextOrdnerVon !== existingOrdnerVon && this.statsJanitor?.forgetResults) {
+                try {
+                    await this.statsJanitor.forgetResults(lineageId);
+                } catch (err) {
+                    console.warn(`[KennelController.save] results of ${lineageId} not dropped:`, err);
+                }
+            }
 
             const result = {
                 ...config,
@@ -517,6 +548,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 resultCacheTtl: nextTtl.value,
                 besucherSchluesselVon: nextBesucherVon,
                 besucherSchreibenVon: nextSchreibenVon,
+                kennelOrdnerVon: nextOrdnerVon,
                 besitzBestaetigtVon: nextBestaetigt,
                 frozen: false,
             } as any;
@@ -828,6 +860,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
         const kopf = this.parseEntity(head) as IKennelConfig & {
             besucherSchluesselVon?: string | null;
             besucherSchreibenVon?: string | null;
+            kennelOrdnerVon?: string | null;
         };
         // Teil 6 (H1): auch die Bestaetigung der Besucher-Schluessel lebt am Kopf — sonst holte ein Speichern ueber eine
         // alte Versions-GUID eine laengst geleerte Bestaetigung zurueck. Teil 7.9: ebenso die Schreib-Freigabe.
@@ -836,6 +869,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
             ...aclOf(kopf),
             besucherSchluesselVon: kopf.besucherSchluesselVon ?? null,
             besucherSchreibenVon: kopf.besucherSchreibenVon ?? null,
+            kennelOrdnerVon: kopf.kennelOrdnerVon ?? null,
             besitzBestaetigtVon: (version as { besitzBestaetigtVon?: string | null }).besitzBestaetigtVon ?? null,
         } as IKennelConfig;
     }
@@ -1128,6 +1162,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
         result.besucherSchluesselVon = data.besucherSchluesselVon ?? null;
         // Teil 7.9: Freigabe „Besucher duerfen schreiben“ (nur am Kopf und nur vom Besitzer wirksam).
         result.besucherSchreibenVon = data.besucherSchreibenVon ?? null;
+        // Teil 5: Freigabe „Editoren duerfen den Kennel-Ordner lesen“ (nur am Kopf und nur vom Besitzer wirksam).
+        result.kennelOrdnerVon = data.kennelOrdnerVon ?? null;
         // B1: Besitz-Bestaetigung dieser Zeile (nur vom Besitzer wirksam; withHeadAcl laesst sie einer alten Version).
         result.besitzBestaetigtVon = data.besitzBestaetigtVon ?? null;
         // Ergebnis-Cache (E6): zwei Spalten, nach aussen ein Feld — 0, Sekunden oder "unendlich".

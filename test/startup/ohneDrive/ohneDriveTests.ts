@@ -1,6 +1,6 @@
 // Die Config entscheidet, welche Base-Dogs drin sind: ohne dogs-drive startet der Server voll, nur ohne Dateien.
 // Ein Kindprozess bootet mit ohneDrive.config.ts (zwei Base-Dogs, kein Drive) und meldet, was er sah; hier wird
-// geprueft: kein Plugin `dateien` — keine Dateiwege, kein /f/, kein /k/datei, keine dateien_*-Werkzeuge, Files-Tab-Schalter
+// geprueft: kein Plugin `dateien` — keine Dateiwege, kein /f/-Sonderweg, kein /k/datei, keine dateien_*-Werkzeuge, Files-Tab-Schalter
 // und Dateitexte fehlen, der Rest antwortet, und dogs-drive steht nicht im require.cache. Dazu die Gegenprobe im laufenden
 // Prozess (mit Drive-Dog): PluginRegistry findet das Plugin nur an Klassen aus einem Paket der Config.
 import { spawnSync } from 'child_process';
@@ -62,7 +62,7 @@ export class OhneDriveTests {
             e.dateien === 404 && e.hochladen === 404 && !e.hochladenHandler,
             [e.dateien, e.hochladen, e.hochladenHandler],
         );
-        this.pruefe('Ohne Drive: /f/ nicht montiert (404)', e.f === 404 && !e.fHandler, [e.f, e.fHandler]);
+        this.pruefe('Ohne Drive: /f/ ohne Sonderweg (404 wie jede unbekannte Adresse)', e.f === 404 && !e.fHandler, [e.f, e.fHandler]);
         this.pruefe('Ohne Drive: kein System-Kennel datei angelegt', !e.kDateiKennelVomKind, e.kDateiKennelDa);
         // Ohne Kennel 404. Steht er aus dem Elternprozess (mit Plugin) in der geteilten Test-DB, fehlt hier sein Lead-Base-Dog:
         // auch dann 404 (Punkt 7: `dog_unavailable`, nie 500 „Nothing to harvest“), keine Datei.

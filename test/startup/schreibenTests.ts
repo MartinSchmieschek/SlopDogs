@@ -29,6 +29,7 @@ import { VerbindungenRouteHandler } from '../../api/routes/VerbindungenRouteHand
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { getKennelTools } from '../../mcp/tools/kennels';
+import { SchalterArgumente } from '../../mcp/tools/schalterArgumente';
 import { getKeyTools } from '../../mcp/tools/keys';
 import type { ToolDeps } from '../../mcp/tools/types';
 import { KennelCallCounter } from '../../services/KennelCallCounter';
@@ -212,6 +213,10 @@ export class SchreibenTests {
             );
             await this.check('Schreiben: Uebertragung leert die Freigabe, alte GUID holt sie nicht zurueck', () =>
                 this.uebertragungFall(kennels),
+            );
+            await this.check(
+                'Kennel-Ordner (Teil 5): kennelOrdnerLesen nur Besitzer (MCP + REST), Editor-Speichern behaelt, Uebertragung und Import leeren',
+                () => this.kennelOrdnerFall(),
             );
             await this.check('Schreiben: Kennel-Lauf ueber KennelRunHandler (Besucher, Uebertragung, alte Version, Besitzer)', () =>
                 this.laufFall(kennels),
@@ -653,6 +658,14 @@ export class SchreibenTests {
         await this.google.trenne(this.B);
         const weg = await SchreibenTests.code(() => eigen.lege(SchreibenTests.datei()));
         SchreibenTests.erwarte(weg === 'verbindung_fehlt' && this.ablage.aufrufe.length === 0, `getrennt: ${weg}`);
+        // Xata N1: der Besucher erfaehrt den Zustand der fremden Verbindung nicht — nur „gerade nicht verfuegbar“.
+        await this.store.setzeSchreiben(this.A, 'google', { stufe: 'auch_andere' });
+        await this.google.trenne(this.A);
+        const fremd = await SchreibenTests.code(() => besucher.lege(SchreibenTests.datei()));
+        SchreibenTests.erwarte(
+            fremd === 'ablage_nicht_verfuegbar' && this.ablage.aufrufe.length === 0,
+            `Besucher, Besitzer getrennt: ${fremd}`,
+        );
         // Neu verbunden: Stufe aus (Trennen loescht die Zeile).
         await this.verbinde(this.B);
         SchreibenTests.erwarte((await this.store.schreibStand(this.B, 'google'))?.stufe === 'aus', 'nach Trennen nicht aus');
@@ -859,6 +872,98 @@ export class SchreibenTests {
         await ctrl.save({ id: erste.versionId, description: 'ueber die alte GUID' });
         const nachAlt = (await ctrl.getById(id)).data as { besucherSchreibenVon?: unknown };
         SchreibenTests.erwarte(nachAlt.besucherSchreibenVon === null, `alte GUID: ${String(nachAlt.besucherSchreibenVon)}`);
+    }
+
+    /** Teil 5: `kennelOrdnerVon` wie `besucherSchreibenVon` — nur der Besitzer schaltet, Editor-Speichern behaelt, Uebertragung leert. */
+    private async kennelOrdnerFall(): Promise<void> {
+        await this.neu();
+        const ctrl = this.deps.kennelsController;
+        const deps = this.deps.toolDepsFor(this.handler());
+        const tool = (name: string) => getKennelTools().find((t) => t.name === name)!;
+        const feld = async (id: string) => ((await ctrl.getById(id)).data as { kennelOrdnerVon?: unknown } | undefined)?.kennelOrdnerVon;
+        const id = `${SchreibenTests.K_SCHALTER}-ordner-${randomBytes(3).toString('hex')}`;
+        // Anlegen setzt nie, auch nicht mit Feld oder Schalter im Aufruf.
+        const angelegt = await tool('create_kennel').handler(
+            { id, name: 'Ordner-Schalter', dogIds: [], kennelOrdnerVon: this.A, kennelOrdnerLesen: true },
+            this.als(this.A),
+            deps,
+        );
+        this.angelegt.push(id);
+        SchreibenTests.erwarte(!angelegt.isError && (await feld(id)) === null, `Anlegen: ${String(angelegt.content[0]?.text)}`);
+        await ctrl.save({ id, editors: [this.B] });
+        // MCP: der Editor schaltet nie, auch nicht ueber das Feld; Besitzer-Speichern ohne Schalter setzt nie.
+        const fremd = await tool('update_kennel').handler({ id, kennelOrdnerLesen: true }, this.als(this.B), deps);
+        SchreibenTests.erwarte(!!fremd.isError && String(fremd.content[0]?.text).includes('owner_only'), 'Editor schaltet (MCP)');
+        await tool('update_kennel').handler({ id, description: 'Editor', kennelOrdnerVon: this.B }, this.als(this.B), deps);
+        await tool('update_kennel').handler({ id, description: 'Besitzer' }, this.als(this.A), deps);
+        SchreibenTests.erwarte((await feld(id)) === null, 'Feld direkt oder Speichern hat freigegeben');
+        const form = await tool('update_kennel').handler({ id, kennelOrdnerLesen: 'ja' }, this.als(this.A), deps);
+        SchreibenTests.erwarte(!!form.isError, 'Schalter ohne boolean angenommen');
+        // "true" als Text wirkt ueber die zentrale Umwandlung des Dispatchers.
+        const schema = tool('update_kennel').inputSchema;
+        const text = SchalterArgumente.normalisiere(schema, { id, kennelOrdnerLesen: 'true' });
+        const an = await tool('update_kennel').handler(text as Record<string, unknown>, this.als(this.A), deps);
+        SchreibenTests.erwarte(
+            !an.isError && String(an.content[0]?.text).includes('"kennelOrdnerLesen": true') && (await feld(id)) === this.A,
+            `an: ${String(an.content[0]?.text)}`,
+        );
+        // Ein Editor-Speichern behaelt die Freigabe (anders als besucherSchreibenVon und die Besitz-Bestaetigung).
+        await tool('update_kennel').handler({ id, description: 'Editor danach' }, this.als(this.B), deps);
+        SchreibenTests.erwarte((await feld(id)) === this.A, `Editor-Speichern (MCP): ${String(await feld(id))}`);
+        // REST: dieselben Regeln.
+        const server = await MiniHttp.start(this.restApp(this.handler()));
+        try {
+            const als = (u: string) => ({ [MiniHttp.USER]: u, accept: 'application/json' });
+            const editor = await server.request('PUT', `/api/kennels/${id}`, als(this.B), { kennelOrdnerLesen: false });
+            SchreibenTests.erwarte(editor.status === 403 && (await feld(id)) === this.A, `Editor PUT: ${editor.status}`);
+            const speichert = await server.request('PUT', `/api/kennels/${id}`, als(this.B), {
+                description: 'REST-Editor',
+                kennelOrdnerVon: this.B,
+            });
+            SchreibenTests.erwarte(
+                speichert.status === 200 && (await feld(id)) === this.A,
+                `Editor-Speichern (REST): ${String(await feld(id))}`,
+            );
+            const form = await server.request('PUT', `/api/kennels/${id}`, als(this.A), { kennelOrdnerLesen: 'ja' });
+            SchreibenTests.erwarte(form.status === 400, `Form: ${form.status}`);
+            const aus = await server.request('PUT', `/api/kennels/${id}`, als(this.A), { kennelOrdnerLesen: false });
+            SchreibenTests.erwarte(aus.status === 200 && (await feld(id)) === null, `aus: ${aus.status}`);
+            const wieder = await server.request('PUT', `/api/kennels/${id}`, als(this.A), { kennelOrdnerLesen: true });
+            SchreibenTests.erwarte(wieder.status === 200 && (await feld(id)) === this.A, `wieder an: ${wieder.status}`);
+            // POST und Import legen nie mit Freigabe an.
+            const postId = `${id}-post`;
+            const post = await server.request('POST', '/api/kennels', als(this.A), {
+                id: postId,
+                name: 'Ordner POST',
+                dogIds: [],
+                kennelOrdnerVon: this.A,
+                kennelOrdnerLesen: true,
+            });
+            this.angelegt.push(postId);
+            SchreibenTests.erwarte(
+                post.status === 200 && (await feld(postId)) === null,
+                `POST: ${post.status} ${String(await feld(postId))}`,
+            );
+            const importId = `${id}-imp`;
+            const imp = await server.request('POST', '/api/kennels/import', als(this.A), {
+                importTarget: { kennelId: importId, name: 'Ordner-Import' },
+                kennel: { dogIds: [], kennelOrdnerVon: this.A, kennelOrdnerLesen: true },
+                dogs: [],
+            });
+            this.angelegt.push(importId);
+            SchreibenTests.erwarte(
+                (imp.status === 200 || imp.status === 201) && (await feld(importId)) === null,
+                `Import: ${imp.status} ${String(await feld(importId))}`,
+            );
+        } finally {
+            await server.close();
+        }
+        // Uebertragung leert; die alte GUID holt sie nicht zurueck.
+        const kopfVorher = (await ctrl.getById(id)).data as { id?: string };
+        await ctrl.save({ id, ownerId: this.C });
+        SchreibenTests.erwarte((await feld(id)) === null, `nach Uebertragung: ${String(await feld(id))}`);
+        await ctrl.save({ id: kopfVorher.id as string, description: 'ueber die alte GUID' });
+        SchreibenTests.erwarte((await feld(id)) === null, `alte GUID: ${String(await feld(id))}`);
     }
 
     private handler(): KennelRunHandler {

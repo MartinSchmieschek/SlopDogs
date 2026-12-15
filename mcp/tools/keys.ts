@@ -6,6 +6,7 @@
 import { KeyStoreError, type KeyView, type UserKeyInput } from '../../services/KeyStoreService';
 import { AnmeldungsKatalog } from '../../services/anmeldungen/AnmeldungsKatalog';
 import { GoogleOAuthKlient, VerbindungsFehler } from '../../services/verbindungen/GoogleOAuth';
+import { DateiGrenzen, DateiGrenzenFehler } from '../../services/dateien/DateiGrenzen';
 import { SCHREIB_LIMIT, SCHREIB_STUFEN, SchreibEinstellung } from '../../services/schreiben/SchreibEinstellung';
 import type { AuthCtx } from '../auth/middleware';
 import { type ToolDef, type ToolDeps, ok, fail } from './types';
@@ -29,6 +30,8 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
     const keys: KeyView[] = await deps.keyStore.list(owner);
     const anmeldungen = deps.anmeldungen;
     if (!anmeldungen) return { ok: true, keys };
+    // Teil 8: die Datei-Grenzen gelten auch ohne Google-Verbindung — eigener Block.
+    const dateiGrenzen = ctx.user?.id && anmeldungen.grenzen ? await anmeldungen.grenzen.stand(ctx.user.id) : null;
     const { katalog, google } = anmeldungen;
     const userId = ctx.user?.id ?? null;
     const auskunft = await katalog.auskunftFuer(userId, { keyStore: deps.keyStore, keyOwner: owner, google });
@@ -53,6 +56,7 @@ async function listKeysMitAnforderungen(owner: string, ctx: AuthCtx, deps: ToolD
         keys: keys.map((k) => ({ ...k, verlangtVon: katalog.verlangtVonAlias(k.alias) })),
         schluesselJeAlias,
         offeneAnforderungen: auskunft.anforderungen.filter((a) => a.erfuellt === false),
+        ...(dateiGrenzen ? { dateiGrenzen } : {}),
         verbindungen: {
             google: {
                 verfuegbar: auskunft.google.verfuegbar,
@@ -153,7 +157,8 @@ export function getKeyTools(): ToolDef[] {
                 'Lists your keys, masked: id, alias, last4, allowedDomains, nutzung, tageslimitBesucher (0 = explicitly unlimited), besucherLimit (the same in words), besucherHeute (visitor calls today, Europe/Berlin), kennelGrants, quotaPerDay, createdAt, lastUsedAt, and verlangtVon ' +
                 '(which loaded base dogs need that alias, with package). schluesselJeAlias groups them per alias (oldest first — the order a run picks them), including aliases a base dog needs that have no key yet. Also offeneAnforderungen (what loaded base dogs need that you have not set up) ' +
                 'and verbindungen.google (status verbunden | verbindung_ungueltig | nicht_verbunden — verbindung_ungueltig means expired or revoked, reconnect; account mail, granted rights, missing rights, verbundenSeit, laeuftVoraussichtlichAb (estimate; null = no expiry known), ablaufHinweis = true within 24 h before that (then ablaufHinweisText with the reconnect link), verbindenUrl to connect in a browser; ' +
-                'when connected also schreibStufe (aus | nur_ich | auch_andere — may kennel runs write into your Drive, see set_verbindung_schreiben), schreibLimitDateien, schreibLimitMb, schreibHeuteDateien and schreibHeuteMb (written by visitors today, Europe/Berlin) and schreibFolge (what the level means)). Never a value, never a token.',
+                'when connected also schreibStufe (aus | nur_ich | auch_andere — may kennel runs write into your Drive, see set_verbindung_schreiben), schreibLimitDateien, schreibLimitMb, schreibHeuteDateien and schreibHeuteMb (written by visitors today, Europe/Berlin) and schreibFolge (what the level means)). ' +
+                'dateiGrenzen (also without a connection): maxDateiMb, besucherAbrufeTag, besucherMbTag and heute (downloads by others counted today, see set_verbindung_einstellungen). Never a value, never a token.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             handler: async (_args, ctx, deps) => asKeyTool(ctx, deps, (owner) => listKeysMitAnforderungen(owner, ctx, deps)),
         },
@@ -164,7 +169,8 @@ export function getKeyTools(): ToolDef[] {
                 "'nur_ich' (your own runs, only in kennels whose non-base dogs are all yours — a foreign kennel never writes into your Drive), " +
                 "'auch_andere' (also anyone — signed in or anonymous — running a kennel YOU own that you allowed with update_kennel {besucherSchreiben: true} and whose non-base dogs are all yours (only dogs you own); they write with your connection into your Drive and fill its storage, up to the daily limit). " +
                 `schreibLimitDateien (${SCHREIB_LIMIT.dateien.min}-${SCHREIB_LIMIT.dateien.max}, default ${SCHREIB_LIMIT.dateien.standard}) and schreibLimitMb (${SCHREIB_LIMIT.mb.min}-${SCHREIB_LIMIT.mb.max}, default ${SCHREIB_LIMIT.mb.standard}) cap visitor writes per day (midnight Europe/Berlin); then writing fails with limit_erreicht until midnight. ` +
-                'Max 25 MB per file. Your own connection only; needs a Google connection (list_keys). Reconnecting keeps the level; disconnecting resets it to aus.',
+                'Max 25 MB per file (lower it with set_verbindung_einstellungen). Your own connection only; needs a Google connection (list_keys). Reconnecting keeps the level; disconnecting resets it to aus. ' +
+                'These limits are the visitor UPLOADS per day (level auch_andere); visitor downloads and the file size limit: set_verbindung_einstellungen.',
             inputSchema: {
                 type: 'object',
                 additionalProperties: false,
@@ -185,6 +191,59 @@ export function getKeyTools(): ToolDef[] {
                     return ok({ ok: true, ...SchreibEinstellung.sicht(stand) });
                 } catch (err) {
                     if (err instanceof VerbindungsFehler) return fail(`${err.code}: ${err.message}`);
+                    throw err;
+                }
+            },
+        },
+        {
+            name: 'set_verbindung_einstellungen',
+            description:
+                'Sets your file limits (account page: Keys & connections, “File limits”). Your own account only; works without a Google connection. All fields optional — what you leave out stays. ' +
+                `maxDateiMb (1-${DateiGrenzen.MAX_DATEI_MB}, default ${DateiGrenzen.MAX_DATEI_MB}): the largest file of your Drive — applies to every upload (MCP file tools, upload address, kennel folder) and to serving your files. ` +
+                `besucherAbrufeTag (0-${DateiGrenzen.MAX_ABRUFE_TAG}) and besucherMbTag (0-${DateiGrenzen.MAX_MB_TAG}): how many downloads and how many MB per day others may take from your files — ` +
+                'counted for downloads of your shared files through /k/datei?datei= or ?link= by anyone but you and for reads of your kennel folder by editors; per day Europe/Berlin; 0 = unlimited (default). ' +
+                'These limits hold for all visitors together: one visitor can use up the daily budget, then everyone gets 429 until midnight — editors reading your kennel folder too. ' +
+                'A download is a request that starts at byte 0 or carries at least half the file — several small ranges count as none, so only besucherMbTag is a hard cap on volume. ' +
+                'Over the limit the answer is 429 tageslimit_besitzer until midnight. Visitor UPLOADS per day are a separate setting: set_verbindung_schreiben (level auch_andere). ' +
+                'Returns the new values, today’s count (heute) and what they mean.',
+            inputSchema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                    maxDateiMb: { type: 'integer', minimum: 1, maximum: DateiGrenzen.MAX_DATEI_MB, description: 'largest file in MB' },
+                    besucherAbrufeTag: {
+                        type: 'integer',
+                        minimum: 0,
+                        maximum: DateiGrenzen.MAX_ABRUFE_TAG,
+                        description: 'downloads by others per day; 0 = unlimited',
+                    },
+                    besucherMbTag: {
+                        type: 'integer',
+                        minimum: 0,
+                        maximum: DateiGrenzen.MAX_MB_TAG,
+                        description: 'MB downloaded by others per day; 0 = unlimited',
+                    },
+                },
+            },
+            handler: async (args, ctx, deps) => {
+                const userId = ctx.user?.id;
+                if (!userId) return fail('login_required: set_verbindung_einstellungen changes your own file limits — sign in first.');
+                const grenzen = deps.anmeldungen?.grenzen;
+                if (!grenzen) return fail('grenzen_aus: File limits are not available on this server.');
+                try {
+                    await grenzen.setze(userId, args);
+                    const stand = await grenzen.stand(userId);
+                    return ok({
+                        ok: true,
+                        ...stand,
+                        folge:
+                            `Files up to ${stand.maxDateiMb} MB. Others may download ` +
+                            `${stand.besucherAbrufeTag > 0 ? `${stand.besucherAbrufeTag} times` : 'unlimited times'} and ` +
+                            `${stand.besucherMbTag > 0 ? `${stand.besucherMbTag} MB` : 'unlimited MB'} per day (Europe/Berlin); beyond that 429 tageslimit_besitzer. ` +
+                            'Your own downloads never count.',
+                    });
+                } catch (err) {
+                    if (err instanceof DateiGrenzenFehler) return fail(`${err.code}: ${err.message}`);
                     throw err;
                 }
             },

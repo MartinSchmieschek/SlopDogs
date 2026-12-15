@@ -29,6 +29,8 @@ export interface IKennelConfig {
   besucherSchluesselVon?: string | null;
   /** User.id of the owner who allowed visitors to write files into their Drive here; counts only while it equals ownerId. */
   besucherSchreibenVon?: string | null;
+  /** User.id of the owner who allowed editors to read the kennel folder in their Drive here; counts only while it equals ownerId. */
+  kennelOrdnerVon?: string | null;
   /**
    * User.id of whoever last accepted this kennel as their own; counts only while it equals ownerId. Until then (after a
    * transfer, after an editor saved it, older kennels) the owner's Google connection and visitor writing stay off here.

@@ -27,6 +27,7 @@ import { PluginRegistry } from '../../services/plugins/PluginRegistry';
 import { getMyPagesTools } from '../tools/myPages';
 import { getSnapshotTools } from '../tools/snapshots';
 import { type ToolDeps, type ToolDef, unknownArgsRefusal } from '../tools/types';
+import { SchalterArgumente } from '../tools/schalterArgumente';
 import type { AuthCtx } from '../auth/middleware';
 import { buildMcpInitializeInstructions } from '../spuren-brief';
 import { buildWerkzeugkasten } from '../werkzeugkasten';
@@ -126,7 +127,7 @@ function buildServer(tools: ToolDef[], ctx: AuthCtx, deps: ToolDeps, skillConten
             return { content: [{ type: 'text', text: refused.message }], isError: true };
         }
         try {
-            return await tool.handler(req.params.arguments ?? {}, ctx, deps);
+            return await tool.handler(SchalterArgumente.normalisiere(tool.inputSchema, req.params.arguments), ctx, deps);
         } catch (err: any) {
             return {
                 content: [{ type: 'text', text: `Tool ${tool.name} failed: ${err?.message ?? err}` }],

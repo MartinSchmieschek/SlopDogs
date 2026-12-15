@@ -924,7 +924,7 @@ export class EigeneHandTests {
         await this.deps.kennelsController.save({ id: EigeneHandTests.K_LISTE, besitzBestaetigtVon: null });
         const nurDrin = (liste: GenannterDog[] | undefined) =>
             liste?.length === 1 && liste[0].lineageId === drin.lineageId && liste[0].displayName === 'EhListeDrin';
-        const vorschau = await this.werkzeug('update_kennel', { id: EigeneHandTests.K_LISTE, besitzBestaetigen: 'preview' }, V);
+        const vorschau = await this.werkzeug('update_kennel', { id: EigeneHandTests.K_LISTE, besitzVorschau: true }, V);
         EigeneHandTests.erwarte(
             !vorschau.fehler && vorschau.wert.eigeneDogs?.vorschau === true && nurDrin(vorschau.wert.eigeneDogs?.bestaetigt),
             `Vorschau: ${vorschau.text}`,
@@ -936,12 +936,26 @@ export class EigeneHandTests {
         );
         const vorschauMit = await this.werkzeug(
             'update_kennel',
-            { id: EigeneHandTests.K_LISTE, besitzBestaetigen: 'preview', description: 'nebenbei' },
+            { id: EigeneHandTests.K_LISTE, besitzVorschau: true, description: 'nebenbei' },
             V,
         );
         EigeneHandTests.erwarte(vorschauMit.fehler, `Vorschau mit Aenderung angenommen: ${vorschauMit.text}`);
-        const fremdeVorschau = await this.werkzeug('update_kennel', { id: EigeneHandTests.K_LISTE, besitzBestaetigen: 'preview' }, A);
+        const fremdeVorschau = await this.werkzeug('update_kennel', { id: EigeneHandTests.K_LISTE, besitzVorschau: true }, A);
         EigeneHandTests.erwarte(fremdeVorschau.fehler, `Vorschau fuer Nicht-Besitzer: ${fremdeVorschau.text}`);
+        // Rueckwaerts: der alte Text "preview" wirkt weiter als Vorschau; Schalter-Mischungen und false sind Fehler.
+        const vorschauAlt = await this.werkzeug('update_kennel', { id: EigeneHandTests.K_LISTE, besitzBestaetigen: 'preview' }, V);
+        EigeneHandTests.erwarte(
+            !vorschauAlt.fehler && vorschauAlt.wert.eigeneDogs?.vorschau === true,
+            `Vorschau alt (preview): ${vorschauAlt.text}`,
+        );
+        const beides = await this.werkzeug(
+            'update_kennel',
+            { id: EigeneHandTests.K_LISTE, besitzVorschau: true, besitzBestaetigen: true },
+            V,
+        );
+        EigeneHandTests.erwarte(beides.fehler, `Vorschau und Bestaetigen zusammen angenommen: ${beides.text}`);
+        const bestaetigenFalse = await this.werkzeug('update_kennel', { id: EigeneHandTests.K_LISTE, besitzBestaetigen: false }, V);
+        EigeneHandTests.erwarte(bestaetigenFalse.fehler, `besitzBestaetigen false angenommen: ${bestaetigenFalse.text}`);
         const echt = await this.werkzeug('update_kennel', { id: EigeneHandTests.K_LISTE, besitzBestaetigen: true }, V);
         EigeneHandTests.erwarte(!echt.fehler && nurDrin(echt.wert.eigeneDogs?.bestaetigt), `Annahme K_LISTE: ${echt.text}`);
         await kennels.trackDog(drin.lineageId);

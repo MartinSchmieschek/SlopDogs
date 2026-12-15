@@ -121,6 +121,62 @@
           </p>
         }
       </section>
+
+      @if (filesFeature()) {
+        <section class="grp">
+          <h2 class="sd-h2 cap">Kennel folder</h2>
+          <label class="sd-small write-switch">
+            <input type="checkbox" [checked]="folderReadAllowed()" [disabled]="switchingFolderRead()" [attr.aria-busy]="switchingFolderRead()"
+              (change)="setFolderRead($any($event.target).checked)" />
+            Editors may read the kennel folder
+          </label>
+          <p class="sd-small sd-muted">The folder SlopDogs/{{ lineage() }} in your Google Drive belongs to this kennel; its Drive dog reads it in a run (bereich=kennel). You always read it in your own runs. With this switch the editors of the kennel read it in their own runs too — read only, only this folder, also in kennels with dogs of other authors. Their downloads count against your visitor download limit. Saving as an editor keeps it; transferring the kennel turns it off, and the folder stays in your Drive.</p>
+
+          @switch (folderState()) {
+            @case ('loading') { <p class="sd-small sd-muted" role="status">Loading the folder…</p> }
+            @case ('error') {
+              <p class="sd-small warn" role="alert">{{ folderError() }} <button type="button" class="sd-btn sd-btn--sm" (click)="loadFolder()">Retry</button></p>
+            }
+            @default {
+              @if (folderConnect(); as c) {
+                <p class="sd-small warn" role="status">{{ c.text }}</p>
+                <p><button type="button" class="sd-btn sd-btn--sm sd-btn--primary" (click)="connectGoogleForFolder()">{{ c.reconnect ? 'Reconnect Google' : 'Connect Google' }}</button></p>
+              } @else {
+                <p>
+                  <label class="sd-btn sd-btn--sm" [attr.aria-busy]="folderPercent() !== null">
+                    Upload a file
+                    <input type="file" hidden [disabled]="folderPercent() !== null" (change)="onFolderFilePicked($any($event.target))" />
+                  </label>
+                  @if (folderPercent() !== null) { <progress max="100" [value]="folderPercent()" aria-label="Upload progress"></progress> <span class="sd-small sd-data">{{ folderPercent() }}%</span> }
+                </p>
+                @if (folderError()) { <p class="sd-small warn" role="alert">{{ folderError() }}</p> }
+                <ul class="folder-files" aria-label="Kennel folder files">
+                  @for (f of folderFiles(); track f.id) {
+                    <li class="folder-file">
+                      <span class="sd-data nm">{{ f.name }}</span>
+                      <span class="sd-small sd-muted">{{ f.mimeType }}@if (f.groesse !== null) { · {{ folderSize(f.groesse) }} }</span>
+                      <button type="button" class="sd-btn sd-btn--sm" [disabled]="folderBusy() === f.id" [attr.aria-busy]="folderBusy() === f.id"
+                        (click)="removeFolderFile(f)">Remove</button>
+                    </li>
+                  } @empty {
+                    <li class="sd-small sd-muted">No files in the folder yet.</li>
+                  }
+                </ul>
+              }
+            }
+          }
+        </section>
+      }
+    } @else if (filesFeature() && editable() && kennel()?.ownerId) {
+      <section class="grp">
+        <h2 class="sd-h2 cap">Kennel folder</h2>
+        <p class="sd-small sd-muted">
+          The owner keeps this kennel's files in the folder SlopDogs/{{ lineage() }} of their Google Drive.
+          @if (folderReadAllowed()) { The owner allowed editors to read it: in your own runs the Drive dog reads it with bereich=kennel (read only). }
+          @else { The owner has not allowed editors to read it. }
+          Only the owner puts files there.
+        </p>
+      </section>
     }
 
     <section class="grp">

@@ -1,4 +1,4 @@
-// Wie /f/ eine Datei ausliefert, je Typklasse (Same-Origin-Schutz).
+// Wie /k/datei?datei= eine Datei ausliefert, je Typklasse (Same-Origin-Schutz).
 //
 // Die Dateien liegen auf derselben Domain wie SlopDogs. Alles, was ein Browser als Dokument mit Skript deuten koennte
 // (HTML, SVG, XML, JS, CSS) und alles Unbekannte geht nur als Download: `Content-Disposition: attachment`,

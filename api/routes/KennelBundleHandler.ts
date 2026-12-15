@@ -404,6 +404,8 @@ export class KennelBundleHandler {
                 besucherSchluesselVon: null,
                 // Teil 7.9: ebenso die Schreib-Freigabe — nie aus dem Bundle, nur per Schalter des Besitzers.
                 besucherSchreibenVon: null,
+                // Teil 5: und die Freigabe des Kennel-Ordners — ebenfalls nie aus dem Bundle.
+                kennelOrdnerVon: null,
                 // B1: keine Editoren aus dem Bundle (es traegt keine ACL); die Besitz-Bestaetigung setzt create() auf den
                 // Importierenden — er hat den Code selbst eingespielt, wie ein Anlegen.
             };

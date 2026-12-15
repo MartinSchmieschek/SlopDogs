@@ -66,7 +66,7 @@ export class SecurityHeaders {
     /**
      * Vom Lauf-Handler (Teil 7): diese Antwort ist eine Datei aus einem Kennel. Ihre CSP setzt die Datei-Auslieferung streng
      * (`sandbox`, Downloads mit `default-src 'none'`, DateiTypRegel) — sie bleibt, statt durch die Kennel-Sandbox (mit
-     * Skript, Formularen, Popups) ersetzt zu werden. Einbetten wie /f/ nur von eigenen Seiten, auch unter `/k/`.
+     * Skript, Formularen, Popups) ersetzt zu werden. Einbetten nur von eigenen Seiten, auch unter `/k/`.
      */
     static markDateiAusgabe(res: Response): void {
         (res.locals ??= {}).dateiAusgabe = true;

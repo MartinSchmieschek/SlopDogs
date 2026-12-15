@@ -20,6 +20,7 @@ import { getMyPagesTools } from '../tools/myPages';
 import { paramString } from '../../api/utils/routeParams';
 import { getSnapshotTools } from '../tools/snapshots';
 import { type ToolDeps, type ToolDef, unknownArgsRefusal } from '../tools/types';
+import { SchalterArgumente } from '../tools/schalterArgumente';
 
 function baseUrl(req: Request): string {
     if (process.env.MCP_BASE_URL) return process.env.MCP_BASE_URL.replace(/\/$/, '');
@@ -219,7 +220,7 @@ export function createActionsRouter(deps: ToolDeps): Router {
         }
 
         try {
-            const result = await tool.handler(req.body ?? {}, ctx, deps);
+            const result = await tool.handler(SchalterArgumente.normalisiere(tool.inputSchema, req.body), ctx, deps);
             const { status, body } = unwrapToolResult(result);
             res.status(status).json(body);
         } catch (err: any) {

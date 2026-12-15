@@ -206,8 +206,14 @@ export class DateiSpec {
             '304': { description: 'Not modified: If-None-Match matched the ETag.', headers: { ETag: etag } },
             '400': fehler('Invalid input (e.g. a missing or malformed file reference).'),
             '404': fehler('Kennel or file not found.'),
-            '413': fehler('The file is larger than the limit (25 MB; 8 MiB for files from sandbox dogs).'),
+            '413': fehler(
+                'The file is larger than the limit (25 MB or the lower limit set by its owner; 8 MiB for files from sandbox dogs).',
+            ),
             ...(angaben.bereiche ? { '416': { description: 'Range not satisfiable.', headers: { 'Content-Range': contentRange } } } : {}),
+            '429': fehler(
+                'Too many downloads from your client at once (`zu_viele_downloads`, retry after Retry-After), or the daily ' +
+                    "download limit set by the file's owner is reached (`tageslimit_besitzer`, try again tomorrow, Europe/Berlin).",
+            ),
             '502': fehler('The file could not be delivered (the lead or its source failed).'),
             '503': fehler('The file is not reachable right now, or the server is busy: retry after Retry-After.'),
         };

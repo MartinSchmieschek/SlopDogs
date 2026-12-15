@@ -89,6 +89,11 @@ export class KeyRunState {
         this.ordered = null;
     }
 
+    /** Teil 8: die Formen der Werte (fuer die Byte-Suche der Datei-Auslieferung) — nie ausgeben, nie loggen. */
+    varianten(): readonly string[] {
+        return [...this.variants];
+    }
+
     get hasSecrets(): boolean {
         return this.variants.size > 0;
     }

@@ -70,6 +70,7 @@ export class KennelSwaggerHandler {
             if (deklaration) {
                 const spec = this.specOhneLauf(config, access);
                 DateiSpec.beschreibe(spec, Object.keys(spec.paths ?? {})[0] ?? '', DateiSpec.ausDeklaration(deklaration));
+                this.nenneKennelOrdner(spec, config, access);
                 this.augmentForVisibility(spec, config, req);
                 res.json(spec);
                 return;
@@ -105,6 +106,7 @@ export class KennelSwaggerHandler {
             // Teil 7 (6b): ein Sandbox-Lead hat im Doku-Lauf eine Datei geliefert (runKennel hat sie schon verworfen).
             const datei = LeadOutcome.of(rawWaves, leadRef).datei;
             if (datei) DateiSpec.beschreibe(spec, cast.publicPath, DateiSpec.ausErgebnis(datei));
+            this.nenneKennelOrdner(spec, config, access);
             this.augmentForVisibility(spec, config, req);
             res.json(spec);
         } catch (err) {
@@ -125,6 +127,22 @@ export class KennelSwaggerHandler {
         cast.heraldId = lead;
         cast.strata = [[{ id: lead, name: lead, essence: undefined, bound: false }]];
         return castGrimoire(cast);
+    }
+
+    /**
+     * Teil 5: ein Kennel mit dem Drive-Dog nennt in seiner Doku den Kennel-Ordner (nur fuer Leser des Kennels — die Dog-Liste
+     * gehoert zur Konfiguration).
+     */
+    private nenneKennelOrdner(spec: { info?: { description?: string } }, config: IKennelConfig, access: Access): void {
+        if (access !== 'read') return;
+        const mitDrive = (config.dogIds ?? []).some((id) => String(id).replace(/^base:/, '') === 'DriveDateienRetriever');
+        if (!mitDrive) return;
+        spec.info ??= {};
+        spec.info.description =
+            (spec.info.description ?? '') +
+            "\n\n**Kennel folder:** the folder `SlopDogs/<kennel>` in the owner's Google Drive. The owner puts files there with " +
+            '`dateien_ablegen {kennel}` or in the kennel settings; the Drive dog reads it with `bereich=kennel` (editors too, ' +
+            'when the owner allowed it with `kennelOrdnerLesen`).';
     }
 
     /**

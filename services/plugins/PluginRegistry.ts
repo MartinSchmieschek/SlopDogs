@@ -1,15 +1,16 @@
-// Die Plugins der geladenen Config (Teil 7.8): ein Base-Dog-Paket bringt Werkzeuge, Routen, einen Kurzweg, einen
+// Die Plugins der geladenen Config (Teil 7.8): ein Base-Dog-Paket bringt Werkzeuge, Routen, einen
 // System-Kennel und eine Ablage selbst mit — als `static plugin: IDogPlugin` an einer seiner Base-Dog-Klassen.
 //
 // Grundsatz wie bei `static anmeldung` und `mcpGuidance`: die Config entscheidet. Ein Plugin zaehlt nur, wenn seine Klasse
 // in den Base-Dogs der geladenen Config steht UND aus einem npm-Paket kommt (BaseDogPacks.packageOf) — eine Klasse, die
 // irgendwo anders definiert wurde (Nachbau, Test-Klasse), registriert nichts. Ohne Plugin gibt es nichts davon: keine
-// Werkzeuge, keine Routen unter `/api/<name>`, keinen Kurzweg, keinen System-Kennel, `funktionen.<name>` fehlt bzw. ist
+// Werkzeuge, keine Routen unter `/api/<name>`, keinen System-Kennel, `funktionen.<name>` fehlt bzw. ist
 // false, Textabschnitte `<!-- <name> -->` fallen aus README und skill.md. Der Server importiert dafuer kein Dog-Paket.
 //
 // Regeln beim Einsammeln: `version === DOG_PLUGIN_VERSION`, Name nach DOG_PLUGIN_NAME_RX und kein belegter `/api/…`-Name;
 // doppelter Name → der erste gilt (Warnung). Was ein Plugin liefert, wird geprueft (Werkzeug-Namen, Routen-Pfade,
-// Kurzweg-Praefix gegen feste Pfade, System-Kennel aus vorhandenen Base-Dogs); Ungueltiges faellt mit Warnung weg.
+// System-Kennel aus vorhandenen Base-Dogs); Ungueltiges faellt mit Warnung weg. Ein `kurzweg` aelterer Plugin-Pakete
+// kennt der Server nicht mehr: er wird ignoriert (eine Info-Zeile je Plugin).
 import {
     DOG_PLUGIN_NAME_RX,
     DOG_PLUGIN_VERSION,
@@ -18,12 +19,10 @@ import {
     type IPluginHost,
     type IPluginInstanz,
     type PluginAblage,
-    type PluginKurzweg,
     type PluginRoute,
     type PluginSystemKennel,
     type PluginWerkzeug,
 } from '@martinschmieschek/slopdogs-core';
-import { FIXED_TOP_LEVEL } from '../../api/routes/spaRouteConstants';
 import { API_ROUTES } from '../../api/routes/routeTable';
 
 /** Eine Base-Dog-Klasse (nur als Schluessel und fuer Vergleiche). */
@@ -48,7 +47,6 @@ export interface RegistriertesPlugin {
     readonly instanz: IPluginInstanz;
     readonly werkzeuge: readonly PluginWerkzeug[];
     readonly routen: readonly PluginRoute[];
-    readonly kurzweg: PluginKurzweg | null;
     readonly systemKennel: PluginSystemKennel | null;
     readonly ablage: PluginAblage | null;
 }
@@ -62,13 +60,9 @@ export interface PluginRegistryOptionen {
 export class PluginRegistry {
     /** Pfad unter `/api/<plugin>`: leer oder Segmente aus Kleinbuchstaben/Ziffern/Bindestrich bzw. `:param`. */
     static readonly ROUTEN_PFAD_RX = /^(?:\/(?:[a-z0-9][a-z0-9-]{0,63}|:[A-Za-z][A-Za-z0-9]{0,31}))*$/;
-    /** Erstes Pfadsegment eines Kurzwegs. */
-    static readonly KURZWEG_PRAEFIX_RX = /^[a-z][a-z0-9-]{0,31}$/;
     /** ID eines System-Kennels (Lineage). */
     static readonly KENNEL_ID_RX = /^[a-z0-9][a-z0-9-]{0,63}$/;
     private static readonly METHODEN = new Set(['GET', 'POST', 'PUT', 'DELETE']);
-    /** Feste erste Segmente, die kein Kurzweg ueberdecken darf (Routen, Router, gebaute UI). */
-    static readonly FESTE_PFADE: ReadonlySet<string> = new Set([...FIXED_TOP_LEVEL, 'assets', 'media', 'favicon.ico', 'index.html']);
     /** Namen unter `/api/…`, die der Server selbst belegt — ein Plugin dieses Namens ueberdeckte sie. */
     static readonly BELEGTE_API_NAMEN: ReadonlySet<string> = new Set(
         API_ROUTES.map((p) => p.split('/')[2]).filter((s): s is string => typeof s === 'string' && s.length > 0),
@@ -99,7 +93,6 @@ export class PluginRegistry {
     ): PluginRegistry {
         const warn = optionen.warn ?? ((text: string) => console.warn(text));
         const eintraege: RegistriertesPlugin[] = [];
-        const praefixe = new Set<string>();
         const kennelIds = new Set<string>();
         for (const fund of PluginRegistry.finde(dogs, paketVon, warn)) {
             let instanz: IPluginInstanz;
@@ -110,12 +103,9 @@ export class PluginRegistry {
                 continue;
             }
             const name = fund.plugin.name;
-            let kurzweg = PluginRegistry.pruefeKurzweg(name, instanz.kurzweg, warn);
-            if (kurzweg && praefixe.has(kurzweg.praefix)) {
-                warn(`[plugins] ${name}: Kurzweg /${kurzweg.praefix}/ ist schon belegt — faellt weg`);
-                kurzweg = null;
+            if ((instanz as { kurzweg?: unknown }).kurzweg !== undefined) {
+                console.info(`[plugins] ${name}: Kurzweg wird nicht mehr unterstuetzt — ignoriert`);
             }
-            if (kurzweg) praefixe.add(kurzweg.praefix);
             let systemKennel = PluginRegistry.pruefeSystemKennel(name, instanz.systemKennel, optionen.baseDogNamen, warn);
             if (systemKennel && kennelIds.has(systemKennel.id)) {
                 warn(`[plugins] ${name}: System-Kennel ${systemKennel.id} ist schon belegt — faellt weg`);
@@ -130,7 +120,6 @@ export class PluginRegistry {
                     instanz,
                     werkzeuge: PluginRegistry.pruefeWerkzeuge(name, instanz.werkzeuge, warn),
                     routen: PluginRegistry.pruefeRouten(name, instanz.routen, warn),
-                    kurzweg,
                     systemKennel,
                     ablage: PluginRegistry.pruefeAblage(instanz.ablage),
                 }),
@@ -222,13 +211,7 @@ export class PluginRegistry {
     /** Die Express-Pfade, die der PluginRouteHandler montiert (StartupTest: Abgleich Routentabelle ↔ Stack). */
     expressPfade(): string[] {
         const pfade = this.eintraege.flatMap((e) => e.routen.map((r) => `/api/${e.name}${r.pfad}`));
-        const kurz = this.kurzwege().map(({ kurzweg }) => `/${kurzweg.praefix}/:id`);
-        return [...new Set([...pfade, ...kurz])];
-    }
-
-    /** Alle Kurzwege (je Plugin hoechstens einer). */
-    kurzwege(): Array<{ plugin: string; kurzweg: PluginKurzweg; systemKennel: PluginSystemKennel | null }> {
-        return this.eintraege.flatMap((e) => (e.kurzweg ? [{ plugin: e.name, kurzweg: e.kurzweg, systemKennel: e.systemKennel }] : []));
+        return [...new Set(pfade)];
     }
 
     /** Alle System-Kennels. */
@@ -323,25 +306,6 @@ export class PluginRegistry {
             out.push(r as PluginRoute);
         }
         return out;
-    }
-
-    private static pruefeKurzweg(name: string, roh: unknown, warn: (t: string) => void): PluginKurzweg | null {
-        if (roh === undefined || roh === null) return null;
-        const k = roh as Partial<PluginKurzweg>;
-        const gueltig =
-            typeof k.praefix === 'string' &&
-            PluginRegistry.KURZWEG_PRAEFIX_RX.test(k.praefix) &&
-            k.idMuster instanceof RegExp &&
-            typeof k.ziel === 'function';
-        if (!gueltig) {
-            warn(`[plugins] ${name}: Kurzweg ohne gueltige Form — faellt weg`);
-            return null;
-        }
-        if (PluginRegistry.FESTE_PFADE.has(k.praefix!)) {
-            warn(`[plugins] ${name}: Kurzweg /${k.praefix}/ ueberdeckte einen festen Pfad — faellt weg`);
-            return null;
-        }
-        return k as PluginKurzweg;
     }
 
     private static pruefeSystemKennel(
