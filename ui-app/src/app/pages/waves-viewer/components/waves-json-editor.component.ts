@@ -15,7 +15,6 @@ import { MonacoLoaderService } from '../../../services/monaco-loader.service';
  */
 @Component({
   selector: 'app-waves-json-editor',
-  standalone: true,
   imports: [SdVeilComponent],
   templateUrl: './waves-json-editor.component.html',
   styleUrls: ['./waves-json-editor.component.scss'],

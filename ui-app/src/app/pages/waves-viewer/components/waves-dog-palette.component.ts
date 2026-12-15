@@ -27,7 +27,6 @@ function readSort(): PaletteSort {
  */
 @Component({
   selector: 'app-waves-dog-palette',
-  standalone: true,
   imports: [SdDrawerComponent, SdDogRowComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

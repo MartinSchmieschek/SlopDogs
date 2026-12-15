@@ -7,7 +7,7 @@
 
 The Angular frontend for [SlopDogs](../README.md). From here you assemble packs, loose them into the wild, and sift through everything they drag back.
 
-**Angular 18** | **Monaco Editor** | **vis-network** | **TypeScript**
+**Angular 21** | **Monaco Editor** | **vis-network** | **TypeScript**
 
 ---
 

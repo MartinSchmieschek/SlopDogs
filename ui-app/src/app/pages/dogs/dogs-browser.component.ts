@@ -64,7 +64,6 @@ const defaultDir = (k: DogSortKey): 'asc' | 'desc' => (k === 'name' ? 'asc' : 'd
  */
 @Component({
   selector: 'app-dogs-browser',
-  standalone: true,
   imports: [
     SdTopBarComponent, SdSearchComponent, SdChapterCardComponent, SdSortComponent, SdTrackSkeletonComponent,
     SdBannerComponent, SdVeilComponent, SdBottomBarComponent, SdDrawerComponent, SdDogRowComponent,

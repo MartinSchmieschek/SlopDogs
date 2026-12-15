@@ -29,7 +29,6 @@ const STAR = 'M12 1.8l3 6.5 7 .8-5.3 4.8 1.5 6.9L12 17.3l-6.2 3.5 1.5-6.9L2 9.1l
  */
 @Component({
   selector: 'sd-rating',
-  standalone: true,
   imports: [SdHistogramComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[attr.data-state]': 'state()' },

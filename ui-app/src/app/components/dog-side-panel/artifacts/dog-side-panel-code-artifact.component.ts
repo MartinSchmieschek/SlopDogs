@@ -5,7 +5,6 @@ import { EditSectionComponent } from '../../edit-section/edit-section.component'
 
 @Component({
   selector: 'app-dog-side-panel-code-artifact',
-  standalone: true,
   imports: [EditSectionComponent, DogEditorComponent],
   template: `
     @if (dog?.codeTs) {

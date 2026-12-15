@@ -10,7 +10,6 @@ import { ConfirmService } from './services/confirm.service';
 /** The shell: auth badge, the page, and the app-wide layers — toast, the asked dialog, key help, void cinema. */
 @Component({
   selector: 'app-root',
-  standalone: true,
   imports: [RouterOutlet, SdVoidCinemaComponent, AuthBadgeComponent, SdToastComponent, SdConfirmComponent, SdShortcutsComponent],
   templateUrl: './app.component.html',
 })

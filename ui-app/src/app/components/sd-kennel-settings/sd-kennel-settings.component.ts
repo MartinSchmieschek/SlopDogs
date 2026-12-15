@@ -59,7 +59,6 @@ interface DogOrderRow {
  */
 @Component({
   selector: 'sd-kennel-settings',
-  standalone: true,
   imports: [SdDrawerComponent, SdBannerComponent, SdAccessPanelComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './sd-kennel-settings.component.html',

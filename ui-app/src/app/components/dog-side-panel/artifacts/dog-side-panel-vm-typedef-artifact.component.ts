@@ -3,7 +3,6 @@ import { EditSectionComponent } from '../../edit-section/edit-section.component'
 
 @Component({
   selector: 'app-dog-side-panel-vm-typedef-artifact',
-  standalone: true,
   imports: [EditSectionComponent],
   template: `
     <app-edit-section title="Context (types)" [collapsed]="collapsed" [hideHeader]="hideHeader">

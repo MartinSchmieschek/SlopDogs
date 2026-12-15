@@ -47,7 +47,6 @@ const VISIBILITIES: readonly { value: KennelVisibility; label: string; hint: str
  */
 @Component({
   selector: 'sd-kennel-sheet',
-  standalone: true,
   imports: [SdBannerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './sd-kennel-sheet.component.html',

@@ -87,7 +87,6 @@ const OLD_VERSION_TITLE = 'An older version. Back to latest to edit.';
  */
 @Component({
   selector: 'app-waves-viewer',
-  standalone: true,
   imports: [
     FormsModule,
     RouterLink,

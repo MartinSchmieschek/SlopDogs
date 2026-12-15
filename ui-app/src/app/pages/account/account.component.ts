@@ -67,7 +67,6 @@ interface PageRow {
  */
 @Component({
   selector: 'app-account',
-  standalone: true,
   imports: [
     SdTopBarComponent, SdChapterCardComponent, SdBannerComponent, SdUrlChipComponent,
     SdTokenRowComponent, SdKeyRowComponent, SdKeyFormComponent, SdTrackSkeletonComponent,

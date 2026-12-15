@@ -43,7 +43,6 @@ export function relativeTime(iso: string | undefined, now = Date.now()): string 
  */
 @Component({
   selector: 'sd-track-row',
-  standalone: true,
   imports: [SdPlaqueComponent, SdStarsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[style.--i]': 'staggerIndex()' },

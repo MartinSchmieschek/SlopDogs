@@ -15,7 +15,6 @@ import { safeReturnTo } from '../../utils/account';
  */
 @Component({
   selector: 'app-login',
-  standalone: true,
   imports: [RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

@@ -12,7 +12,6 @@ export type SdUsageState = 'loading' | 'error' | 'ready';
  */
 @Component({
   selector: 'sd-usage-list',
-  standalone: true,
   imports: [RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

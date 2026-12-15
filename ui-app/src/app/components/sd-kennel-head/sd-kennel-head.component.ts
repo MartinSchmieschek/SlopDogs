@@ -37,7 +37,6 @@ export const LANDING_LOCK_TITLE = 'Locked: this kennel is a landing page (LANDIN
  */
 @Component({
   selector: 'sd-kennel-head',
-  standalone: true,
   imports: [RouterLink, SdPlaqueComponent, SdStarsComponent, SdTapeDeckComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './sd-kennel-head.component.html',

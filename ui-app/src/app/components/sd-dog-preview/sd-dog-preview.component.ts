@@ -24,7 +24,6 @@ const OVERVIEW_USAGE_ROWS = 5;
  */
 @Component({
   selector: 'sd-dog-preview',
-  standalone: true,
   imports: [SdDrawerComponent, SdDogStatsComponent, SdUsageListComponent, SdRightsChipComponent, SdKennelPickerComponent, DogEditorComponent, SdAccessPanelComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './sd-dog-preview.component.html',

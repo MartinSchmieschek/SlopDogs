@@ -6,7 +6,6 @@ import { DogReadPropsDisplayComponent } from '../dog-read-props-display/dog-read
  */
 @Component({
   selector: 'app-edge-read-props-overlay',
-  standalone: true,
   imports: [DogReadPropsDisplayComponent],
   template: `
     <div class="edge-read-root" [class.edge-read-root--edge]="variant === 'edge'">

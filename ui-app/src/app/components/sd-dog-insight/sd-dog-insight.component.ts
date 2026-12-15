@@ -12,7 +12,6 @@ import { SdUsageListComponent, type SdUsageState } from '../sd-usage-list/sd-usa
  */
 @Component({
   selector: 'sd-dog-insight',
-  standalone: true,
   imports: [SdDogStatsComponent, SdUsageListComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

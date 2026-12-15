@@ -18,7 +18,6 @@ import { isHtmlResultString, isMarkdownResultString } from '../../../utils/lead-
 
 @Component({
   selector: 'app-dog-side-panel-result-artifact',
-  standalone: true,
   imports: [EditSectionComponent, SdVeilComponent],
   template: `
     <app-edit-section title="Result" [hideHeader]="hideHeader">
