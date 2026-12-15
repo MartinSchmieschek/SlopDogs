@@ -22,10 +22,10 @@ import { getNodeTools } from '../tools/nodes';
 import { getMetaTools, setMetaToolRegistry } from '../tools/meta';
 import { getAclTools } from '../tools/acl';
 import { getKeyTools } from '../tools/keys';
-import { getDateienTools } from '../tools/dateien';
+import { pluginWerkzeuge } from '../tools/plugins';
+import { PluginRegistry } from '../../services/plugins/PluginRegistry';
 import { getMyPagesTools } from '../tools/myPages';
 import { getSnapshotTools } from '../tools/snapshots';
-import { DateiDienstQuelle } from '../../services/dateien/DateiDienstQuelle';
 import { type ToolDeps, type ToolDef, unknownArgsRefusal } from '../tools/types';
 import type { AuthCtx } from '../auth/middleware';
 import { buildMcpInitializeInstructions } from '../spuren-brief';
@@ -181,17 +181,17 @@ function buildServer(tools: ToolDef[], ctx: AuthCtx, deps: ToolDeps, skillConten
  */
 export function createMcpRouter(deps: ToolDeps): Router {
     const router = Router();
-    const tools: ToolDef[] = [
+    const serverTools: ToolDef[] = [
         ...getKennelTools(),
         ...getNodeTools(),
         ...getSnapshotTools(),
         ...getAclTools(),
         ...getKeyTools(),
-        // Nur wenn die App-Config den Drive-Base-Dog laedt (createHttpApplication setzt deps.dateien nur dann).
-        ...(deps.dateien ? getDateienTools() : []),
         ...getMyPagesTools(),
         ...getMetaTools(),
     ];
+    // Die Werkzeuge der Plugins aus der Config (Teil 7.8); ein Name des Servers wird nie ueberdeckt.
+    const tools: ToolDef[] = [...serverTools, ...pluginWerkzeuge(deps.plugins, serverTools)];
     // Wire the registry into the meta module so describe_tool can resolve names
     // back to their full long-form description + schema (Welle 11 token diet).
     setMetaToolRegistry(tools);
@@ -243,7 +243,7 @@ export function createMcpRouter(deps: ToolDeps): Router {
         }
 
         const skill = await loadSkill(deps.projectRoot);
-        const skillContent = deps.dateien ? skill : DateiDienstQuelle.ohneDateiAbschnitte(skill);
+        const skillContent = deps.plugins ? deps.plugins.ohneFremdeAbschnitte(skill) : PluginRegistry.leer().ohneFremdeAbschnitte(skill);
         const server = buildServer(tools, ctx, deps, skillContent, loadPackageVersion(deps.projectRoot));
         const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: undefined, // stateless

@@ -296,6 +296,8 @@ export function getSnapshotTools(): ToolDef[] {
                             authCtxToCapabilityCtx(ctx),
                             vmTimeoutMs,
                             { source: 'mcp-snapshot' },
+                            // Teil 7: `kontext.rohParameter` (z. B. ?datei=, ?link=) auch im Snapshot, wie bei run_kennel.
+                            { rohQuery: deps.kennelRunHandler.rohQueryFuer(freshConfig, query as Record<string, unknown> | undefined) },
                         );
                         const leadDogId = resolveLeadDogId(waves, freshConfig);
                         const leadResult = extractLeadResult(waves, freshConfig);

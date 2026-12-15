@@ -13,13 +13,23 @@
  *   failed   — Lead traegt einen Fehler (auch einen leeren Text). `memoryPressure`: der Speicher-Waechter
  *              hat ihn abgewiesen — ein voruebergehender Zustand des Servers, kein Fehler des Kennels.
  *   not_run  — Lead lief nie (nicht bereit, weil Eltern fehlten, oder nicht erlaubt in diesem Kennel).
+ *
+ * Datei-Ausgabe (Teil 7, core 0.3.7): `datei` ist das DateiErgebnis des Leads (aus der Season, also die Instanz mit Inhalt —
+ * auch wenn der Scrub der Waves sie zur Sicht gemacht hat). `dateiFehler` traegt Status und Code, wenn der Lead mit einem
+ * DateiAusgabeFehler scheiterte (`__dateiFehler` am Dog, vom Harvester gesetzt) — /k/ antwortet dann mit diesem Status.
  */
 
-import { type IHuntingSeason } from '@martinschmieschek/slopdogs-core';
+import { DATEI_FEHLER_STATUS, DateiErgebnis, type IHuntingSeason } from '@martinschmieschek/slopdogs-core';
 import { DOG_MEMPRESSURE_MARKER, SerializedDog } from '@martinschmieschek/slopdogs-core/runtime';
 import type { NodeEntry, Waves } from './WavesConverter';
 
 export type LeadStatus = 'ok' | 'empty' | 'failed' | 'not_run';
+
+/** Status und Code eines gescheiterten Datei-Leads (DateiAusgabeFehler). */
+export interface LeadDateiFehler {
+    readonly code: string;
+    readonly status: number;
+}
 
 export class LeadOutcome {
     private static readonly attached = new WeakMap<object, LeadOutcome>();
@@ -31,6 +41,10 @@ export class LeadOutcome {
         readonly error: string | undefined,
         /** Der Knoten in den Waves, wenn es einen gibt. */
         readonly node: NodeEntry | null,
+        /** Das DateiErgebnis des Leads (nur `ok`) — sonst null. */
+        readonly datei: DateiErgebnis | null = null,
+        /** Status und Code eines DateiAusgabeFehlers (nur `failed`) — sonst null. */
+        readonly dateiFehler: LeadDateiFehler | null = null,
     ) {}
 
     /** Der Speicher-Waechter hat den Lead abgewiesen (DOG_MEMPRESSURE_MARKER). */
@@ -50,13 +64,22 @@ export class LeadOutcome {
         if (dog && (dog as any).__error !== undefined) {
             // Nur der Text aus den Waves: der ist schon von Schluessel-Werten bereinigt (KeyRunState).
             const text = node?.error ? String(node.error) : '';
-            return new LeadOutcome('failed', undefined, text || 'lead failed without a message', node);
+            return new LeadOutcome(
+                'failed',
+                undefined,
+                text || 'lead failed without a message',
+                node,
+                null,
+                LeadOutcome.dateiFehlerVon((dog as { __dateiFehler?: unknown }).__dateiFehler),
+            );
         }
         if (node) {
             if (node.error) return new LeadOutcome('failed', undefined, String(node.error), node);
-            return node.result === undefined || node.result === null
-                ? new LeadOutcome('empty', null, undefined, node)
-                : new LeadOutcome('ok', node.result, undefined, node);
+            if (node.result === undefined || node.result === null) return new LeadOutcome('empty', null, undefined, node);
+            // Die Instanz aus der Season: der Scrub der Waves macht aus einer Datei mit Schluesselwert in der Sicht nur die Sicht.
+            const collected = (dog as { collected?: unknown } | undefined)?.collected;
+            const datei = collected instanceof DateiErgebnis ? collected : node.result instanceof DateiErgebnis ? node.result : null;
+            return new LeadOutcome('ok', node.result, undefined, node, datei);
         }
         // Nicht in den Waves, aber gelaufen: der Lead gab null/undefined zurueck.
         if (dog) return new LeadOutcome('empty', null, undefined, null);
@@ -70,7 +93,16 @@ export class LeadOutcome {
         if (node.error) return new LeadOutcome('failed', undefined, String(node.error), node);
         return node.result === undefined || node.result === null
             ? new LeadOutcome('empty', null, undefined, node)
-            : new LeadOutcome('ok', node.result, undefined, node);
+            : new LeadOutcome('ok', node.result, undefined, node, node.result instanceof DateiErgebnis ? node.result : null);
+    }
+
+    /** `__dateiFehler` eines Dogs, nur in der erlaubten Form (Code `a-z_`, Status aus DATEI_FEHLER_STATUS). */
+    private static dateiFehlerVon(raw: unknown): LeadDateiFehler | null {
+        const f = raw as { code?: unknown; status?: unknown } | null | undefined;
+        if (!f || typeof f !== 'object') return null;
+        if (typeof f.code !== 'string' || !/^[a-z][a-z0-9_]{0,47}$/.test(f.code)) return null;
+        if (typeof f.status !== 'number' || !DATEI_FEHLER_STATUS.includes(f.status)) return null;
+        return { code: f.code, status: f.status };
     }
 
     static attach(waves: Waves, outcome: LeadOutcome): void {

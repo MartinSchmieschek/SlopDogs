@@ -7,7 +7,7 @@ import { Controller } from '../api/Controller';
 import { KennelController } from '../api/KennelController';
 import { ControllerRegistry, ConfigRouteHandler } from '../api/routes/ConfigRouteHandler';
 import { AclRouteHandler } from '../api/routes/AclRouteHandler';
-import { KennelRunHandler } from '../api/routes/KennelRunHandler';
+import { KennelRunHandler, type AblageLaufKontext } from '../api/routes/KennelRunHandler';
 import { KennelSwaggerHandler } from '../api/routes/KennelSwaggerHandler';
 import { KennelBundleHandler } from '../api/routes/KennelBundleHandler';
 import { KennelRatingHandler } from '../api/routes/KennelRatingHandler';
@@ -82,12 +82,13 @@ import { GoogleVerbindungen } from '../services/verbindungen/GoogleVerbindungen'
 import { VerbindungsStore, type VerbindungsPrisma } from '../services/verbindungen/VerbindungsStore';
 import { VerbindenRouter } from '../mcp/auth/verbindenRouter';
 import { VerbindungenRouteHandler } from '../api/routes/VerbindungenRouteHandler';
-import { DateienRouteHandler } from '../api/routes/DateienRouteHandler';
-import { OeffentlicheDateiHandler } from '../api/routes/OeffentlicheDateiHandler';
-import { DriveDateien } from '../services/dateien/DriveDateien';
+import { PluginRouteHandler } from '../api/routes/PluginRouteHandler';
 import { DateiFreigaben, type DateiFreigabePrisma } from '../services/dateien/DateiFreigaben';
-import { HochladeTokens } from '../services/dateien/HochladeTokens';
-import { DateiDienstQuelle } from '../services/dateien/DateiDienstQuelle';
+import { ServerPluginHost } from '../services/plugins/PluginHost';
+import { PluginRegistry } from '../services/plugins/PluginRegistry';
+import { PluginFreigabenAnbieter } from '../services/plugins/PluginFreigabenAnbieter';
+import { KennelAblageTor } from '../services/schreiben/KennelAblageTor';
+import { SystemKennels } from '../services/plugins/SystemKennels';
 
 export type CreateHttpApplicationInput = {
     nodeEnv: string;
@@ -152,6 +153,13 @@ export type CreateHttpApplicationResult = {
      * Ausloeser aus `--reseed` bzw. SLOPDOGS_RESEED; ohne Ausloeser tut es nichts.
      */
     reseed: (trigger: ReseedTrigger | null) => Promise<ReseedOutcome>;
+    /** Plugins (Teil 7.8): `start()` jedes Plugins — main.ts ruft es nach listen(), nicht abgewartet. Wirft nie. */
+    startePlugins: () => void;
+    /**
+     * Plugins (Teil 7.8): ein Konto ist weg — jedes Plugin vergisst den Nutzer (Freigaben, Upload-Plaetze). Heute loescht
+     * keine Route Nutzer; wer es kuenftig tut, ruft dies (und GoogleVerbindungen.vergissNutzer). Wirft nie.
+     */
+    vergissNutzer: (nutzerId: string) => Promise<void>;
 };
 
 /**
@@ -283,21 +291,16 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Kopfzeilen fuer jede Antwort und die Sandbox der Kennel-Seiten (SecurityHeaders) — vor allem anderen.
     app.use(new SecurityHeaders().middleware());
 
-    app.use(new CorsHeaders(allowedOriginForRequest).middleware());
+    // Kurzwege der Plugins (/f/<id>) bekommen offene CORS-Kopfzeilen; die Plugins stehen erst weiter unten fest.
+    let pluginRouten: PluginRouteHandler | null = null;
+    app.use(new CorsHeaders(allowedOriginForRequest, (path) => pluginRouten?.istKurzweg(path) ?? false).middleware());
 
     // Kompression (brotli/gzip) fuer alles Textartige — vor /static, der Landing, der SPA und jeder Route.
     // SSE (/mcp) und der WebSocket-Hub bleiben ungepackt; HTTP_COMPRESSION=0 schaltet ab.
     const compression = ResponseCompression.fromEnv();
     if (compression) app.use(compression.middleware());
 
-    // Dateien nur, wenn die App-Config den Drive-Base-Dog laedt: der Dienst haengt an seiner Klasse
-    // (DriveDateienRetriever.dateiDienst), der Server importiert dogs-drive nie selbst. Ohne ihn: keine /api/dateien,
-    // kein /f/, keine dateien_*-Werkzeuge, kein Files-Tab — der Rest laeuft unveraendert.
     const packs = BaseDogPacks.fromLoadedModules();
-    const dateiDienst = DateiDienstQuelle.ausBaseDogs(baseDogsMap.values(), (dog) => packs.packageOf(dog));
-    // Der Upload-Weg (PUT /api/dateien/hochladen/:token) liest seinen Body selbst als Strom — kein Parser davor.
-    const ohneRohUpload = (parser: express.RequestHandler) => (dateiDienst ? DateienRouteHandler.ohneRohUpload(parser) : parser);
-    app.use(ohneRohUpload(express.json({ limit: '5mb' })));
 
     const authLease = openPrismaAuthClient(input.prismaClients);
     const authPrisma = authLease.client;
@@ -314,17 +317,29 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         new VerbindungsStore(authPrisma as unknown as VerbindungsPrisma, keyStore.masterKeyring),
         localMode ? null : GoogleOAuthKlient.fromEnv(),
     );
-    // Dateien im eigenen Drive (Teil 3): Freigaben in DateiFreigabe (Wahrheit fuer /f/), Upload-Tokens nur im RAM.
-    const driveDateien = dateiDienst
-        ? new DriveDateien(
-              dateiDienst,
-              googleVerbindungen,
-              new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
-              new HochladeTokens(),
-          )
-        : null;
+    // Plugins (Teil 7.8): ein Base-Dog-Paket der Config bringt Werkzeuge, Routen, Kurzweg, System-Kennel und Ablage mit
+    // (`static plugin` an seiner Klasse, z. B. das Datei-Plugin `dateien` aus dogs-drive). Nur Klassen aus einem Paket der
+    // Config zaehlen; der Server importiert kein Dog-Paket. Ohne Plugin: keine /api/<name>, kein Kurzweg, keine Werkzeuge.
+    const pluginHost = new ServerPluginHost({
+        google: googleVerbindungen,
+        freigaben: new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
+    });
+    const plugins = PluginRegistry.ausBaseDogs(baseDogsMap.values(), (dog) => packs.packageOf(dog), pluginHost, {
+        baseDogNamen: new Set<string>(allBaseDogs.map((dog: { name: string }) => dog.name)),
+    });
+    if (plugins.namen.length > 0) console.log(`[plugins] registriert: ${plugins.namen.join(', ')}`);
+    PluginRegistry.merke(app, plugins);
+    // System-Kennels der Plugins (ohne Besitzer) — der Kurzweg zeigt nur auf einen, den es so gibt.
+    const pluginSystemKennels = new SystemKennels(kennelsStore, async (id) => {
+        const antwort = await kennelsController.getById(id);
+        return antwort.ok ? (antwort.data as { id: string; lineageId?: string; ownerId?: unknown } | null) : null;
+    });
+    pluginRouten = new PluginRouteHandler(plugins, new SameOriginGuard((req) => allowedOriginForRequest(req)), pluginSystemKennels);
+    // Roh-Routen eines Plugins (Upload mit Einmal-Token) lesen ihren Body selbst als Strom — kein Parser davor.
+    const ohneRoh = (parser: express.RequestHandler) => pluginRouten!.ohneRoh(parser);
+    app.use(ohneRoh(express.json({ limit: '5mb' })));
     app.use(cookieParser());
-    app.use(ohneRohUpload(express.urlencoded({ extended: false, limit: '1mb' })));
+    app.use(ohneRoh(express.urlencoded({ extended: false, limit: '1mb' })));
     app.use(createSessionMiddleware());
     app.use(createAuthContextMiddleware(authPrisma, { localUser }));
     // PAT-Ausgabe/-Widerruf, OAuth-Zustimmung und PUT /api/my-pages mit Session nur von eigenen Seiten — die Origin-Regel von CORS.
@@ -358,6 +373,13 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     const kennelsController = new KennelController(kennelsStore, { refIndex: input.refIndex });
     registry.register('nodes', nodesController);
     registry.register('kennels', kennelsController);
+    // Teil 7 (M2): die IDs der System-Kennels legt niemand an (REST, MCP, Import) — nur der Seed hier drunter. Ohne Plugin leer.
+    kennelsController.reserviereSystemIds(plugins.systemKennels().map(({ kennel }) => kennel.id));
+    // System-Kennels der Plugins (z. B. `datei`): beim Start ohne Besitzer anlegen, wenn sie fehlen und ihre Base-Dogs in der
+    // Config stehen. Ein Kennel gleicher ID mit Besitzer bleibt unangetastet (Stoerung: console.error, /api/health meldet sie,
+    // der Kurzweg antwortet 404 und /k/<id> 503).
+    const pluginBaseDogNamen = new Set<string>(allBaseDogs.map((dog: { name: string }) => dog.name));
+    for (const { kennel } of plugins.systemKennels()) await pluginSystemKennels.sorge(kennel, pluginBaseDogNamen);
     // Eigene Seiten (Landing und Liste je Nutzer): ein Dienst fuer REST, MCP, die Umleitung und /api/kennel-list.
     const myPages = new MyPagesService(input.userPageStore, kennelsController);
     myPagesRedirect.use(myPages);
@@ -468,13 +490,20 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
 
     const nodesRouteHandler = new NodesRouteHandler(registry, allBaseDogs, dogStats);
     nodesRouteHandler.registerRoutes(app);
-    const readmeRouteHandler = new ReadmeRouteHandler(serverRootDir, driveDateien !== null);
+    const readmeRouteHandler = new ReadmeRouteHandler(serverRootDir, plugins);
     readmeRouteHandler.registerRoutes(app);
     // Version und Lebenszeichen (oeffentlich, ohne DB) VOR /api/:subpath; derselbe Versionsblock steht in health_check.
     const serverVersion = new ServerVersion(serverRootDir);
-    new HealthRouteHandler(serverVersion, ServerVersion.modeOf(nodeEnv, input.localMode === true), undefined, {
-        dateien: driveDateien !== null,
-    }).registerRoutes(app);
+    new HealthRouteHandler(
+        serverVersion,
+        ServerVersion.modeOf(nodeEnv, input.localMode === true),
+        undefined,
+        {
+            dateien: false,
+            ...plugins.funktionen(),
+        },
+        () => ({ systemKennelFremd: pluginSystemKennels.fremde }),
+    ).registerRoutes(app);
 
     // Landing-Daten (P4) VOR /api/:subpath — sonst antwortet dort der Controller-404. Keine Bremse.
     // P4b: provenDogs aus denselben Kopfversionen und demselben Dog-Memo wie list_nodes.
@@ -491,12 +520,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     new KeysRouteHandler(keyStore).registerRoutes(app);
     // Anmeldung als Baustein: /api/anmeldungen und /api/verbindungen/google — ebenfalls VOR /api/:subpath.
     new VerbindungenRouteHandler(anmeldungsKatalog, keyStore, googleVerbindungen, sameOriginGuard).registerRoutes(app);
-    // Dateien: /api/dateien… (angemeldet, eigene Verbindung) und /f/:publicId (oeffentlich) — ebenfalls VOR /api/:subpath.
-    // Ohne Drive-Dog in der Config nicht montiert: /api/dateien… antwortet dann der Controller-404, /f/ die SPA-404.
-    if (driveDateien) {
-        new DateienRouteHandler(driveDateien, sameOriginGuard).registerRoutes(app);
-        new OeffentlicheDateiHandler(driveDateien).registerRoutes(app);
-    }
+    // Plugins: /api/<name>… und ihre Kurzwege (/f/:id → 308 auf /k/datei?datei=<id>) — ebenfalls VOR /api/:subpath.
+    // Ohne Plugin nicht montiert: /api/dateien… antwortet dann der Controller-404, /f/ die SPA-404.
+    pluginRouten.registerRoutes(app);
     // Eigene Seiten: /api/my-pages — ebenfalls VOR /api/:subpath.
     new MyPagesRouteHandler(myPages, sameOriginGuard).registerRoutes(app);
     // Beta (SLOPDOGS_STAGE=beta, Beta-Keys): /api/beta, /api/beta/keys, /api/beta/keys/:id — ebenfalls VOR /api/:subpath.
@@ -530,6 +556,22 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         verbindungen: googleVerbindungen,
         // Teil 6: Base-Dogs holen ihren API-Schluessel aus dem Key-Store (eigener, sonst Besucher-Freigabe des Besitzers).
         schluessel: new BaseDogSchluessel(keyStore),
+    });
+    // Teil 7: die Freigabe-Tabelle im Lauf — nur fuer Dog-Klassen aus einem Paket, das ein registriertes Plugin stellt.
+    // Teil 7.9: Schreiben im Lauf — die Ablage des (ersten) Plugins, das eine stellt. Stufe, Freigabe am Kennel,
+    // Tageslimit und Log prueft das Tor; schreiben duerfen nur Dog-Klassen aus dem Paket dieses Plugins.
+    const ablagePlugin = plugins.eintraege.find((e) => e.ablage !== null) ?? null;
+    const ablageTor =
+        ablagePlugin && ablagePlugin.ablage
+            ? new KennelAblageTor({
+                  verbindungen: googleVerbindungen,
+                  ablage: ablagePlugin.ablage,
+                  klasseErlaubt: (klasse) => packs.packageOf(klasse)?.name === ablagePlugin.paket,
+              })
+            : null;
+    kennelRunHandler.useLaufErweiterungen({
+        freigaben: PluginFreigabenAnbieter.erweiterung(plugins, (dog) => packs.packageOf(dog)),
+        ...(ablageTor ? { ablage: (ctx: AblageLaufKontext) => ablageTor.anbieter(ctx) } : {}),
     });
     // Ergebnis-Cache P2: jede angefragte TTL wird gegen die Cache-Klasse der Crew geprueft (REST, MCP, Import).
     kennelsController.setResultCacheTtlGate(kennelRunHandler.cacheClasses);
@@ -692,7 +734,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         dogStats,
         keyStore,
         anmeldungen: { katalog: anmeldungsKatalog, google: googleVerbindungen },
-        dateien: driveDateien ?? undefined,
+        plugins,
         myPages,
         runGates,
         seededKennelDelete,
@@ -724,7 +766,21 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
 
     const reseed = (trigger: ReseedTrigger | null): Promise<ReseedOutcome> => seedReseed.run(trigger);
 
-    return { app, serveBuiltAngular, runStartupTests, runStartupSuite, disconnect, keyStore, networkBoundary, reseed };
+    const startePlugins = (): void => plugins.starte();
+    const vergissNutzer = (nutzerId: string): Promise<void> => plugins.vergissNutzer(nutzerId);
+
+    return {
+        app,
+        serveBuiltAngular,
+        runStartupTests,
+        runStartupSuite,
+        disconnect,
+        keyStore,
+        networkBoundary,
+        reseed,
+        startePlugins,
+        vergissNutzer,
+    };
 }
 
 async function upsertLocalUser(

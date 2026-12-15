@@ -27,6 +27,13 @@ export interface IKennelConfig {
   ownerId?: string | null;
   /** User.id of the owner who confirmed that their visitor keys may be used here; a key only counts while it equals ownerId. */
   besucherSchluesselVon?: string | null;
+  /** User.id of the owner who allowed visitors to write files into their Drive here; counts only while it equals ownerId. */
+  besucherSchreibenVon?: string | null;
+  /**
+   * User.id of whoever last accepted this kennel as their own; counts only while it equals ownerId. Until then (after a
+   * transfer, after an editor saved it, older kennels) the owner's Google connection and visitor writing stay off here.
+   */
+  besitzBestaetigtVon?: string | null;
   /** Comma-separated User.id list — additional users who may mutate. */
   editors?: string | null;
   /** Comma-separated User.id list — additional users who may read on private entities. */

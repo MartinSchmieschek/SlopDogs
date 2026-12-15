@@ -24,6 +24,7 @@ import { LandingKennels } from '../auth/landingKennels';
 import type { AuthCtx } from '../auth/middleware';
 import { ListQuery, USAGE_FILTERS, USAGE_FILTER_HELP } from '../../api/routes/ListQuery';
 import { type ToolDef, ok, fail, resolveTsCode, codeHinweise } from './types';
+import { BesitzBestaetigung } from '../../services/dogAccess';
 import { checkSerializedDogCode, sanitizeLineDocs, selectLineDocs, sliceDogCodeLines } from '@martinschmieschek/slopdogs-core/runtime';
 
 /** Warum save_node/delete_node abgewiesen wird (der Aufrufer darf lesen): Landing-Sperre, frozen, ohne Besitzer, sonst keine Rechte. */
@@ -439,7 +440,8 @@ export function getNodeTools(): ToolDef[] {
                     ...(args.lineDocs !== undefined ? { lineDocs: sanitizeLineDocs(args.lineDocs) } : {}),
                     ...(args.visibility ? { visibility: args.visibility } : {}),
                 };
-                const input = applyCreateDefaults(baseInput, ctx);
+                // B1-Nachtrag: bestaetigt angelegt nur, wenn der Anlegende selbst der Besitzer ist.
+                const input = { ...applyCreateDefaults(baseInput, ctx), anlegerId: ctx?.user?.id ?? null };
                 const result = await deps.nodesController.create(input);
                 if (!result.ok) return fail(result.error ?? 'create failed');
                 const hinweise = codeHinweise(theRun, baseInput);
@@ -473,6 +475,14 @@ export function getNodeTools(): ToolDef[] {
                     description: DESCRIPTION_SCHEMA,
                     lineDocs: LINE_DOCS_SCHEMA,
                     visibility: { type: 'string', enum: [...VISIBILITIES] },
+                    besitzBestaetigen: {
+                        type: 'boolean',
+                        enum: [true],
+                        description:
+                            'owner only: accept this dog as yours — alone (without tsCode) it saves nothing else. Until then (after a transfer, after an editor saved it, or for dogs from before this check) kennels with it get none of your connections (Google) and no visitor writing. ' +
+                            'Any save by the owner accepts it too; a save by an editor or a transfer clears it. A dog with editors other than you never counts as yours for that. ' +
+                            'Only the newest version is accepted: a kennel that pins an older, unaccepted version of this dog (version GUID in dogIds) keeps running that version as foreign — re-pin it.',
+                    },
                 },
             },
             handler: async (args, ctx, deps) => {
@@ -483,6 +493,24 @@ export function getNodeTools(): ToolDef[] {
                 if (!allowed) {
                     if (!canRead(existing.data as any, ctx)) return fail(`Node ${id} not found`);
                     return fail(nodeMutationRefusal(existing.data, id, ctx));
+                }
+                // B1: speichert der Besitzer, nimmt er den Dog an; speichert ein Editor, erlischt die Annahme.
+                const besitzer = (existing.data as { ownerId?: string | null }).ownerId ?? null;
+                const selbst = ctx?.user?.id ?? null;
+                if (args.besitzBestaetigen !== undefined && args.besitzBestaetigen !== true) {
+                    return fail('besitzBestaetigen only takes true (confirm)');
+                }
+                if (args.besitzBestaetigen === true && !(besitzer && selbst === besitzer)) {
+                    return fail('Only the owner may confirm this dog as their own');
+                }
+                const besitzBestaetigtVon = BesitzBestaetigung.nachSpeichern(besitzer, selbst);
+                if (args.besitzBestaetigen === true && args.tsCode === undefined && args.tsCodeBase64 === undefined) {
+                    const lineageId = (existing.data as { lineageId?: string }).lineageId || id;
+                    const bestaetigt = await deps.nodesController.save({ id: lineageId, besitzBestaetigtVon } as unknown as Parameters<
+                        typeof deps.nodesController.save
+                    >[0]);
+                    if (!bestaetigt.ok) return fail(bestaetigt.error ?? 'confirm failed');
+                    return ok({ id: bestaetigt.id, lineageId, besitzBestaetigt: true });
                 }
                 // OWN changes visibility (3.5.2): an editor saves code, not who may see it.
                 const nextVisibility = normalizeVisibility(args.visibility);
@@ -511,6 +539,8 @@ export function getNodeTools(): ToolDef[] {
                     ...(typeof args.description === 'string' ? { description: args.description } : {}),
                     ...(args.lineDocs !== undefined ? { lineDocs: sanitizeLineDocs(args.lineDocs) } : {}),
                     ...(args.visibility ? { visibility: args.visibility } : {}),
+                    // B1: zuletzt — ein besitzBestaetigtVon aus serializedDogConfig gilt nie.
+                    besitzBestaetigtVon,
                 };
                 const result = await deps.nodesController.save(input as any);
                 if (!result.ok) return fail(result.error ?? 'save failed');

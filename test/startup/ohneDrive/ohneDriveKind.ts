@@ -29,6 +29,7 @@ async function main(): Promise<void> {
     // Die Netzgrenze (development) laesst nur den eigenen Port im Host-Kopf zu: erst einen freien Port, dann booten.
     const port = await freierPort();
     process.env.PORT = String(port);
+    const bootBeginn = Date.now();
     const booted = await bootApplication();
     const server = http.createServer(booted.app);
     await new Promise<void>((ok) => server.listen(port, '127.0.0.1', ok));
@@ -37,6 +38,13 @@ async function main(): Promise<void> {
         const liste = await frage(port, 'GET', '/api/dateien');
         const hochladen = await frage(port, 'PUT', '/api/dateien/hochladen/abc');
         const f = await frage(port, 'GET', '/f/AbCdEfGhIjKlMnOpQrStUv');
+        const kDatei = await frage(port, 'GET', '/k/datei?datei=AbCdEfGhIjKlMnOpQrStUv');
+        // Der Kennel `datei` gehoert dem Plugin: ohne Plugin legt der Start ihn nicht an. Die Test-DB teilt sich der Kindprozess
+        // mit dem Elternprozess (mit Plugin) — ein Kennel von dort ist aelter als dieser Start.
+        const dateiZeilen = await booted.store.findByLineageId('datei').catch(() => []);
+        const stack = ((booted.app as unknown as { router?: { stack?: Array<{ route?: { path?: unknown } }> } }).router?.stack ?? [])
+            .map((l) => l.route?.path)
+            .filter((p): p is string => typeof p === 'string');
         const openapi = await frage(port, 'GET', '/actions/openapi.json');
         const readme = await frage(port, 'GET', '/api/readme');
         const kennels = await frage(port, 'GET', '/api/kennels');
@@ -57,6 +65,11 @@ async function main(): Promise<void> {
             hochladenHandler: /upload_token_ungueltig/.test(hochladen.text),
             f: f.status,
             fHandler: f.text === 'Nicht gefunden.',
+            kDatei: kDatei.status,
+            kDateiText: kDatei.text.slice(0, 300),
+            kDateiKennelDa: dateiZeilen.length > 0,
+            kDateiKennelVomKind: dateiZeilen.some((z) => (z.createdAt ? new Date(z.createdAt).getTime() : 0) >= bootBeginn),
+            pluginRouten: stack.some((p) => p.startsWith('/api/dateien') || p === '/f/:id'),
             openapi: openapi.status,
             openapiDateien: /dateien_/.test(openapi.text),
             readme: readme.status,

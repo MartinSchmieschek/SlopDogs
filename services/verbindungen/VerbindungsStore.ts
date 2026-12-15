@@ -6,6 +6,7 @@
 // Sicht ohne Chiffrat; `refreshTokenVon` ist nur fuer GoogleVerbindungen (Erneuern, Widerruf).
 import type { PrismaClient } from '../../store/generated/prisma-auth-client';
 import type { MasterKeyring } from '../KeyStoreService';
+import { MB, SchreibEinstellung, type SchreibEingabe, type SchreibSpalten, type SchreibStand } from '../schreiben/SchreibEinstellung';
 import { VerbindungsFehler } from './GoogleOAuth';
 
 export type VerbindungsAnbieterName = 'google';
@@ -13,7 +14,7 @@ export type VerbindungsAnbieterName = 'google';
 export type VerbindungsPrisma = Pick<PrismaClient, 'userVerbindung'>;
 
 /** Eine Zeile, wie sie in der DB liegt — nur innerhalb dieses Moduls und GoogleVerbindungen. */
-interface VerbindungsZeile {
+interface VerbindungsZeile extends SchreibSpalten {
     id: string;
     userId: string;
     anbieter: string;
@@ -38,6 +39,9 @@ export interface VerbindungsSicht {
     /** Seit wann der Anbieter den Refresh-Token nicht mehr annimmt (invalid_grant); null = gueltig, soweit bekannt. */
     ungueltigSeit: string | null;
 }
+
+/** Ergebnis eines Schreib-Zaehlers (Teil 7.9, Stufe auch_andere). */
+export type SchreibZaehlung = 'gezaehlt' | 'limit_erreicht' | 'schreiben_aus';
 
 export class VerbindungsStore {
     /** lastUsedAt hoechstens so oft schreiben. */
@@ -72,6 +76,8 @@ export class VerbindungsStore {
             where: { userId_anbieter: { userId, anbieter } },
             create: { userId, anbieter, createdAt: new Date(this.now()), ...data },
             // createdAt = verbunden seit: Neu-Verbinden (auch Ersetzen) setzt den Zeitpunkt zurueck (Vorwarnung vor dem Ablauf).
+            // Teil 7.9: Schreib-Stufe, Limit und Tageszaehler bleiben beim Neu-Verbinden (Stufe ist eine Entscheidung des Nutzers,
+            // kein Teil des Tokens; ein Neu-Verbinden setzt das Tageslimit nicht zurueck). Erst Trennen (Zeile weg) setzt auf aus.
             update: { ...data, createdAt: new Date(this.now()), lastUsedAt: null, ungueltigSeit: null },
         })) as VerbindungsZeile;
         return VerbindungsStore.sichtVon(zeile);
@@ -186,6 +192,83 @@ export class VerbindungsStore {
     /** Das aktuelle Chiffrat (fuer `markiereUngueltig`) — kein Klartext. */
     async chiffratVon(userId: string, anbieter: VerbindungsAnbieterName): Promise<string | null> {
         return (await this.zeile(userId, anbieter))?.ciphertext ?? null;
+    }
+
+    /** Teil 7.9: Stufe, Tageslimit und heutiger Verbrauch der Verbindung; null ohne Verbindung. */
+    async schreibStand(userId: string, anbieter: VerbindungsAnbieterName, now: Date = new Date(this.now())): Promise<SchreibStand | null> {
+        const zeile = await this.zeile(userId, anbieter);
+        return zeile ? SchreibEinstellung.standVon(zeile, now) : null;
+    }
+
+    /**
+     * Teil 7.9: Stufe und/oder Tageslimit setzen — nur an der eigenen, bestehenden Verbindung (null ohne). Der Zaehler
+     * bleibt: ein gesenktes Limit gilt ab dem naechsten Schreibvorgang, ein Stufenwechsel setzt den Tag nicht zurueck.
+     */
+    async setzeSchreiben(
+        userId: string,
+        anbieter: VerbindungsAnbieterName,
+        eingabe: SchreibEingabe,
+        now: Date = new Date(this.now()),
+    ): Promise<SchreibStand | null> {
+        const data: Record<string, unknown> = {};
+        if (eingabe.stufe !== undefined) data.schreibStufe = eingabe.stufe;
+        if (eingabe.limitDateien !== undefined) data.schreibLimitDateien = eingabe.limitDateien;
+        if (eingabe.limitMb !== undefined) data.schreibLimitMb = eingabe.limitMb;
+        if (Object.keys(data).length > 0) {
+            const { count } = await this.prisma.userVerbindung.updateMany({ where: { userId, anbieter }, data });
+            if (count === 0) return null;
+        }
+        return this.schreibStand(userId, anbieter, now);
+    }
+
+    /**
+     * Teil 7.9: ein Schreibvorgang eines Besuchers (Stufe auch_andere) mit `bytes`, atomar in der Datenbank und VOR dem
+     * Schreiben: am selben Berliner Tag nur hoch, solange danach weder die Anzahl noch die MB ueber dem Limit liegen; an
+     * einem neuen Tag zaehlt er als erster. Nur solange die Zeile auf auch_andere steht. Das Limit kommt aus der Zeile;
+     * das Update greift nur, wenn es seit dem Lesen gleich blieb (sonst neu lesen) — parallele Laeufe ueberschreiten es
+     * nie. Gezaehlt wird der Versuch: scheitert danach das Schreiben bei Google, bleibt er gezaehlt (begrenzt auch
+     * Fehlversuche auf fremde Kosten).
+     */
+    async zaehleSchreiben(
+        userId: string,
+        anbieter: VerbindungsAnbieterName,
+        bytes: number,
+        now: Date = new Date(this.now()),
+    ): Promise<SchreibZaehlung> {
+        const heute = SchreibEinstellung.tagVon(now);
+        for (let versuch = 0; versuch < 4; versuch++) {
+            const zeile = await this.zeile(userId, anbieter);
+            if (!zeile || SchreibEinstellung.stufeVon(zeile.schreibStufe) !== 'auch_andere') return 'schreiben_aus';
+            const stand = SchreibEinstellung.standVon(zeile, now);
+            const hoechstensVorher = stand.limitMb * MB - bytes;
+            if (hoechstensVorher < 0 || stand.limitDateien < 1) return 'limit_erreicht';
+            const unveraendert = {
+                id: zeile.id,
+                schreibStufe: 'auch_andere',
+                schreibLimitDateien: stand.limitDateien,
+                schreibLimitMb: stand.limitMb,
+            };
+            const gleicherTag = await this.prisma.userVerbindung.updateMany({
+                where: {
+                    ...unveraendert,
+                    schreibTag: heute,
+                    schreibHeuteDateien: { lt: stand.limitDateien },
+                    schreibHeuteBytes: { lte: hoechstensVorher },
+                },
+                data: { schreibHeuteDateien: { increment: 1 }, schreibHeuteBytes: { increment: bytes } },
+            });
+            if (gleicherTag.count > 0) return 'gezaehlt';
+            const neuerTag = await this.prisma.userVerbindung.updateMany({
+                where: { ...unveraendert, OR: [{ schreibTag: null }, { schreibTag: { not: heute } }] },
+                data: { schreibHeuteDateien: 1, schreibHeuteBytes: bytes, schreibTag: heute },
+            });
+            if (neuerTag.count > 0) return 'gezaehlt';
+            // Heute schon voll (Limit unveraendert gelesen): fertig. Sonst lief etwas dazwischen (Tageswechsel, Limit) — neu lesen.
+            if (zeile.schreibTag === heute && (stand.heuteDateien >= stand.limitDateien || stand.heuteBytes > hoechstensVorher)) {
+                return 'limit_erreicht';
+            }
+        }
+        return 'limit_erreicht';
     }
 
     /** lastUsedAt nachziehen, gedrosselt; ein Fehler hier stoert keinen Lauf. */

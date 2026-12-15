@@ -1,6 +1,7 @@
 // The AbstractController — the ancient pact that all controllers must honour.
 // From brooding gulfs are we beheld: every CRUD operation flows through these eldritch methods.
 import { IStore } from '../store/IStore';
+import { istNeuer } from '../store/VersionsZeit';
 
 /**
  * The base form of all entities that sail under our flag.
@@ -197,15 +198,9 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
         for (const entity of all) {
             const key = (entity as any).lineageId || entity.id;
             const existing = latest.get(key);
-            if (!existing) {
-                latest.set(key, entity);
-            } else {
-                const eTime = (existing as any)._createdAt ? new Date((existing as any)._createdAt).getTime() : 0;
-                const nTime = (entity as any)._createdAt ? new Date((entity as any)._createdAt).getTime() : 0;
-                if (nTime > eTime) {
-                    latest.set(key, entity);
-                }
-            }
+            // Gleichstand: die groessere id — dieselbe Regel wie jede Kopfwahl (store/VersionsZeit.ts).
+            const zeit = (e: T) => ({ id: e.id, createdAt: (e as any)._createdAt });
+            if (!existing || istNeuer(zeit(entity), zeit(existing))) latest.set(key, entity);
         }
 
         // Strip internal field

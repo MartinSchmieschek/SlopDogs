@@ -84,6 +84,8 @@ export type BootedApplication = {
     disconnectData: () => Promise<void>;
     runStartupTests: () => Promise<void>;
     runStartupSuite: () => Promise<TestResult[]>;
+    /** Plugins (Teil 7.8): `start()` jedes Plugins, nach listen, nicht abgewartet; wirft nie. */
+    startePlugins: () => void;
 };
 
 export type BootOptions = {
@@ -108,6 +110,7 @@ async function start() {
         disconnectHttpApplication,
         disconnectData,
         runStartupTests,
+        startePlugins,
     } = booted;
 
     const port = Number(process.env.PORT) || 3000;
@@ -142,6 +145,8 @@ async function start() {
         // Dienst. Die Selbsttests warten auf den Rebuild — sie schreiben in dieselbe Referenztabelle.
         // Beide fangen intern alles ab und werfen nie.
         void rebuildReferenceIndex(refIndex).then(() => runStartupTests());
+        // Plugins (Teil 7.8): ihr start() (z. B. Altbestand heilen) — nicht abgewartet, Fehler nur im Log.
+        startePlugins();
     });
 }
 
@@ -376,6 +381,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         keyStore,
         networkBoundary,
         reseed,
+        startePlugins,
     } = await createHttpApplication({
         nodeEnv,
         localMode,
@@ -440,6 +446,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         disconnectData,
         runStartupTests,
         runStartupSuite,
+        startePlugins,
     };
 }
 

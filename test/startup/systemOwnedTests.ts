@@ -236,8 +236,15 @@ export class SystemOwnedTests {
             ['System-Kennel, fremder Mimic', systemKennel, foreign, false],
             ['System-Kennel, System-Mimic', systemKennel, system, true],
             ['eigener Kennel, fremder Mimic', ownedKennel, foreign, false],
-            ['eigener Kennel, Mimic des Besitzers', ownedKennel, { ownerId: 'UO', visibility: 'private' }, true],
-            ['eigener Kennel, Mimic eines Editors', ownedKennel, { ownerId: 'UE', visibility: 'private' }, true],
+            // B1 (Xata): adoptiert wird nur ein Mimic in eigener Hand des Kennel-Besitzers (bestaetigt) oder ein System-Mimic.
+            ['eigener Kennel, Mimic des Besitzers', ownedKennel, { ownerId: 'UO', besitzBestaetigtVon: 'UO', visibility: 'private' }, true],
+            ['eigener Kennel, unbestaetigter Mimic des Besitzers', ownedKennel, { ownerId: 'UO', visibility: 'private' }, false],
+            [
+                'eigener Kennel, Mimic eines Editors',
+                ownedKennel,
+                { ownerId: 'UE', besitzBestaetigtVon: 'UE', visibility: 'private' },
+                false,
+            ],
             ['eigener Kennel, System-Mimic', ownedKennel, system, true],
         ];
         for (const [label, policy, mimic, expected] of cases) {

@@ -5,6 +5,7 @@
 import { BASE_DOG_PREFIX, MimicDog, SerializedDog } from '@martinschmieschek/slopdogs-core/runtime';
 import type { DogVersionRefRow, IStore } from '../../store/IStore';
 import { aclOf, type AclEntity } from '../../mcp/auth/visibility';
+import { istNeuer } from '../../store/VersionsZeit';
 import type { BaseDogCacheClasses } from './BaseDogCacheClasses';
 
 /** Ein eigener Dog im Kennel: die Version, die laeuft, und die Rechte seines Lineage-Kopfes. */
@@ -50,7 +51,7 @@ export class KennelDogResolver {
         for (const row of [...serialized, ...mimics]) {
             const lineageId = row.cfgLineageId || row.lineageId || row.id;
             const existing = byLineage.get(lineageId);
-            if (!existing || KennelDogResolver.time(row) > KennelDogResolver.time(existing)) byLineage.set(lineageId, row);
+            if (!existing || istNeuer(row, existing)) byLineage.set(lineageId, row);
         }
         const heads = await this.headAcls([...byLineage.keys()]);
         const dogs = [...byLineage.entries()].map(([lineageId, row]) => ({
@@ -79,9 +80,5 @@ export class KennelDogResolver {
             if (row.lineageId && lineageIds.includes(row.lineageId)) out.set(row.lineageId, aclOf(row));
         }
         return out;
-    }
-
-    private static time(row: DogVersionRefRow): number {
-        return row.createdAt ? new Date(row.createdAt).getTime() : 0;
     }
 }

@@ -42,6 +42,13 @@ model Dog {
   // Teil 6 (H1): wer Besucher-Schluessel fuer diesen Kennel bestaetigt hat (User.id). Gilt nur, solange es der Besitzer
   // ist und nur an der Kopfversion; eigenes Anlegen/Speichern setzt es, jede Uebertragung leert es. Additiv.
   besucherSchluesselVon String?
+  // Teil 7.9: wer Besuchern das Schreiben in sein Drive fuer diesen Kennel freigegeben hat (User.id). Nur per Schalter des
+  // Besitzers (nie automatisch), gilt nur, solange es der Besitzer ist und nur an der Kopfversion; Uebertragung leert es.
+  besucherSchreibenVon  String?
+  // B1 (15.12.): wer diesen Kennel/Dog als eigenen bestaetigt hat (User.id). Gilt nur, solange es der Besitzer ist, und nur
+  // am Kopf. Anlegen und Speichern durch den Besitzer setzen es; Speichern durch andere und jede Uebertragung leeren es.
+  // null (Altbestand) = unbestaetigt: keine Verbindung, keine Ablage, kein besitzerDogs. Additiv.
+  besitzBestaetigtVon   String?
   createdAt            DateTime? @default(now())
   updatedAt            DateTime?
 
@@ -404,6 +411,14 @@ model UserVerbindung {
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?
   ungueltigSeit DateTime?                  // Anbieter nahm den Refresh-Token nicht mehr an (invalid_grant) — neu verbinden
+  // Teil 7.9: Schreiben im Kennel-Lauf. Stufe aus | nur_ich | auch_andere; Tageslimit fuer auch_andere (Besucher eigener
+  // Kennels) je Berliner Tag, atomar gezaehlt. Additiv: eine alte Zeile gilt als aus. Bytes passen in Int (Limit <= 1024 MiB).
+  schreibStufe        String  @default("aus")
+  schreibLimitDateien Int     @default(50)
+  schreibLimitMb      Int     @default(50)
+  schreibHeuteDateien Int     @default(0)
+  schreibHeuteBytes   Int     @default(0)
+  schreibTag          String?                   // YYYY-MM-DD Europe/Berlin des Zaehlerstands
 
   @@unique([userId, anbieter])
 }

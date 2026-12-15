@@ -121,6 +121,8 @@ const LISTEN_SPALTEN = {
     defaultQuery: true,
     resultCacheTtlSec: true,
     resultCacheInfinite: true,
+    // B1: die Besitz-Bestaetigung reist mit — sonst traegt ein Listeneintrag null, wo der Kopf den Besitzer traegt.
+    besitzBestaetigtVon: true,
 } as const;
 
 export class KennelKopfTabelle {

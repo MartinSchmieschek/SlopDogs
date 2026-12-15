@@ -10,7 +10,8 @@ import { AnmeldungenService } from '../../services/anmeldungen.service';
 import { ConfirmService } from '../../services/confirm.service';
 import { DateienService } from '../../services/dateien.service';
 import type { IDatei, IDateiFehler } from '../../models/datei.model';
-import type { IAnmeldungApiKey, IAnmeldungenAntwort } from '../../models/anmeldung.model';
+import type { IAnmeldungApiKey, IAnmeldungenAntwort, ISchreibStand, SchreibStufe } from '../../models/anmeldung.model';
+import { WRITE_LEVELS, WRITE_LIMIT, wholeIn, writeLimitProblem } from '../../utils/schreiben';
 import { NO_REQUIREMENTS, REVOKE_UNCONFIRMED, connectErrorText, connectGooglePath } from '../../utils/anmeldungen';
 import type { IUserKey } from '../../models/user-key.model';
 import { accountTabOf, visibleAccountTabs, type AccountTab } from '../../utils/account';
@@ -132,6 +133,24 @@ export class AccountComponent {
   readonly reqBusy = signal(false);
   /** Result of the Google round trip (`?verbunden=` / `?verbindungsfehler=`) or of disconnecting. */
   readonly reqNotice = signal<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  /** May kennel runs write into your Drive (GET/PUT /api/verbindungen/google): stored state and the form. */
+  readonly writeLevels = WRITE_LEVELS;
+  readonly writeLimit = WRITE_LIMIT;
+  readonly write = signal<ISchreibStand | null>(null);
+  readonly writeLevel = signal<SchreibStufe>('aus');
+  readonly writeFiles = signal('50');
+  readonly writeMb = signal('50');
+  readonly writeBusy = signal(false);
+  readonly writeNotice = signal<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  readonly writeLimitError = computed(() => (this.writeLevel() === 'auch_andere' ? writeLimitProblem(this.writeFiles(), this.writeMb()) : null));
+  readonly writeDirty = computed(() => {
+    const w = this.write();
+    if (!w?.verbunden) return false;
+    if (this.writeLevel() !== (w.schreibStufe ?? 'aus')) return true;
+    if (this.writeLevel() !== 'auch_andere') return false;
+    return this.writeFiles().trim() !== String(w.schreibLimitDateien ?? '') || this.writeMb().trim() !== String(w.schreibLimitMb ?? '');
+  });
 
   readonly files = signal<IDatei[]>([]);
   readonly filesState = signal<ListState>('idle');
@@ -416,6 +435,8 @@ export class AccountComponent {
       next: (r) => {
         this.req.set(r);
         this.reqState.set('ready');
+        if (r.google.verbindung?.verbunden) this.loadWriteLevel();
+        else this.write.set(null);
       },
       error: (err: HttpErrorResponse) => {
         if (err.status === 401) {
@@ -459,6 +480,51 @@ export class AccountComponent {
         this.reqNotice.set({ tone: 'error', text: err.error?.error_description ?? `Couldn't disconnect (${err.status || 'network'}).` });
       },
     });
+  }
+
+  /** The write level of your Google connection; a failure only hides the section. */
+  loadWriteLevel(): void {
+    this.anmeldungenApi.writeLevel().subscribe({
+      next: (w) => this.applyWriteLevel(w),
+      error: () => this.write.set(null),
+    });
+  }
+
+  saveWriteLevel(): void {
+    if (this.writeBusy() || !this.writeDirty() || this.writeLimitError()) return;
+    const level = this.writeLevel();
+    const input =
+      level === 'auch_andere'
+        ? {
+            schreibStufe: level,
+            schreibLimitDateien: wholeIn(this.writeFiles(), WRITE_LIMIT.files) ?? undefined,
+            schreibLimitMb: wholeIn(this.writeMb(), WRITE_LIMIT.mb) ?? undefined,
+          }
+        : { schreibStufe: level };
+    this.writeBusy.set(true);
+    this.writeNotice.set(null);
+    this.anmeldungenApi.setWriteLevel(input).subscribe({
+      next: (w) => {
+        this.writeBusy.set(false);
+        this.applyWriteLevel(w);
+        this.writeNotice.set({ tone: 'ok', text: 'Saved.' });
+      },
+      error: (err: HttpErrorResponse) => {
+        this.writeBusy.set(false);
+        if (err.status === 401) {
+          void this.router.navigate(['/login'], { queryParams: { returnTo: '/account?tab=keys' } });
+          return;
+        }
+        this.writeNotice.set({ tone: 'error', text: err.error?.error_description ?? `Couldn't save (${err.status || 'network'}).` });
+      },
+    });
+  }
+
+  private applyWriteLevel(w: ISchreibStand): void {
+    this.write.set(w.verbunden ? w : null);
+    this.writeLevel.set(w.schreibStufe ?? 'aus');
+    this.writeFiles.set(String(w.schreibLimitDateien ?? 50));
+    this.writeMb.set(String(w.schreibLimitMb ?? 50));
   }
 
   /** Opens the key form for a requirement: another key when some exist, else the first one. */

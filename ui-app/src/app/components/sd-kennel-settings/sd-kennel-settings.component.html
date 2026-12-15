@@ -85,6 +85,15 @@
         (visibilityChange)="visibilityChange.emit($event)" />
     </section>
 
+    @if (ownershipNeedsConfirm()) {
+      <section class="grp">
+        <h2 class="sd-h2 cap">Not yet accepted as yours</h2>
+        <p class="sd-small warn" role="status">This kennel was handed to you, changed by an editor, or predates this check. Until you accept it, your Google connection and visitor writing stay off here. Accepting first lists which of your dogs come along — if someone else gave it to you, check them.</p>
+        <p><button type="button" class="sd-btn sd-btn--sm" [disabled]="confirmingOwnership()" [attr.aria-busy]="confirmingOwnership()"
+          (click)="confirmOwnership()">{{ confirmingOwnership() ? 'Accepting…' : 'Accept kennel and my dogs in it' }}</button></p>
+      </section>
+    }
+
     @if (own() && kennel()?.ownerId) {
       <section class="grp">
         <h2 class="sd-h2 cap">Visitor keys</h2>
@@ -94,6 +103,22 @@
             (click)="confirmVisitorKeys()">{{ confirmingKeys() ? 'Confirming…' : 'Allow my visitor keys here' }}</button></p>
         } @else if (keysConfirmed()) {
           <p class="sd-small sd-muted">Your keys shared with visitors may be used in this kennel. To stop, set the key to Only me under Keys &amp; connections.</p>
+        }
+      </section>
+
+      <section class="grp">
+        <h2 class="sd-h2 cap">Visitors writing to your Drive</h2>
+        <label class="sd-small write-switch">
+          <input type="checkbox" [checked]="writeAllowed()" [disabled]="switchingWrite()" [attr.aria-busy]="switchingWrite()"
+            (change)="setVisitorsWrite($any($event.target).checked)" />
+          Visitors may write to my Drive
+        </label>
+        <p class="sd-small sd-muted">Anyone running this kennel — even anonymous — may save files through its base dogs into SlopDogs/{{ lineage() }} in your Google Drive, up to your daily limit. Only dogs you own: while a dog of someone else (an editor's too) is in this kennel, visitors write nothing — its author could change it at any time. Nothing is deleted or shared. Transferring the kennel turns this off.</p>
+        @if (ownWriteLoaded() && ownWriteLevel() !== 'auch_andere') {
+          <p class="sd-small warn" role="status">
+            @if (!ownConnected()) { {{ writeAllowed() ? 'No effect yet' : 'Note' }}: visitors only write once you connect Google under Keys &amp; connections and set its write level to Also others. }
+            @else { {{ writeAllowed() ? 'No effect yet' : 'Note' }}: your Google connection's write level is {{ ownWriteLevel() === 'nur_ich' ? 'Only me' : 'Off' }} — visitors only write when it is Also others (Keys &amp; connections). }
+          </p>
         }
       </section>
     }

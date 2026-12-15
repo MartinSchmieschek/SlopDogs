@@ -52,13 +52,20 @@ export interface AclEntity {
     viewers?: string[] | string | null;
     runners?: string[] | string | null;
     frozen?: boolean | number | null;
+    /**
+     * B1 (15.12.): wer die Entitaet als eigene bestaetigt hat (User.id). Gilt nur, solange es der Besitzer ist
+     * (services/dogAccess.ts, BesitzBestaetigung); lebt wie die ACL am Kopf. Fehlt es oder ist es null: unbestaetigt.
+     */
+    besitzBestaetigtVon?: string | null;
 }
 
 /**
  * Die Spalten, die eine Zeile zur Rechte-Entitaet machen. Sie leben auf der Zeile, nicht im
- * serializedDogConfig — und die Kopfversion einer Lineage ist die, die zaehlt.
+ * serializedDogConfig — und die Kopfversion einer Lineage ist die, die zaehlt. Ausnahme `besitzBestaetigtVon`: das
+ * Kopf-Overlay (withHeadAcl) laesst jeder Zeile ihren eigenen Wert — eine alte Version (Pin, `?version=`) traegt nur
+ * die Bestaetigung ihres eigenen Inhalts, nie die ihres Kopfes (B1, Xata).
  */
-export const ACL_FIELDS = ['visibility', 'ownerId', 'editors', 'viewers', 'runners', 'frozen'] as const;
+export const ACL_FIELDS = ['visibility', 'ownerId', 'editors', 'viewers', 'runners', 'frozen', 'besitzBestaetigtVon'] as const;
 
 /** Die ACL-Spalten einer Zeile (undefined bleibt weg). */
 export function aclOf(row: any): AclEntity {

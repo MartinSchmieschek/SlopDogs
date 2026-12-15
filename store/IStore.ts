@@ -44,6 +44,8 @@ export interface MimicHeadRow {
     viewers: string | null;
     runners: string | null;
     frozen: boolean;
+    /** B1: die Besitz-Bestaetigung der Kopfzeile — ohne sie ist ein adoptierter Mimic fremde Hand (services/dogAccess.ts). */
+    besitzBestaetigtVon?: string | null;
 }
 
 /**

@@ -63,6 +63,15 @@ export class SecurityHeaders {
         (res.locals ??= {}).kennelOutput = true; // Test-Doubles tragen kein locals
     }
 
+    /**
+     * Vom Lauf-Handler (Teil 7): diese Antwort ist eine Datei aus einem Kennel. Ihre CSP setzt die Datei-Auslieferung streng
+     * (`sandbox`, Downloads mit `default-src 'none'`, DateiTypRegel) — sie bleibt, statt durch die Kennel-Sandbox (mit
+     * Skript, Formularen, Popups) ersetzt zu werden. Einbetten wie /f/ nur von eigenen Seiten, auch unter `/k/`.
+     */
+    static markDateiAusgabe(res: Response): void {
+        (res.locals ??= {}).dateiAusgabe = true;
+    }
+
     /** Vom Handler, nachdem er den Kennel aufgeloest hat: diese Antwort ist eine vertraute Seite, ohne Sandbox. */
     static trustKennelPage(res: Response): void {
         (res.locals ??= {}).kennelPageTrusted = true;
@@ -103,6 +112,14 @@ export class SecurityHeaders {
         if (res.headersSent) return;
         const raw = res.getHeader(CSP);
         const existing = Array.isArray(raw) ? raw.join('; ') : raw === undefined ? undefined : String(raw);
+        if (res.locals.dateiAusgabe === true) {
+            // Datei-Ausgabe (Teil 7): die strenge CSP der Route bleibt; fehlt sie, gilt `sandbox` ohne jede Erlaubnis.
+            let policy = SecurityHeaders.mergeCsp(existing, 'sandbox', false);
+            policy = SecurityHeaders.mergeCsp(policy, SecurityHeaders.FRAME_ANCESTORS, false);
+            res.setHeader(CSP, policy);
+            if (res.getHeader('X-Frame-Options') === undefined) res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+            return;
+        }
         if (kennelPath) {
             // Vertraut nur unter /k/ selbst; die Markierung setzt der Handler nach dem Aufloesen des Kennels.
             if (res.locals.kennelPageTrusted === true) return;

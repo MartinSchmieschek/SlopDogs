@@ -75,6 +75,7 @@ class RuntimeHealth {
         return {
             pots: stats.pots,
             sources: stats.sources,
+            fileSources: stats.fileSources,
             rejected429SinceBoot: stats.rejected429SinceBoot,
             rejected503SinceBoot: stats.rejected503SinceBoot,
         };

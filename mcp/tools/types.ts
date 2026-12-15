@@ -20,7 +20,7 @@ import type { ServerVersion } from '../../services/ServerVersion';
 import type { PendingAdmission, RunGates } from '../../server-app/runAdmission';
 import type { AnmeldungsKatalog } from '../../services/anmeldungen/AnmeldungsKatalog';
 import type { GoogleVerbindungen } from '../../services/verbindungen/GoogleVerbindungen';
-import type { DriveDateien } from '../../services/dateien/DriveDateien';
+import type { PluginRegistry } from '../../services/plugins/PluginRegistry';
 
 export interface BaseDogInfo {
     id: string;
@@ -89,8 +89,11 @@ export interface ToolDeps {
      * list_keys („verlangt von“, offene Anforderungen, Verbindungs-Status). Ohne (Tests): list_keys wie vorher.
      */
     anmeldungen?: { katalog: AnmeldungsKatalog; google: GoogleVerbindungen };
-    /** Dateien im eigenen Drive (dateien_*): derselbe Dienst wie /api/dateien. Ohne (Tests): dateien_unavailable. */
-    dateien?: DriveDateien;
+    /**
+     * Plugins der Config (Teil 7.8): ihre Werkzeuge haengen MCP und Actions an (mcp/tools/plugins.ts), ihre Textabschnitte
+     * stehen in skill.md. Ohne (Tests, Config ohne Plugin): keine Plugin-Werkzeuge, Abschnitte fallen weg.
+     */
+    plugins?: PluginRegistry;
     /** Eigene Seiten: get_my_pages/set_my_pages — derselbe Dienst wie /api/my-pages. Ohne (Tests): my_pages_unavailable. */
     myPages?: MyPagesService;
     /**

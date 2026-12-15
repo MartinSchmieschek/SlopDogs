@@ -1,7 +1,7 @@
 // The KennelRunHandler — the huntmaster who unleashes the hounds.
 // Vome speaks: to cosmic madness laws submit — the waves obey the dependency graph.
 import type { Request, Response } from 'express';
-import { type ICacheHandler } from '@martinschmieschek/slopdogs-core';
+import { DateiErgebnis, ausgabeVon, type DateiAusgabeDeklaration, type ICacheHandler } from '@martinschmieschek/slopdogs-core';
 import {
     SerializedDog,
     MimicDog,
@@ -12,6 +12,8 @@ import {
     type VmGlobalCapabilityContext,
     isRuntimeLogVerbose,
     publicKennelPath,
+    type IAblageAnbieter,
+    type IFreigabenAnbieter,
 } from '@martinschmieschek/slopdogs-core/runtime';
 import { FIXED_TOP_LEVEL } from './spaRouteConstants';
 import { API_ROUTE, LEGACY_ROUTE, PUBLIC_ROUTE } from './routeTable';
@@ -38,6 +40,7 @@ import { ResultCacheTtl, type ResultCacheTtlValue } from '../../services/kennelC
 import { ResultCacheAdvice, type ResultCacheOwnerNotes } from '../../services/kennelCache/ResultCacheAdvice';
 import type { GoogleVerbindungen, LaufVerbindungsAnbieter } from '../../services/verbindungen/GoogleVerbindungen';
 import type { BaseDogSchluessel, LaufSchluesselAnbieter } from '../../services/schluessel/BaseDogSchluessel';
+import { DateiAuslieferung } from '../../services/dateiAusgabe/DateiAuslieferung';
 
 /** Lead-Yield mit { snapshot, live } — Lobby-Konvention fuer den Socket-Dog. */
 function isLobbyLeadShape(v: any): boolean {
@@ -100,6 +103,66 @@ export interface IKennelRunDeps {
      * des Kennel-Besitzers. Ohne: jeder Base-Dog bekommt `schluessel() === null`.
      */
     schluessel?: BaseDogSchluessel;
+    /**
+     * Andockstelle fuer Freigabe-Tabelle und Kennel-Ablage (Teil 7, core 0.3.7) — gebaut von dem, der sie stellt (Plugin
+     * des Datei-Pakets). Ohne: jeder Base-Dog bekommt `freigabe() === null` und `ablage() === null`.
+     */
+    laufErweiterungen?: KennelLaufErweiterungen;
+}
+
+/** Was eine Freigabe-Tabelle fuer einen Lauf erfaehrt. */
+export interface FreigabenLaufKontext {
+    /** Der Ausfuehrende (echte Nutzer-ID), sonst null (anonym, Super-User ohne Nutzer). */
+    nutzerId: string | null;
+    /** Endet mit dem Lauf: ein Anbieter, der Zustand haelt, gibt ihn hier frei und antwortet danach nicht mehr. */
+    laufEnde: AbortSignal;
+}
+
+/**
+ * Was eine Ablage fuer einen Lauf erfaehrt (Teil 7.9). Gefragt wird erst, wenn ein Dog `kontext.ablage()` ruft — dann sind
+ * alle Dogs des Laufs geladen und `eigeneDogs` ist endgueltig.
+ */
+export interface AblageLaufKontext {
+    /** Die Lineage des Kennels (stabil ueber Versionen) — Ordner `SlopDogs/<kennelId>`. */
+    kennelId: string;
+    /** Der Ausfuehrende (echte Nutzer-ID), sonst null. */
+    nutzerId: string | null;
+    /** Der Besitzer des Kennels, sonst null (System-Kennel). */
+    besitzerId: string | null;
+    /** Hat der Besitzer den Kennel fuer schreibende Besucher bestaetigt (`besucherSchreibenVon` = Besitzer)? */
+    besucherSchreibenBestaetigt: boolean;
+    /** DogRunPolicy.verbindungenErlaubt: der Ausfuehrende hat den Kennel in der Hand und alle Nicht-Base-Dogs sind von ihm. */
+    eigeneDogs: boolean;
+    /**
+     * DogRunPolicy.besitzerDogs (M1): alle Nicht-Base-Dogs des Laufs gehoeren dem Kennel-Besitzer. Ohne das schreibt kein
+     * Besucher ins Drive des Besitzers (`auch_andere`) — ein fremder Dog-Autor (auch ein Editor) koennte seinen Dog nach
+     * der Freigabe aendern, und Dogs laufen in ihrer neuesten Version.
+     */
+    besitzerDogs: boolean;
+    /** Laeuft die Kopfversion der Lineage (kein `?version=` auf eine alte)? */
+    kopfVersion: boolean;
+    /** Endet mit dem Lauf: eine danach noch gehaltene Ablage soll nicht mehr schreiben. */
+    laufEnde: AbortSignal;
+}
+
+/** Die Andockstelle (Teil 7): je Lauf ein Anbieter fuer Freigaben und einer fuer die Ablage, oder null. */
+export interface KennelLaufErweiterungen {
+    freigaben?(ctx: FreigabenLaufKontext): IFreigabenAnbieter | null;
+    ablage?(ctx: AblageLaufKontext): IAblageAnbieter | null;
+}
+
+/** Wie ein Lauf ausserhalb der Quelle laeuft (Teil 7). */
+export interface KennelLaufOptionen {
+    /**
+     * Die rohen Query-Werte (Gross/Klein wie gesendet, Schluessel klein) fuer `kontext.rohParameter` — siehe rohQueryVon.
+     * Ohne: kein Base-Dog bekommt rohe Werte (null).
+     */
+    rohQuery?: Readonly<Record<string, string>> | null;
+    /**
+     * Der Aufrufer liefert ein Datei-Ergebnis des Leads selbst aus (GET/HEAD /k/) und verwirft es danach. Ohne: runKennel
+     * verwirft jede Datei gleich nach dem Lauf (Strom abgebrochen, Quelle freigegeben) — in Waves und JSON steht nur die Sicht.
+     */
+    dateiAusliefern?: boolean;
 }
 
 /** Die Auskunft ueber den Ergebnis-Cache: TTL, Klasse und fuer den Besitzer Herabstufung und Hinweis. */
@@ -113,10 +176,21 @@ interface LeadRunPlan {
     config: IKennelConfig;
     access: Access;
     query: Record<string, string>;
+    /** Die rohe Query fuer `kontext.rohParameter` (rohQueryVon). */
+    rohQuery: Record<string, string>;
     body: unknown;
     source: KennelCallSource;
     pot: 'public' | 'heavy';
+    /** HEAD /k/ auf einen Kennel mit Datei-Lead: laeuft wie GET, ohne Rumpf. */
+    head?: boolean;
 }
+
+/** Ein Kennel unter der ID eines System-Kennels, der jemandem gehoert (Altbestand vor der Sperre, M2): /k/ liefert ihn nicht. */
+const SYSTEM_KENNEL_GESPERRT = {
+    error: 'system_kennel_blocked',
+    message:
+        'This address belongs to a system kennel of this server; the kennel stored under it is not served. A maintainer has to resolve it.',
+} as const;
 
 /** Ein Besucher ohne Login — die Landing laeuft immer so (P5), unabhaengig vom Request-Kontext. */
 const ANONYMOUS: AuthCtx = { user: null, isSuperUser: false };
@@ -153,6 +227,47 @@ export class KennelRunHandler {
     /** Die API-Schluessel fuer Base-Dogs (Teil 6) — createHttpApplication setzt sie ueber die Deps, Tests hier. */
     useSchluessel(schluessel: BaseDogSchluessel | undefined): void {
         this.deps.schluessel = schluessel;
+    }
+
+    /** Freigabe-Tabelle und Ablage fuer Base-Dogs (Teil 7) — vom Plugin des Datei-Pakets, Tests hier. */
+    useLaufErweiterungen(erweiterungen: KennelLaufErweiterungen | undefined): void {
+        this.deps.laufErweiterungen = erweiterungen;
+    }
+
+    /**
+     * Die rohe Query fuer `kontext.rohParameter` (Teil 7): wie mergeQueryParams (Defaults, dann die Anfrage; Schluessel klein,
+     * damit ein Dog dieselben Namen liest wie beim QueryRetriever), aber die WERTE unveraendert — IDs wie `?datei=` sind
+     * gross/klein-empfindlich. Nur Text: eine Liste (`?a=1&a=2`) gibt ihren ersten Text, Objekte fallen weg.
+     */
+    static rohQueryVon(
+        defaults: Record<string, unknown> | undefined,
+        reqQuery: Record<string, unknown> | undefined,
+    ): Record<string, string> {
+        const out: Record<string, string> = Object.create(null) as Record<string, string>;
+        const nimm = (key: string, raw: unknown) => {
+            const wert = Array.isArray(raw) ? raw.find((v) => typeof v === 'string') : raw;
+            if (typeof wert === 'string') out[key.toLowerCase()] = wert;
+            else if (typeof wert === 'number' || typeof wert === 'boolean') out[key.toLowerCase()] = String(wert);
+        };
+        for (const [k, v] of Object.entries(defaults ?? {})) nimm(k, v);
+        for (const [k, v] of Object.entries(reqQuery ?? {})) nimm(k, v);
+        return out;
+    }
+
+    /** rohQueryVon mit den Defaults des Kennels — fuer Aufrufer ohne Klassen-Import (MCP-Werkzeuge). */
+    rohQueryFuer(config: IKennelConfig, reqQuery: Record<string, unknown> | undefined): Record<string, string> {
+        return KennelRunHandler.rohQueryVon(config.defaultQuery, reqQuery);
+    }
+
+    /**
+     * Die Datei-Ausgabe, die der Lead-Base-Dog an seiner Klasse deklariert (`static ausgabe`, core 0.3.7) — ohne Lauf. Nur
+     * Base-Dogs (`base:<Klasse>`): Sandbox-Leads erkennt man erst am Ergebnis.
+     */
+    ausgabeDesLeads(config: IKennelConfig): DateiAusgabeDeklaration | null {
+        const lead = config.dogIds?.[0];
+        if (typeof lead !== 'string' || !lead.startsWith('base:')) return null;
+        const klasse = this.deps.baseDogsMap.get(lead.slice('base:'.length));
+        return klasse ? ausgabeVon(klasse) : null;
     }
 
     /**
@@ -217,11 +332,34 @@ export class KennelRunHandler {
 
     // --- Public helpers (used by KennelSwaggerHandler and KennelBundleHandler) ---
 
-    /** Fetch a kennel config, optionally a specific version. */
-    public async loadKennelConfig(id: string, versionOverride?: string): Promise<IKennelConfig | null> {
-        const lookupId = versionOverride || id;
-        const result = await this.deps.kennelsController.getById(lookupId);
+    /**
+     * Ein Kennel, wahlweise in einer bestimmten Version (`?version=`). B6: die Version gilt nur, wenn sie zur Lineage der
+     * Pfad-ID gehoert — sonst null (404). Ohne die Pruefung lieferte `/k/<a>?version=<Version von b>` den Kennel b unter
+     * der Adresse von a aus (fremder Inhalt unter fremder Adresse, auch fuer openapi.json, docs und Bundles). Ein
+     * `?version=` ohne Text (Liste, Objekt) ist keine Version: null.
+     */
+    public async loadKennelConfig(id: string, versionOverride?: unknown): Promise<IKennelConfig | null> {
+        const ohneVersion = versionOverride === undefined || versionOverride === null || versionOverride === '';
+        if (!ohneVersion && typeof versionOverride !== 'string') return null;
+        const version = ohneVersion ? null : (versionOverride as string);
+        const config = await this.kennelNach(version ?? id);
+        if (!config || version === null) return config;
+        const lineage = KennelRunHandler.lineageVon(config);
+        if (lineage === id) return config;
+        // Die Pfad-ID kann selbst eine Versions-ID sein: dann zaehlt ihre Lineage.
+        const pfad = await this.kennelNach(id);
+        return pfad && KennelRunHandler.lineageVon(pfad) === lineage ? config : null;
+    }
+
+    private async kennelNach(id: string): Promise<IKennelConfig | null> {
+        const result = await this.deps.kennelsController.getById(id);
         return result.ok && result.data ? result.data : null;
+    }
+
+    /** Die Lineage eines Kennels (dieselbe Regel wie isHeadVersion): lineageId, sonst die eigene ID. */
+    static lineageVon(config: IKennelConfig): string {
+        const lineage = (config as { lineageId?: unknown }).lineageId;
+        return typeof lineage === 'string' && lineage ? lineage : config.id;
     }
 
     /** Merge default + request query params (all lowercased). */
@@ -271,10 +409,14 @@ export class KennelRunHandler {
         }
         const ticket = lookup.state === 'off' ? null : lookup.ticket;
         try {
-            const waves = await this.runKennel(config, merged, config.defaultBody, undefined, undefined, attribution);
+            const waves = await this.runKennel(config, merged, config.defaultBody, undefined, undefined, attribution, {
+                rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, query),
+            });
             if (ticket) await ticket.settle(waves, leadRef);
             const outcome = LeadOutcome.of(waves, leadRef);
             if (outcome.status !== 'ok') return null;
+            // Eine Datei liefert die Landing nicht aus (runKennel hat sie verworfen): nur ihre Sicht.
+            if (outcome.datei) return outcome.datei.toJSON();
             return KeyRunState.forResult(waves).scrubValue(outcome.result);
         } finally {
             ticket?.abandon();
@@ -297,6 +439,7 @@ export class KennelRunHandler {
      *   10000ms default. Run-Time-Param (Welle 12 Korrektur) -- nicht in IKennelConfig.
      * @param attribution Wer den Lauf ausgeloest hat (P4). Jeder begonnene Lauf wird genau einmal
      *   gezaehlt — im finally, synchron, ohne DB; ein Lauf ohne Quelle zaehlt als `unknown`.
+     * @param lauf Teil 7: rohe Query fuer `kontext.rohParameter` und ob der Aufrufer ein Datei-Ergebnis selbst ausliefert.
      */
     public async runKennel(
         config: IKennelConfig,
@@ -305,6 +448,7 @@ export class KennelRunHandler {
         capabilityCtx?: VmGlobalCapabilityContext,
         vmTimeoutMs?: number,
         attribution?: KennelRunAttribution,
+        lauf?: KennelLaufOptionen,
     ): Promise<Waves> {
         const lineageId = (config as any).lineageId || config.id; // dieselbe Regel wie createMimicAdopter
         const source: KennelCallSource = attribution?.source ?? 'unknown';
@@ -322,6 +466,12 @@ export class KennelRunHandler {
         const trace = new KennelRunTrace();
         let laufAnbieter: LaufVerbindungsAnbieter | null = null;
         let laufSchluessel: LaufSchluesselAnbieter | null = null;
+        // Teil 7: Freigabe- und Ablage-Anbieter gelten nur in ihrem Lauf; Datei-Ergebnisse, die keiner ausliefert, gehen weg.
+        const laufEnde = new AbortController();
+        let season: Awaited<ReturnType<KennelRun['run']>> | null = null;
+        // Die Dogs des Laufs, sobald gefuellt — auch wenn der Lauf danach scheitert, gibt das finally ihre Dateien frei (N7).
+        let laufDogs: readonly unknown[] = [];
+        let behalten: DateiErgebnis | null = null;
         try {
             const policy = new DogRunPolicy(config, capabilityCtx);
             const mimicAdopter = await this.createMimicAdopter(config, policy);
@@ -362,9 +512,14 @@ export class KennelRunHandler {
                       run: keyRun,
                   })
                 : null;
+            const ausfuehrender = KennelRunHandler.ausfuehrenderNutzer(capabilityCtx);
             kennelRun.setBaseDogLaufOptionen({
                 verbindungen: laufAnbieter,
                 schluessel: laufSchluessel,
+                // Teil 7: rohe Query-Werte, Freigabe-Tabelle und Ablage (Andockstelle laufErweiterungen).
+                rohQuery: lauf?.rohQuery ?? null,
+                freigaben: this.deps.laufErweiterungen?.freigaben?.({ nutzerId: ausfuehrender, laufEnde: laufEnde.signal }) ?? null,
+                ablage: this.ablageFuerLauf(config, lineageId, ausfuehrender, policy, laufEnde.signal),
                 beiPersoenlich: (grund) => keyRun.notePersonalUse(grund),
             });
             if (typeof vmTimeoutMs === 'number' && vmTimeoutMs > 0) {
@@ -391,7 +546,11 @@ export class KennelRunHandler {
                     });
                 },
             });
-            const season = await kennelRun.run();
+            // Wie kennelRun.run(), aber in zwei Schritten: die gefuellten Dogs (auch Auto-Mimics, fillKennel ergaenzt die
+            // Liste selbst) bleiben greifbar, wenn runSeason wirft — ein Base-Dog kann dann schon eine Datei halten.
+            const gefuellt = await kennelRun.fillKennel();
+            laufDogs = gefuellt;
+            season = await kennelRun.runSeason(gefuellt);
             trace.noteChangedMimics(await this.persistNewMimics(config, season.exhausted, policy));
             // Pass config so onLeadDependencyPath is annotated — the lead-trail must be visible.
             // P4c: jeder im Lauf benutzte Schluessel-Wert faellt hier aus result, error und vmContext;
@@ -406,6 +565,7 @@ export class KennelRunHandler {
             const outcome = LeadOutcome.fromRun(waves, season, config.dogIds?.[0]);
             LeadOutcome.attach(waves, outcome);
             leadFailed = outcome.failed;
+            if (lauf?.dateiAusliefern === true) behalten = outcome.datei;
             return waves;
         } catch (err) {
             leadFailed = true; // "Nothing to harvest" oder Infrastruktur
@@ -414,6 +574,8 @@ export class KennelRunHandler {
             // Verbindungen gelten nur in ihrem Lauf: eine irgendwo festgehaltene wirft ab hier.
             laufAnbieter?.schliesse();
             laufSchluessel?.schliesse();
+            laufEnde.abort();
+            KennelRunHandler.verwirfDateien([...laufDogs, ...(season?.exhausted ?? [])], behalten);
             Watchpost.shared?.runEnded(watchToken);
             // genau ein record je begonnenem Lauf — ausser fuer die Doku (openapi.json, D8): sie ist keine Nutzung.
             if (counted) this.deps.callCounter.record(lineageId, source, leadFailed);
@@ -427,6 +589,68 @@ export class KennelRunHandler {
                 after: memSnapshot(),
             });
         }
+    }
+
+    /**
+     * Jedes Datei-Ergebnis eines Laufs, das keiner ausliefert, wird verworfen (Teil 7): ein Strom abgebrochen, eine Quelle
+     * freigegeben. Bleibt nur `behalten` (das Lead-Ergebnis, das GET/HEAD /k/ gleich ausliefert). Die Instanzen bleiben in
+     * den Waves — im JSON steht ohnehin nur ihre Sicht.
+     */
+    private static verwirfDateien(dogs: readonly unknown[], behalten: DateiErgebnis | null): void {
+        for (const dog of new Set(dogs)) {
+            let collected: unknown;
+            try {
+                collected = (dog as { collected?: unknown } | null)?.collected;
+            } catch {
+                continue;
+            }
+            if (collected instanceof DateiErgebnis && collected !== behalten) collected.verwerfe();
+        }
+    }
+
+    /**
+     * Die Ablage eines Laufs (Teil 7.9) ueber die Andockstelle — erst gefragt, wenn ein Dog `kontext.ablage()` ruft: dann
+     * sind alle Dogs geladen und die Regel „alle Nicht-Base-Dogs vom Ausfuehrenden“ (DogRunPolicy.verbindungenErlaubt) ist
+     * endgueltig. Die Kopf-Pruefung kostet eine Abfrage und laeuft deshalb auch erst dann, einmal je Lauf.
+     */
+    private ablageFuerLauf(
+        config: IKennelConfig,
+        lineageId: string,
+        nutzerId: string | null,
+        policy: DogRunPolicy,
+        laufEnde: AbortSignal,
+    ): IAblageAnbieter | null {
+        const erweiterungen = this.deps.laufErweiterungen;
+        if (!erweiterungen?.ablage) return null;
+        const besitzerId = KennelRunHandler.kennelBesitzer(config);
+        // Das Feld kommt mit dem Kennel-Schema der Schreib-Stufen; bis dahin fehlt es und keiner ist bestaetigt.
+        const bestaetigt = (config as { besucherSchreibenVon?: unknown }).besucherSchreibenVon;
+        let anbieter: Promise<IAblageAnbieter | null> | null = null;
+        const anbieterHolen = (): Promise<IAblageAnbieter | null> => {
+            anbieter ??= (async () => {
+                const kopfVersion = await this.deps.kennelsController.isHeadVersion(config);
+                return (
+                    erweiterungen.ablage?.({
+                        kennelId: lineageId,
+                        nutzerId,
+                        besitzerId,
+                        besucherSchreibenBestaetigt: !!besitzerId && bestaetigt === besitzerId,
+                        eigeneDogs: policy.verbindungenErlaubt(),
+                        besitzerDogs: policy.besitzerDogs(),
+                        kopfVersion,
+                        laufEnde,
+                    }) ?? null
+                );
+            })();
+            return anbieter;
+        };
+        return {
+            ablage: async (anfrage) => {
+                if (laufEnde.aborted) return null;
+                const a = await anbieterHolen();
+                return a ? a.ablage(anfrage) : null;
+            },
+        };
     }
 
     /**
@@ -502,7 +726,8 @@ export class KennelRunHandler {
             // If nothing is remembered, fall back to the newest match overall.
             const rememberedCands = candidates.filter((c) => memory.has(c.lineageId));
             const pool = rememberedCands.length > 0 ? rememberedCands : candidates;
-            pool.sort((a, b) => b.createdAt - a.createdAt);
+            // Gleichstand: die groessere Versions-id — wie jede Kopfwahl (store/VersionsZeit.ts).
+            pool.sort((a, b) => b.createdAt - a.createdAt || (a.versionId < b.versionId ? 1 : a.versionId > b.versionId ? -1 : 0));
             // Die Konfig nur fuer den Sieger; verschwand seine Zeile seit der Kopfwahl, ist der naechste dran.
             for (const winner of pool) {
                 const cfg = await winner.loadCfg();
@@ -512,7 +737,14 @@ export class KennelRunHandler {
                     id: cfg.id ?? winner.versionId,
                     lineageId: winner.lineageId,
                 };
-                return policy.instantiate(mimicCfg, winner.versionId, winner.acl, winner.lineageId) as MimicDog<unknown>;
+                // Der Sieger ist die Kopfzeile seiner Lineage: ihre Bestaetigung ist die der laufenden Zeile.
+                return policy.instantiate(
+                    mimicCfg,
+                    winner.versionId,
+                    winner.acl,
+                    winner.lineageId,
+                    winner.acl.besitzBestaetigtVon,
+                ) as MimicDog<unknown>;
             }
             return null;
         };
@@ -677,6 +909,12 @@ export class KennelRunHandler {
      */
     private async serveLead(req: Request, res: Response, plan: LeadRunPlan): Promise<void> {
         const leadRef = plan.config.dogIds?.[0];
+        // Punkt 7: fehlt der Lead-Base-Dog in der Config (Paket nicht installiert), gibt es nichts zu laufen — 404 ohne Lauf.
+        const fehlt = this.fehlenderLeadBaseDog(plan.config);
+        if (fehlt) {
+            KennelRunHandler.sendeDogNichtDa(res, fehlt, plan.access);
+            return;
+        }
         const lookup = await this.lookupResult({
             config: plan.config,
             ctx: req.ctx,
@@ -694,17 +932,85 @@ export class KennelRunHandler {
             return;
         }
         const ticket = lookup.state === 'off' ? null : lookup.ticket;
+        // B2 (Xata): der Platz gilt bis zum Ende des Laufs — auch wenn der Aufrufer auflegt (Lease gibt idempotent frei).
+        let platz: (() => void) | null = null;
         try {
-            if (!(await this.admitRun(req, res, plan.pot))) return;
+            // B2: ein Datei-Lauf (/k/, Datei-Lead plus hoechstens Query/Body) geht in den Datei-Topf mit eigener Sperre je Quelle.
+            platz = await this.admitRun(req, res, plan.pot, plan.source === 'public' && this.istDateiLauf(plan.config));
+            if (!platz) return;
             if (ticket) res.setHeader('X-SlopDogs-Cache', lookup.state);
-            const waves = await this.runKennel(plan.config, plan.query, plan.body, this.toCapabilityCtx(req.ctx), undefined, {
-                source: plan.source,
-            });
+            // Teil 7: nur /k/ liefert Dateien aus; /execute zeigt (wie MCP) nur ihre Sicht.
+            const ausliefern = plan.source === 'public';
+            let waves: Waves;
+            try {
+                waves = await this.runKennel(
+                    plan.config,
+                    plan.query,
+                    plan.body,
+                    this.toCapabilityCtx(req.ctx),
+                    undefined,
+                    { source: plan.source },
+                    { rohQuery: plan.rohQuery, dateiAusliefern: ausliefern },
+                );
+            } catch (err) {
+                // Punkt 7: kein Dog bereit, und der Kennel nennt Base-Dogs, die diese Config nicht hat — die fehlen, nicht der
+                // Server: 404 dog_unavailable statt 500.
+                const fehlende = this.fehlendeBaseDogs(plan.config);
+                if (fehlende.length > 0 && KennelRunHandler.nichtsZuErnten(err)) {
+                    KennelRunHandler.sendeDogNichtDa(res, fehlende[0], plan.access);
+                    return;
+                }
+                throw err;
+            }
+            const datei = ausliefern ? LeadOutcome.of(waves, leadRef).datei : null;
+            if (datei) {
+                // Erst das Tor (es legt keine Datei ab) — Wartende auf denselben Schluessel laufen dann selbst, statt auf das
+                // Ende eines Downloads zu warten.
+                if (ticket) await ticket.settle(waves, leadRef);
+                // Der Lauf ist fertig: Platz und Gleichzeitigkeit der Quelle zurueck, BEVOR die Quelle laedt (`quelle.lade` erst in
+                // der Auslieferung, z. B. der erste Abruf bei Google) und die Datei stroemt — eine haengende Quelle oder ein
+                // langsamer Download hielte sonst einen Lauf-Platz. Das Lauf-Kontingent zaehlt weiter je Aufruf (beim Zulassen
+                // abgebucht).
+                platz();
+                await this.sendDatei(req, res, waves, datei, plan);
+                return;
+            }
             this.sendLeadOutcome(req, res, waves, leadRef!, plan.access);
             if (ticket) await ticket.settle(waves, leadRef);
         } finally {
+            platz?.();
             ticket?.abandon();
         }
+    }
+
+    /**
+     * Ein Datei-Ergebnis als Antwort (Teil 7, DateiAuslieferung). Hat der Lauf Schluessel benutzt, wird die Datei auf deren
+     * Werte geprueft (Treffer: 502 bzw. Abbruch). Cache-Control: siehe dateiOeffentlich.
+     */
+    private async sendDatei(req: Request, res: Response, waves: Waves, datei: DateiErgebnis, plan: LeadRunPlan): Promise<void> {
+        const run = KeyRunState.forResult(waves);
+        const oeffentlich = KennelRunHandler.dateiOeffentlich(req.ctx, run.personalUses.length > 0, plan.config);
+        await DateiAuslieferung.liefere({
+            req,
+            res,
+            quelle: RunSource.ofRequest(req),
+            head: plan.head === true,
+            datei,
+            oeffentlich,
+            geheim: run.hasSecrets ? (text: string) => run.scrubText(text) !== text : null,
+        });
+    }
+
+    /**
+     * B3: darf ein geteilter Cache eine Datei halten (`public, max-age=60`)? Nur bei einem anonymen Lauf (kein angemeldeter
+     * Ausfuehrender, kein Super-User) mit unpersoenlichem Ergebnis an einem Kennel, den auch Anonyme ausfuehren — sonst
+     * `private, no-store`. Ein angemeldeter Lauf kann vom Nutzer abhaengen (Verbindung, Freigabe des Besitzers, eigene
+     * Dogs). Anonyme Laeufe mit jsonStore teilen sich zwar einen Namensraum (`anon:`, nicht je Besucher), aber jede Nutzung
+     * macht den Lauf persoenlich (KeyRunState.personalUses) — der Inhalt aendert sich mit dem Zustand: ebenfalls private.
+     */
+    static dateiOeffentlich(ctx: AuthCtx | undefined, persoenlich: boolean, config: IKennelConfig): boolean {
+        const anonym = !ctx?.user && ctx?.isSuperUser !== true;
+        return anonym && !persoenlich && accessOf(config as AclEntity, ANONYMOUS) !== 'none';
     }
 
     /** Ein Treffer als Antwort — derselbe Weg wie ein Lauf (Art, Lobby-Form, Sandbox), ohne KennelRun und Worker. */
@@ -719,11 +1025,77 @@ export class KennelRunHandler {
         this.sendResult(res, cached.result, req, null);
     }
 
-    /** Zulassung eines Laufs im Handler; ohne Toepfe (Tests) immer frei. */
-    private async admitRun(req: Request, res: Response, pot: LeadRunPlan['pot']): Promise<boolean> {
+    /**
+     * Zulassung eines Laufs im Handler; ohne Toepfe (Tests) immer frei. Liefert die Rueckgabe des Platzes (idempotent,
+     * spaetestens mit dem Ende der Antwort) oder null — dann ist die Abweisung schon geschrieben.
+     */
+    private async admitRun(req: Request, res: Response, pot: LeadRunPlan['pot'], dateiLauf = false): Promise<(() => void) | null> {
         const gates = this.deps.runGates;
-        if (!gates) return true;
-        return HeavyRequestLimiter.admit(req, res, pot === 'public' ? gates.publicRuns : gates.heavy, gates.sources);
+        if (!gates) return () => undefined;
+        // B2: ein Datei-Lauf geht in seinen eigenen Topf und seine eigene Sperre je Quelle — nie in `public`/`sources`.
+        if (dateiLauf) return HeavyRequestLimiter.admitLease(req, res, gates.dateiRuns, gates.dateiSources);
+        return HeavyRequestLimiter.admitLease(req, res, pot === 'public' ? gates.publicRuns : gates.heavy, gates.sources);
+    }
+
+    /** Die Infrastruktur-Dogs, die neben einem Datei-Lead stehen duerfen, ohne den Lauf zum normalen zu machen (B2). */
+    static readonly DATEI_LAUF_BEGLEITER: ReadonlySet<string> = new Set(['base:QueryRetriever', 'base:BodyRetriever']);
+
+    /**
+     * Ein Datei-Lauf fuer die Zulassung (B2): der Lead ist ein Base-Dog mit Datei-Ausgabe (`static ausgabe`) und daneben
+     * stehen hoechstens QueryRetriever und BodyRetriever — kein weiterer Dog, auch kein Base-Dog. Nur dann gilt der eigene
+     * Topf mit seiner Sperre je Quelle (Medien-Abrufe kommen in Folge, der Lauf ist kurz). Jeder andere Kennel bleibt bei
+     * den normalen, auch wenn sein Lead eine Datei liefert: ein weiterer Dog kann beliebig teuer sein.
+     */
+    istDateiLauf(config: IKennelConfig): boolean {
+        if (this.ausgabeDesLeads(config) === null) return false;
+        const [, ...rest] = config.dogIds ?? [];
+        return rest.every((id) => typeof id === 'string' && KennelRunHandler.DATEI_LAUF_BEGLEITER.has(id));
+    }
+
+    /**
+     * M2: liegt unter genau der ID eines System-Kennels (z. B. `datei`) ein Kennel MIT Besitzer (Altbestand von vor der
+     * Sperre), liefert /k/ ihn nicht aus — sonst bekaeme er jede Datei-Adresse des Plugins samt ihrer Freigabe-ID. 503 bis
+     * ein Maintainer klaert (SystemKennels meldet die Stoerung beim Start). Der Besitzer bearbeitet ihn weiter in der UI.
+     */
+    private gesperrterSystemKennel(config: IKennelConfig): boolean {
+        const lineage = (config as { lineageId?: unknown }).lineageId;
+        const id = typeof lineage === 'string' && lineage ? lineage : config.id;
+        return KennelRunHandler.kennelBesitzer(config) !== null && this.deps.kennelsController.istSystemIdGenau(id);
+    }
+
+    private static sendeSystemKennelGesperrt(res: Response): void {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(503).json(SYSTEM_KENNEL_GESPERRT);
+    }
+
+    /** Die Base-Dogs (`base:<Klasse>`) des Kennels, die diese Config nicht hat (Paket nicht installiert). */
+    fehlendeBaseDogs(config: IKennelConfig): string[] {
+        return (config.dogIds ?? []).filter(
+            (id): id is string => typeof id === 'string' && id.startsWith('base:') && !this.deps.baseDogsMap.has(id.slice('base:'.length)),
+        );
+    }
+
+    /** Punkt 7: der Lead ist ein Base-Dog, den diese Config nicht hat — dann seine ID, sonst null. */
+    fehlenderLeadBaseDog(config: IKennelConfig): string | null {
+        const lead = config.dogIds?.[0];
+        return typeof lead === 'string' && this.fehlendeBaseDogs({ dogIds: [lead] } as IKennelConfig).length > 0 ? lead : null;
+    }
+
+    private static nichtsZuErnten(err: unknown): boolean {
+        return String((err as { message?: unknown } | null)?.message ?? err).includes('Nothing to harvest');
+    }
+
+    /**
+     * Punkt 7: ein Dog des Kennels ist auf diesem Server nicht da (sein Paket fehlt in der Config) — 404 `dog_unavailable`
+     * statt 500. Den Dog nennt die Antwort nur Lesern (READ), wie jedes Lauf-Detail (W13).
+     */
+    private static sendeDogNichtDa(res: Response, dog: string, access: Access): void {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(404).json({
+            error: 'dog_unavailable',
+            message: 'A dog of this kennel is not available on this server.',
+            ...(access === 'read' ? { dog } : {}),
+        });
     }
 
     // --- Private internals ---
@@ -733,6 +1105,8 @@ export class KennelRunHandler {
      * ein fremder privater Dog fehlt, der Lead faellt dann aus), und mit den Rechten des
      * Lineage-Kopfes, nicht der gepinnten Version. Dem Aufrufer fremde Dogs laufen in einem
      * eigenen Kapazitaets-Namensraum (8.15: kein Owner-jsonStore, keine Keys).
+     * B1-Nachtrag: die Besitz-Bestaetigung dagegen ist die der geladenen Zeile (`sd`) — ein Pin auf eine alte Version
+     * laeuft nicht unter der Bestaetigung seines Kopfes.
      */
     private createSerializedDogFactory(policy: DogRunPolicy, trace: KennelRunTrace) {
         const { nodesStore } = this.deps;
@@ -767,7 +1141,7 @@ export class KennelRunHandler {
                 }
                 const config = typeof sd.serializedDogConfig === 'string' ? JSON.parse(sd.serializedDogConfig) : sd.serializedDogConfig;
                 trace.noteVersion(lineageId, sd.id);
-                dogs.push(policy.instantiate(config, sd.id, dogAcl!, lineageId));
+                dogs.push(policy.instantiate(config, sd.id, dogAcl!, lineageId, sd.besitzBestaetigtVon ?? null));
             }
             return dogs;
         };
@@ -822,6 +1196,9 @@ export class KennelRunHandler {
                 serializedDogConfig: JSON.stringify(cfg),
                 ownerId: mimicAcl.ownerId,
                 visibility: mimicAcl.visibility,
+                // B1: ein Auto-Mimic eines bestaetigten Kennels gilt als eigene Hand des Besitzers (sonst verloere der
+                // Kennel Verbindung und Ablage, bis der Besitzer den frischen Mimic einzeln annimmt).
+                besitzBestaetigtVon: mimicAcl.besitzBestaetigtVon,
                 createdAt: new Date(),
             });
 
@@ -839,11 +1216,17 @@ export class KennelRunHandler {
         const addedLineageIds = [...freshLineageIds, ...adoptedLineageIds];
         if (addedLineageIds.length > 0) {
             const updatedDogIds = [...(config.dogIds ?? []), ...addedLineageIds];
+            // B1-Nachtrag: ein adoptierter (schon gespeicherter) Mimic ist Code, den der Besitzer mit seiner Bestaetigung
+            // nicht gesehen hat — die geheilte Zeile verliert sie, der Besitzer nimmt den Kennel samt Liste neu an. Nur
+            // frisch in diesem Lauf erzeugte Auto-Mimics (aus dem Pact, bestaetigt wie ihr Kennel) lassen sie stehen.
+            const bestaetigungLeeren = adoptedLineageIds.length > 0;
             await this.deps.kennelsController.heal(config.id, {
                 dogIds: updatedDogIds,
+                ...(bestaetigungLeeren ? { besitzBestaetigtVon: null } : {}),
             } as any);
             // Keep the in-memory config in sync so the /run response reflects the heal.
             config.dogIds = updatedDogIds;
+            if (bestaetigungLeeren) (config as { besitzBestaetigtVon?: string | null }).besitzBestaetigtVon = null;
         }
         return addedLineageIds.length;
     }
@@ -915,7 +1298,15 @@ export class KennelRunHandler {
 
             const startedAt = Date.now();
             try {
-                const waves = await this.runKennel(config, query, body, this.toCapabilityCtx(req.ctx), undefined, { source: 'api-run' });
+                const waves = await this.runKennel(
+                    config,
+                    query,
+                    body,
+                    this.toCapabilityCtx(req.ctx),
+                    undefined,
+                    { source: 'api-run' },
+                    { rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query) },
+                );
                 if (access === 'run') {
                     res.json(kennelRunView(waves, config, Date.now() - startedAt));
                     return;
@@ -968,7 +1359,15 @@ export class KennelRunHandler {
 
             const queryData = this.mergeQueryParams(config.defaultQuery, req.query);
             const body = req.method === 'POST' && req.body !== undefined && req.body !== null ? req.body : config.defaultBody;
-            await this.serveLead(req, res, { config, access, query: queryData, body, source: 'api-execute', pot: 'heavy' });
+            await this.serveLead(req, res, {
+                config,
+                access,
+                query: queryData,
+                rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
+                body,
+                source: 'api-execute',
+                pot: 'heavy',
+            });
         } catch (err) {
             console.error('[KennelRunHandler.handleExecute]', err);
             res.status(500).json({ error: KennelRunHandler.errorText(err, access) });
@@ -1012,6 +1411,12 @@ export class KennelRunHandler {
         console.warn(
             `[KennelRunHandler] ${req?.method ?? ''} ${req?.path ?? ''}: lead ${outcome.status}${outcome.memoryPressure ? ' (memory guard)' : ''}`,
         );
+        // Teil 7: ein Lead, der mit einem DateiAusgabeFehler scheiterte (404 unbekannte Datei, 413 zu gross, 503 gerade nicht
+        // erreichbar …), antwortet mit dessen Status statt 502 lead_failed.
+        if (outcome.dateiFehler && !outcome.memoryPressure) {
+            DateiAuslieferung.sendeFehler(res, outcome.dateiFehler.status, outcome.dateiFehler.code, detail);
+            return;
+        }
         if (outcome.memoryPressure) {
             res.setHeader('Retry-After', String(KennelRunHandler.MEMORY_PRESSURE_RETRY_AFTER_S));
             res.status(503).json({
@@ -1084,10 +1489,40 @@ export class KennelRunHandler {
     /**
      * HEAD /k/:id — gibt es den Kennel und darf ich ihn ausfuehren? Antwort ohne Lauf, ohne
      * Zaehlung, nicht an der Public-Bremse (die bremst nur GET/POST).
+     *
+     * Teil 7: deklariert der Lead-Base-Dog eine Datei-Ausgabe (`static ausgabe`), laeuft HEAD wie GET ohne Rumpf — Medien-
+     * Player, Download-Manager und `curl -I` fragen so Typ, Groesse, ETag und Accept-Ranges ab, die es nur aus einem Lauf
+     * gibt. Er zaehlt deshalb als Lauf und geht durch dieselbe Zulassung. Sandbox-Leads (Datei erst am Ergebnis erkennbar)
+     * und alle anderen Kennels bleiben bei der billigen Antwort ohne Lauf.
      */
     private async handlePublicHead(req: any, res: any): Promise<void> {
         try {
             const config = await this.loadKennelConfig(req.params.id, req.query.version);
+            const access: Access = config ? accessOf(config as AclEntity, req.ctx) : 'none';
+            if (config && access !== 'none' && this.gesperrterSystemKennel(config)) {
+                res.setHeader('Cache-Control', 'no-store');
+                res.status(503).end();
+                return;
+            }
+            if (config && access !== 'none' && this.fehlenderLeadBaseDog(config)) {
+                // Punkt 7: wie GET — der Lead-Base-Dog fehlt in der Config.
+                res.setHeader('Cache-Control', 'no-store');
+                res.status(404).end();
+                return;
+            }
+            if (config && access !== 'none' && this.ausgabeDesLeads(config)) {
+                await this.serveLead(req, res, {
+                    config,
+                    access,
+                    query: this.mergeQueryParams(config.defaultQuery, req.query),
+                    rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
+                    body: config.defaultBody,
+                    source: 'public',
+                    pot: 'public',
+                    head: true,
+                });
+                return;
+            }
             res.setHeader('Cache-Control', 'no-store');
             res.status(config && accessOf(config as any, req.ctx) !== 'none' ? 200 : 404).end();
         } catch (err) {
@@ -1107,6 +1542,10 @@ export class KennelRunHandler {
                 this.sendKennelGateOrNotFound(req, res);
                 return;
             }
+            if (this.gesperrterSystemKennel(config)) {
+                KennelRunHandler.sendeSystemKennelGesperrt(res);
+                return;
+            }
             await this.trustIfTrustedKennel(res, config);
 
             const dogIds = config.dogIds || [];
@@ -1117,7 +1556,15 @@ export class KennelRunHandler {
 
             const queryData = this.mergeQueryParams(config.defaultQuery, req.query);
             // Wie GET /api/…/run: ohne Request-Body die gespeicherte defaultBody-Konfiguration nutzen.
-            await this.serveLead(req, res, { config, access, query: queryData, body: config.defaultBody, source: 'public', pot: 'public' });
+            await this.serveLead(req, res, {
+                config,
+                access,
+                query: queryData,
+                rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
+                body: config.defaultBody,
+                source: 'public',
+                pot: 'public',
+            });
         } catch (err) {
             console.error(err);
             res.status(500).json({ error: KennelRunHandler.errorText(err, access) });
@@ -1134,6 +1581,10 @@ export class KennelRunHandler {
                 this.sendKennelNotFound(res);
                 return;
             }
+            if (this.gesperrterSystemKennel(config)) {
+                KennelRunHandler.sendeSystemKennelGesperrt(res);
+                return;
+            }
             await this.trustIfTrustedKennel(res, config);
 
             const dogIds = config.dogIds || [];
@@ -1145,7 +1596,15 @@ export class KennelRunHandler {
             const queryData = this.mergeQueryParams(config.defaultQuery, req.query);
             const bodyData = req.body !== undefined && req.body !== null ? req.body : config.defaultBody;
 
-            await this.serveLead(req, res, { config, access, query: queryData, body: bodyData, source: 'public', pot: 'public' });
+            await this.serveLead(req, res, {
+                config,
+                access,
+                query: queryData,
+                rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
+                body: bodyData,
+                source: 'public',
+                pot: 'public',
+            });
         } catch (err) {
             console.error(err);
             res.status(500).json({ error: KennelRunHandler.errorText(err, access) });

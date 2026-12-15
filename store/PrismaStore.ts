@@ -39,6 +39,7 @@ import type {
 } from './IKennelKopfStore';
 import { KennelKopfTabelle } from './KennelKopfTabelle';
 import { KennelKopfRegel } from './KennelKopfRegel';
+import { istNeuer, naechsterStempel, neuesteZuerst } from './VersionsZeit';
 
 export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, IUserPageStore, IKennelKopfStore {
     private prisma: PrismaClient;
@@ -155,6 +156,9 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         if (d.resultCacheTtlSec !== undefined) updateData.resultCacheTtlSec = d.resultCacheTtlSec;
         if (d.resultCacheInfinite !== undefined) updateData.resultCacheInfinite = Boolean(d.resultCacheInfinite);
         if (d.besucherSchluesselVon !== undefined) updateData.besucherSchluesselVon = d.besucherSchluesselVon;
+        if (d.besucherSchreibenVon !== undefined) updateData.besucherSchreibenVon = d.besucherSchreibenVon;
+        // B1: die Besitz-Bestaetigung — fehlt sie (heal, rename, Freeze, Kaskade), bleibt die Zeile, wie sie ist.
+        if (d.besitzBestaetigtVon !== undefined) updateData.besitzBestaetigtVon = d.besitzBestaetigtVon;
         if (d.createdAt !== undefined) updateData.createdAt = d.createdAt;
         if (d.updatedAt !== undefined) updateData.updatedAt = d.updatedAt;
 
@@ -164,6 +168,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             return;
         }
 
+        await PrismaStore.stempleNeueVersion(this.prisma, id, updateData);
         // Upsert: create or overwrite — the void shows no mercy to duplicates.
         await this.prisma.dog.upsert({
             where: { id },
@@ -185,9 +190,30 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             const lineageAfter = updateData.lineageId !== undefined ? updateData.lineageId : before?.lineageId;
             keys.add(lineageAfter || id);
             await this.kopf.sperre(tx, keys);
+            await PrismaStore.stempleNeueVersion(tx, id, updateData);
             await tx.dog.upsert({ where: { id }, create: updateData, update: updateData });
             await this.kopf.aktualisiere(tx, keys);
         });
+    }
+
+    /**
+     * Eine NEUE Version einer Lineage bekommt einen Stempel echt nach allen anderen Zeilen der Lineage (store/VersionsZeit.ts,
+     * Befund CI 15.12.): bei gleicher Millisekunde waehlte die Kopfwahl sonst eine zufaellige Zeile — eine ACL-Aenderung
+     * oder Bestaetigung landete auf der neuen Zeile, gelesen wurde die alte. Bestehende Zeilen (heal, rename, Freeze)
+     * behalten ihren Stempel; aeltere gewollte Stempel (Import, Seeds) bleiben.
+     */
+    private static async stempleNeueVersion(
+        client: Pick<Prisma.TransactionClient, 'dog'>,
+        id: string,
+        data: { lineageId?: string | null; createdAt?: Date | string | null },
+    ): Promise<void> {
+        const lineageId = data.lineageId;
+        if (!lineageId) return;
+        if (await client.dog.findUnique({ where: { id }, select: { id: true } })) return;
+        const neueste = await client.dog.aggregate({ where: { lineageId, id: { not: id } }, _max: { createdAt: true } });
+        const gewollt = data.createdAt ? new Date(data.createdAt) : new Date();
+        const stempel = naechsterStempel(gewollt, neueste._max.createdAt ?? null, Date.now());
+        if (stempel) data.createdAt = stempel;
     }
 
     /** Die Lineage einer Kennel-Zeile (Gruppenschluessel) — null, wenn die Zeile fehlt oder kein Kennel ist. */
@@ -232,6 +258,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 resultCacheTtlSec: row.resultCacheTtlSec ?? null,
                 resultCacheInfinite: Boolean(row.resultCacheInfinite),
                 besucherSchluesselVon: row.besucherSchluesselVon ?? null,
+                besucherSchreibenVon: row.besucherSchreibenVon ?? null,
+                besitzBestaetigtVon: row.besitzBestaetigtVon ?? null,
                 lineageId: row.lineageId,
                 parentId: row.parentId,
                 displayName: row.displayName,
@@ -502,18 +530,17 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
 
     public async findMimicHeads(): Promise<MimicHeadRow[]> {
         // Alle Versionen, schmal, in DB-Reihenfolge — die Kopfwahl folgt danach exakt getLatestVersionsForAll
-        // (Gruppe: Spalte vor Konfig vor id; neuestes createdAt, bei Gleichstand die erste Zeile).
+        // (Gruppe: Spalte vor Konfig vor id; neuestes createdAt, bei Gleichstand die groessere id — store/VersionsZeit.ts).
         const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
       SELECT "id", "lineageId", "createdAt", "visibility", "ownerId", "editors", "viewers", "runners", "frozen",
-        ${this.cfgString('lineageId')} AS "cfgLineageId", ${this.cfgString('imitates')} AS "imitates"
+        "besitzBestaetigtVon", ${this.cfgString('lineageId')} AS "cfgLineageId", ${this.cfgString('imitates')} AS "imitates"
       FROM "Dog" WHERE "type" = 'MimicDog'
     `);
-        const time = (row: any) => (row.createdAt ? new Date(row.createdAt).getTime() : 0);
         const heads = new Map<string, any>();
         for (const r of rows) {
             const key = r.lineageId || r.cfgLineageId || r.id;
             const existing = heads.get(key);
-            if (!existing || time(r) > time(existing)) heads.set(key, r);
+            if (!existing || istNeuer(r, existing)) heads.set(key, r);
         }
         return [...heads.values()].map((r: any) => ({
             id: r.id,
@@ -527,6 +554,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             viewers: r.viewers ?? null,
             runners: r.runners ?? null,
             frozen: Boolean(r.frozen),
+            besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
         }));
     }
 
@@ -579,6 +607,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 resultCacheTtlSec: r.resultCacheTtlSec ?? null,
                 resultCacheInfinite: Boolean(r.resultCacheInfinite),
                 besucherSchluesselVon: r.besucherSchluesselVon ?? null,
+                besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+                besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
                 lineageId: r.lineageId,
                 parentId: r.parentId,
                 displayName: r.displayName,
@@ -606,6 +636,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             viewers: r.viewers,
             runners: r.runners,
             frozen: Boolean(r.frozen),
+            besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
             createdAt: r.createdAt,
             serializedDogConfig: r.serializedDogConfig,
         };
@@ -642,13 +673,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             }
 
             // Second: treat as lineageId — summon the latest incarnation of that lineage.
-            const lineageRows = rows
-                .filter((r: any) => r.lineageId === requestedId)
-                .sort((a: any, b: any) => {
-                    const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                    const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-                    return bTime - aTime; // Newest first — the past is carrion.
-                });
+            const lineageRows = rows.filter((r: any) => r.lineageId === requestedId).sort(neuesteZuerst); // Newest first — the past is carrion. Gleichstand: groessere id (VersionsZeit).
 
             if (lineageRows.length > 0) {
                 result.push(this.formatRow(lineageRows[0]));
@@ -656,13 +681,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             }
 
             // Third: treat as displayName — fer auto-mimics and other spirits known by name, not GUID.
-            const nameRows = rows
-                .filter((r: any) => r.displayName === requestedId)
-                .sort((a: any, b: any) => {
-                    const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                    const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-                    return bTime - aTime;
-                });
+            const nameRows = rows.filter((r: any) => r.displayName === requestedId).sort(neuesteZuerst);
 
             if (nameRows.length > 0) {
                 result.push(this.formatRow(nameRows[0]));
@@ -715,8 +734,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         rows: R[],
         ids: string[],
     ): R[] {
-        const time = (r: R) => (r.createdAt ? new Date(r.createdAt as string).getTime() : 0);
-        const newest = (candidates: R[]): R | undefined => candidates.sort((a, b) => time(b) - time(a))[0];
+        const newest = (candidates: R[]): R | undefined => candidates.sort(neuesteZuerst)[0];
         const result: R[] = [];
         for (const requestedId of ids) {
             const picked =
@@ -792,16 +810,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             }
             const groupKey = lineageId || r.id;
             const existing = latestByLineageId.get(groupKey);
-            const rTime = r.createdAt ? new Date(r.createdAt).getTime() : 0;
-
-            if (!existing) {
-                latestByLineageId.set(groupKey, r);
-            } else {
-                const existingTime = existing.createdAt ? new Date(existing.createdAt).getTime() : 0;
-                if (rTime > existingTime) {
-                    latestByLineageId.set(groupKey, r);
-                }
-            }
+            if (!existing || istNeuer(r, existing)) latestByLineageId.set(groupKey, r);
         });
 
         return Array.from(latestByLineageId.values()).map((r: any) => this.formatRow(r));
@@ -835,6 +844,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             resultCacheTtlSec: r.resultCacheTtlSec ?? null,
             resultCacheInfinite: Boolean(r.resultCacheInfinite),
             besucherSchluesselVon: r.besucherSchluesselVon ?? null,
+            besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+            besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
             createdAt: r.createdAt ?? null,
             updatedAt: r.updatedAt ?? null,
             serializedDogConfig: r.serializedDogConfig,
@@ -889,14 +900,12 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                     resultCacheTtlSec: r.resultCacheTtlSec ?? null,
                     resultCacheInfinite: Boolean(r.resultCacheInfinite),
                     besucherSchluesselVon: r.besucherSchluesselVon ?? null,
+                    besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+                    besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
                     updatedAt: r.updatedAt ?? null,
                 };
             })
-            .sort((a, b) => {
-                const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-                return bTime - aTime;
-            });
+            .sort(neuesteZuerst);
     }
 
     /**
@@ -917,11 +926,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 displayName: r.displayName ?? null,
                 lineageId: r.lineageId ?? null,
             }))
-            .sort((a, b) => {
-                const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-                return bTime - aTime;
-            });
+            .sort(neuesteZuerst);
     }
 
     /**

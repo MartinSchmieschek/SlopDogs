@@ -14,11 +14,11 @@ import { getNodeTools } from '../tools/nodes';
 import { getMetaTools } from '../tools/meta';
 import { getAclTools } from '../tools/acl';
 import { getKeyTools } from '../tools/keys';
-import { getDateienTools } from '../tools/dateien';
+import { pluginWerkzeuge } from '../tools/plugins';
+import { PluginRegistry } from '../../services/plugins/PluginRegistry';
 import { getMyPagesTools } from '../tools/myPages';
 import { paramString } from '../../api/utils/routeParams';
 import { getSnapshotTools } from '../tools/snapshots';
-import { DateiDienstQuelle } from '../../services/dateien/DateiDienstQuelle';
 import { type ToolDeps, type ToolDef, unknownArgsRefusal } from '../tools/types';
 
 function baseUrl(req: Request): string {
@@ -64,17 +64,17 @@ async function loadSkill(projectRoot: string): Promise<string> {
 
 export function createActionsRouter(deps: ToolDeps): Router {
     const router = Router();
-    const tools: ToolDef[] = [
+    const serverTools: ToolDef[] = [
         ...getKennelTools(),
         ...getNodeTools(),
         ...getSnapshotTools(),
         ...getAclTools(),
         ...getKeyTools(),
-        // Nur wenn die App-Config den Drive-Base-Dog laedt (createHttpApplication setzt deps.dateien nur dann).
-        ...(deps.dateien ? getDateienTools() : []),
         ...getMyPagesTools(),
         ...getMetaTools(),
     ];
+    // Die Werkzeuge der Plugins aus der Config (Teil 7.8); ein Name des Servers wird nie ueberdeckt.
+    const tools: ToolDef[] = [...serverTools, ...pluginWerkzeuge(deps.plugins, serverTools)];
     const toolMap = new Map(tools.map((t) => [t.name, t]));
 
     // === GET /actions/openapi.json ===
@@ -154,7 +154,7 @@ export function createActionsRouter(deps: ToolDeps): Router {
     router.get('/gpt-template', async (req: Request, res: Response) => {
         const base = baseUrl(req);
         const skill = await loadSkill(deps.projectRoot);
-        const instructions = deps.dateien ? skill : DateiDienstQuelle.ohneDateiAbschnitte(skill);
+        const instructions = deps.plugins ? deps.plugins.ohneFremdeAbschnitte(skill) : PluginRegistry.leer().ohneFremdeAbschnitte(skill);
         res.json({
             name: 'SlopDogs — Kennel Master',
             description: 'Build and call SlopDogs kennels: hunting packs that fetch and combine data from external APIs.',

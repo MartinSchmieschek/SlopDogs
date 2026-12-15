@@ -1,11 +1,12 @@
 // Die Config entscheidet, welche Base-Dogs drin sind: ohne dogs-drive startet der Server voll, nur ohne Dateien.
 // Ein Kindprozess bootet mit ohneDrive.config.ts (zwei Base-Dogs, kein Drive) und meldet, was er sah; hier wird
-// geprueft: Dateiwege, /f/, dateien_*-Werkzeuge, Files-Tab-Schalter und Dateitexte fehlen, der Rest antwortet, und
-// dogs-drive steht nicht im require.cache. Dazu die Gegenprobe im laufenden Prozess (mit Drive-Dog).
+// geprueft: kein Plugin `dateien` — keine Dateiwege, kein /f/, kein /k/datei, keine dateien_*-Werkzeuge, Files-Tab-Schalter
+// und Dateitexte fehlen, der Rest antwortet, und dogs-drive steht nicht im require.cache. Dazu die Gegenprobe im laufenden
+// Prozess (mit Drive-Dog): PluginRegistry findet das Plugin nur an Klassen aus einem Paket der Config.
 import { spawnSync } from 'child_process';
 import path from 'path';
 import type { TestResultSink } from '../packageCandidates';
-import { DateiDienstQuelle } from '../../../services/dateien/DateiDienstQuelle';
+import { PluginRegistry } from '../../../services/plugins/PluginRegistry';
 import { BaseDogPacks } from '../../../services/BaseDogPacks';
 
 type KindErgebnis = {
@@ -15,6 +16,11 @@ type KindErgebnis = {
     hochladenHandler: boolean;
     f: number;
     fHandler: boolean;
+    kDatei: number;
+    kDateiText: string;
+    kDateiKennelDa: boolean;
+    kDateiKennelVomKind: boolean;
+    pluginRouten: boolean;
     openapi: number;
     openapiDateien: boolean;
     readme: number;
@@ -57,6 +63,15 @@ export class OhneDriveTests {
             [e.dateien, e.hochladen, e.hochladenHandler],
         );
         this.pruefe('Ohne Drive: /f/ nicht montiert (404)', e.f === 404 && !e.fHandler, [e.f, e.fHandler]);
+        this.pruefe('Ohne Drive: kein System-Kennel datei angelegt', !e.kDateiKennelVomKind, e.kDateiKennelDa);
+        // Ohne Kennel 404. Steht er aus dem Elternprozess (mit Plugin) in der geteilten Test-DB, fehlt hier sein Lead-Base-Dog:
+        // auch dann 404 (Punkt 7: `dog_unavailable`, nie 500 „Nothing to harvest“), keine Datei.
+        this.pruefe(
+            'Ohne Drive: /k/datei liefert nichts aus (404 ohne Kennel; mit Kennel 404 dog_unavailable)',
+            e.kDatei === 404 && (!e.kDateiKennelDa || /dog_unavailable|kennel_not_found/.test(e.kDateiText)),
+            [e.kDatei, e.kDateiKennelDa, e.kDateiText.slice(0, 200)],
+        );
+        this.pruefe('Ohne Drive: keine Plugin-Routen im Express-Stack', !e.pluginRouten, e.pluginRouten);
         this.pruefe('Ohne Drive: tools/list ohne dateien_*, Rest da', e.tools === 200 && e.toolsListe && !e.toolsDateien, e);
         this.pruefe('Ohne Drive: /actions/openapi.json ohne dateien_*', e.openapi === 200 && !e.openapiDateien, e.openapi);
         this.pruefe('Ohne Drive: /api/health meldet dateien: false (Files-Tab aus)', e.funktionen?.dateien === false, e.funktionen);
@@ -64,50 +79,56 @@ export class OhneDriveTests {
         this.pruefe('Ohne Drive: der Rest laeuft (/api/kennels 200)', e.kennels === 200, e.kennels);
     }
 
-    /** Mit Drive-Dog (laufende Config): der Dienst wird gefunden; ohne Base-Dogs keiner; Texte verlieren nur ihren Abschnitt. */
+    /**
+     * Mit Drive-Dog (laufende Config): das Plugin `dateien` wird gefunden; ohne passende Klassen keins; ein Nachbau ohne
+     * Paket zaehlt nicht; zwei Plugins gleichen Namens — das erste gilt, mit Warnung; Texte verlieren nur ihren Abschnitt.
+     * Nur `PluginRegistry.finde` (ohne Erzeugen): die Gegenprobe startet keinen Dienst.
+     */
     private gegenprobe(): void {
         const packs = BaseDogPacks.fromLoadedModules();
         const paketVon = (dog: unknown) => packs.packageOf(dog);
-        const mit = DateiDienstQuelle.ausBaseDogs(this.baseDogsMap.values(), paketVon);
-        this.pruefe('Ohne Drive: Gegenprobe — laufende Config hat den Datei-Dienst', mit !== null, null);
-        const fremd = [class Leer {}, { constructor: { dateiDienst: { version: 2 } } }];
-        this.pruefe('Ohne Drive: kein Dienst ohne passenden Drive-Dog', DateiDienstQuelle.ausBaseDogs(fremd, paketVon) === null, null);
-        // Haertung: eine Klasse gleichen Namens mit gueltigem Dienst, aber aus einem anderen Paket, zaehlt nicht.
-        const echt = [...this.baseDogsMap.values()].find((k) => (k as { name?: string }).name === DateiDienstQuelle.KLASSE) as
-            { dateiDienst: unknown } | undefined;
+        const still = () => undefined;
+        const mit = PluginRegistry.finde(this.baseDogsMap.values(), paketVon, still);
+        const echt = mit.find((f) => f.plugin.name === 'dateien');
+        this.pruefe(
+            'Ohne Drive: Gegenprobe — laufende Config hat das Plugin dateien',
+            !!echt,
+            mit.map((f) => f.plugin.name),
+        );
+        const fremd = [class Leer {}, { constructor: { plugin: { version: 2, name: 'dateien', erzeuge: () => ({}) } } }];
+        this.pruefe('Ohne Drive: kein Plugin ohne passende Klasse', PluginRegistry.finde(fremd, paketVon, still).length === 0, null);
+        // Haertung: eine Klasse mit demselben Plugin, aber ohne Paket der Config (Nachbau), zaehlt nicht.
         const Nachbau = {
             DriveDateienRetriever: class {
-                static dateiDienst = echt?.dateiDienst;
+                static plugin = echt?.plugin;
             },
         }.DriveDateienRetriever;
-        const nurNachbau = DateiDienstQuelle.ausBaseDogs([Nachbau], (dog) =>
-            dog === Nachbau ? { name: '@boese/slopdogs-dogs-drive' } : paketVon(dog),
-        );
-        this.pruefe('Ohne Drive: Nachbau aus fremdem Paket liefert keinen Dienst', !!echt && nurNachbau === null, null);
-        // Zwei Treffer (zweite Klasse mit Paketnamen dogs-drive): der erste gilt, mit Warnung.
-        const Zweit = {
-            DriveDateienRetriever: class {
-                static dateiDienst = echt?.dateiDienst;
-            },
-        }.DriveDateienRetriever;
-        const warnungen: string[] = [];
-        const warn = console.warn;
-        console.warn = (...args: unknown[]) => void warnungen.push(args.map(String).join(' '));
-        let beide: unknown;
-        try {
-            beide = DateiDienstQuelle.ausBaseDogs([echt, Zweit], (dog) =>
-                dog === Zweit ? { name: DateiDienstQuelle.PAKET } : paketVon(dog),
-            );
-        } finally {
-            console.warn = warn;
-        }
         this.pruefe(
-            'Ohne Drive: zwei Datei-Dienste — der erste gilt, mit Warnung',
-            beide === echt?.dateiDienst && warnungen.some((w) => /2 Datei-Dienste/.test(w)),
+            'Ohne Drive: Nachbau ohne Paket registriert kein Plugin',
+            !!echt && PluginRegistry.finde([Nachbau], paketVon, still).length === 0,
+            null,
+        );
+        // Zwei Plugins gleichen Namens aus zwei Paketen: das erste gilt, mit Warnung.
+        const Zweit = {
+            Zweit: class {
+                static plugin = { version: 1, name: 'dateien', erzeuge: () => ({}) };
+            },
+        }.Zweit;
+        const warnungen: string[] = [];
+        const beide = echt
+            ? PluginRegistry.finde(
+                  [echt.klasse, Zweit],
+                  (dog) => (dog === Zweit ? { name: '@andere/slopdogs-dogs-x' } : paketVon(dog)),
+                  (t) => void warnungen.push(t),
+              )
+            : [];
+        this.pruefe(
+            'Ohne Drive: zwei Plugins gleichen Namens — das erste gilt, mit Warnung',
+            beide.length === 1 && beide[0].klasse === echt?.klasse && warnungen.some((w) => /mehrfach/.test(w)),
             warnungen,
         );
         const text = 'A\n<!-- dateien -->\nDatei\n<!-- /dateien -->\nB';
-        this.pruefe('Ohne Drive: Dateiabschnitte fallen aus Texten', DateiDienstQuelle.ohneDateiAbschnitte(text) === 'A\nB', text);
+        this.pruefe('Ohne Drive: Dateiabschnitte fallen aus Texten', PluginRegistry.leer().ohneFremdeAbschnitte(text) === 'A\nB', text);
     }
 
     private starteKind(): { ok: true; ergebnis: KindErgebnis } | { ok: false; fehler: string } {

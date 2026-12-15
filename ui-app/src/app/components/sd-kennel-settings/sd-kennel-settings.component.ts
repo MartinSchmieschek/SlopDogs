@@ -1,12 +1,23 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import type { HttpErrorResponse } from '@angular/common/http';
+import { firstValueFrom } from 'rxjs';
 import { KennelService } from '../../services/kennel.service';
+import { DogService } from '../../services/dog.service';
 import { AclService } from '../../services/acl.service';
+import { AnmeldungenService } from '../../services/anmeldungen.service';
+import type { SchreibStufe } from '../../models/anmeldung.model';
 import { KENNEL_EMOJI_PRESETS } from '../../data/kennel-emoji-presets';
 import { publicKennelPath } from '../../config/public-paths';
 import type { IKennelConfig, KennelResultCacheInfo, KennelVisibility } from '../../models/kennel-config.model';
 import type { DogEntry } from '../../models/dog-entry.model';
 import { graphNodeIdMatchesKennelDogId } from '../../utils/kennel-dog-id-match';
+import {
+  ownershipPreviewMessage,
+  ownershipPreviewOf,
+  ownershipRefs,
+  type OwnershipDogRow,
+  type OwnershipDogs,
+} from '../../utils/ownership-preview';
 import {
   bodyProblem,
   cacheTtlOf,
@@ -51,8 +62,10 @@ interface DogOrderRow {
 })
 export class SdKennelSettingsComponent {
   private readonly kennels = inject(KennelService);
+  private readonly dogService = inject(DogService);
   private readonly acl = inject(AclService);
   private readonly confirm = inject(ConfirmService);
+  private readonly anmeldungen = inject(AnmeldungenService);
 
   readonly open = input(false);
   readonly kennel = input<IKennelConfig | null>(null);
@@ -106,6 +119,25 @@ export class SdKennelSettingsComponent {
     const k = this.kennel();
     return this.own() && !!k?.ownerId && k.besucherSchluesselVon !== k.ownerId;
   });
+  /** Visitors may write into the owner's Drive here (`besucherSchreibenVon === ownerId`); a transfer clears it. */
+  readonly writeAllowed = computed(() => {
+    const k = this.kennel();
+    return !!k?.ownerId && k.besucherSchreibenVon === k.ownerId;
+  });
+  readonly switchingWrite = signal(false);
+  readonly confirmingOwnership = signal(false);
+  /**
+   * Not yet accepted by its owner (`besitzBestaetigtVon !== ownerId`): after a transfer, after an editor saved it, or an
+   * older kennel. Until the owner accepts it, runs here get none of the owner's connections and visitors write nothing.
+   */
+  readonly ownershipNeedsConfirm = computed(() => {
+    const k = this.kennel();
+    return this.own() && !!k?.ownerId && k.besitzBestaetigtVon !== k.ownerId;
+  });
+  /** The owner's own write level (null: not loaded, or no Google connection). */
+  readonly ownWriteLevel = signal<SchreibStufe | null>(null);
+  readonly ownConnected = signal(false);
+  readonly ownWriteLoaded = signal(false);
   readonly lineage = computed(() => this.kennel()?.lineageId || this.kennelId());
   readonly publicPath = computed(() => publicKennelPath(this.lineage()));
   readonly bodyError = computed(() => bodyProblem(this.body()));
@@ -122,6 +154,11 @@ export class SdKennelSettingsComponent {
   readonly dirty = computed(() => this.open() && this.editable() && settingsDirty(this.kennel(), this.form()));
 
   constructor() {
+    // The owner's write level decides whether the switch has any effect — loaded when the owner opens the drawer.
+    effect(() => {
+      if (!this.open() || !this.own() || !this.kennel()?.ownerId) return;
+      untracked(() => this.loadOwnWriteLevel());
+    });
     // A fresh open (or a new config while closed) resets the form; typing never gets overwritten.
     effect(() => {
       if (!this.open()) return;
@@ -261,6 +298,103 @@ export class SdKennelSettingsComponent {
         this.confirmingKeys.set(false);
         this.error.set(`Couldn't confirm: ${err.error?.error_description ?? err.error?.error ?? err.status}.`);
       },
+    });
+  }
+
+  /** Owner accepts the kennel (and their own dogs in it) as theirs. The header reloads, the form stays. */
+  /**
+   * Owner: accept the kennel and their own dogs in it (B1). First the preview — which of the owner's dogs come along,
+   * which stay foreign (pinned old version) or unaccepted (frozen) — and the owner's explicit yes; then the PUT.
+   */
+  async confirmOwnership(): Promise<void> {
+    const owner = this.kennel()?.ownerId;
+    if (!this.own() || !owner || this.confirmingOwnership()) return;
+    this.confirmingOwnership.set(true);
+    this.error.set(null);
+    let preview: OwnershipDogs;
+    try {
+      preview = await this.ownershipPreview(owner);
+    } catch (err) {
+      this.confirmingOwnership.set(false);
+      const e = err as HttpErrorResponse;
+      this.error.set(`Couldn't list the dogs of this kennel: ${e?.error?.error ?? e?.status ?? 'network'}.`);
+      return;
+    }
+    const ok = await this.confirm.ask({
+      title: 'Accept this kennel as yours?',
+      message: ownershipPreviewMessage(preview),
+      confirmLabel: preview.bestaetigt.length > 0 ? 'Accept kennel and these dogs' : 'Accept kennel',
+      cancelLabel: 'Cancel',
+      variant: 'primary',
+    });
+    if (!ok) {
+      this.confirmingOwnership.set(false);
+      return;
+    }
+    this.kennels.confirmOwnership(this.lineage()).subscribe({
+      next: (res) => {
+        this.confirmingOwnership.set(false);
+        if (res && res.ok === false) {
+          this.error.set(res.error ?? "Couldn't confirm.");
+          return;
+        }
+        this.ownershipChanged.emit();
+      },
+      error: (err: HttpErrorResponse) => {
+        this.confirmingOwnership.set(false);
+        this.error.set(`Couldn't confirm: ${err.error?.error_description ?? err.error?.error ?? err.status}.`);
+      },
+    });
+  }
+
+  /** The owner's dogs in the kennel's saved dogIds (not the form's), looked up one by one; a missing one is skipped. */
+  private async ownershipPreview(owner: string): Promise<OwnershipDogs> {
+    const refs = ownershipRefs(this.kennel()?.dogIds);
+    const rows = await Promise.all(
+      refs.map(async (ref) => {
+        try {
+          const res = await firstValueFrom(this.dogService.getById(ref));
+          return { ref, row: (res?.ok ? (res.data as OwnershipDogRow) : null) ?? null };
+        } catch (err) {
+          // 404: not a stored dog the owner can read (a mimic, someone else's private dog) — the server skips it too.
+          if ((err as HttpErrorResponse)?.status === 404) return { ref, row: null };
+          throw err;
+        }
+      }),
+    );
+    return ownershipPreviewOf(rows, owner);
+  }
+
+  /** Owner: allow or stop visitors writing into their Drive in this kennel. The header reloads, the form stays. */
+  setVisitorsWrite(allow: boolean): void {
+    if (!this.own() || this.switchingWrite()) return;
+    this.switchingWrite.set(true);
+    this.error.set(null);
+    this.kennels.setVisitorsWrite(this.lineage(), allow).subscribe({
+      next: (res) => {
+        this.switchingWrite.set(false);
+        if (res && res.ok === false) {
+          this.error.set(res.error ?? "Couldn't change it.");
+          return;
+        }
+        this.ownershipChanged.emit();
+      },
+      error: (err: HttpErrorResponse) => {
+        this.switchingWrite.set(false);
+        this.error.set(`Couldn't change it: ${err.error?.error_description ?? err.error?.error ?? err.status}.`);
+      },
+    });
+  }
+
+  private loadOwnWriteLevel(): void {
+    this.anmeldungen.writeLevel().subscribe({
+      next: (w) => {
+        this.ownConnected.set(w.verbunden);
+        this.ownWriteLevel.set(w.verbunden ? (w.schreibStufe ?? 'aus') : null);
+        this.ownWriteLoaded.set(true);
+      },
+      // Unknown (server without the route, network): no hint rather than a wrong one.
+      error: () => this.ownWriteLoaded.set(false),
     });
   }
 
