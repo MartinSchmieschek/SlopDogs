@@ -41,6 +41,10 @@
 ### Removed
 - `/f/:publicId` (308 to `/k/datei?datei=<id>`) — answers like any unknown path now; plugin short paths are no longer supported.
 
+### Security (dependencies, 15.12.)
+- `npm audit` cleaned up: server root 13 → 0 (`ws` 8.23, `concurrently` 9.2.5, `shell-quote`, `cross-spawn`; `eslint` 10.17.0 and `typescript-eslint` 8.76.0, still pinned exactly). ui-app 99 → 21, none critical.
+- ui-app on Angular 21 (from 18, via `ng update` 19 → 20 → 21, cdk 21): builder `@angular/build` instead of `@angular-devkit/build-angular` (output path unchanged, `dist/ui-app/browser`), so the webpack dev-server chain is gone; `standalone: true` removed where the migration did; tsconfig without the old `lib`. Zone change detection stays (`provideZoneChangeDetection`). TypeScript 5.9, zone.js 0.15, monaco-editor 0.58 (AMD loader under `/assets/monaco` unchanged). The Angular 21 CLI needs Node `^20.19 || ^22.12 || >=24` (`.nvmrc` 22.16.0 fits).
+
 ## 0.4.0 (2026-11-24)
 
 Result cache for whole kennel runs (#21): a kennel can keep its lead result and answer repeated calls without a run.

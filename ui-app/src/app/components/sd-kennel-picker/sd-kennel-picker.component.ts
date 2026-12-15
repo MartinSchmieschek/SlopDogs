@@ -17,7 +17,6 @@ type PickerState = 'idle' | 'loading' | 'ready' | 'error';
  */
 @Component({
   selector: 'sd-kennel-picker',
-  standalone: true,
   imports: [RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

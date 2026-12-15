@@ -10,7 +10,6 @@ import { SdTapeDeckComponent } from '../sd-tape-deck/sd-tape-deck.component';
  */
 @Component({
   selector: 'sd-bottom-bar',
-  standalone: true,
   imports: [RouterLink, RouterLinkActive, SdTapeDeckComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

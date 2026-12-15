@@ -26,7 +26,6 @@ const COLD_AFTER_S = 150;
  */
 @Component({
   selector: 'sd-veil',
-  standalone: true,
   imports: [SdTapeDeckComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {

@@ -11,7 +11,6 @@ import { SdStatTilesComponent, type SdStatTile } from '../sd-stat-tiles/sd-stat-
  */
 @Component({
   selector: 'sd-dog-stats',
-  standalone: true,
   imports: [SdStatTilesComponent, SdProvenBadgeComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

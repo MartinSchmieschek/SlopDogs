@@ -27,7 +27,6 @@ const GRID_PX = 24;
  */
 @Component({
   selector: 'app-vis-network',
-  standalone: true,
   imports: [EdgeReadPropsOverlayComponent, SdDogCardComponent],
   template: `
     <div

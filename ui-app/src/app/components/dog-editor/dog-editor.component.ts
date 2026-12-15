@@ -9,7 +9,6 @@ import { INLAY_EDITOR_OPTIONS } from '../../monaco/inlay-theme';
 
 @Component({
   selector: 'app-dog-editor',
-  standalone: true,
   imports: [SdVeilComponent],
   template: `
     <div

@@ -32,7 +32,6 @@ export interface KeyFormPreset {
  */
 @Component({
   selector: 'sd-key-form',
-  standalone: true,
   imports: [SdDrawerComponent, SdBannerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './sd-key-form.component.html',

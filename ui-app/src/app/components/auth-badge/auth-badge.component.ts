@@ -11,7 +11,6 @@ import { escapeLayerWhile } from '../../utils/escape-layers';
  */
 @Component({
     selector: 'app-auth-badge',
-    standalone: true,
     imports: [RouterLink],
     templateUrl: './auth-badge.component.html',
     styleUrls: ['./auth-badge.component.scss'],

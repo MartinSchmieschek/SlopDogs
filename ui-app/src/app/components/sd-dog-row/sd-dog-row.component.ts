@@ -12,7 +12,6 @@ import { SdRightsChipComponent } from '../sd-rights-chip/sd-rights-chip.componen
  */
 @Component({
   selector: 'sd-dog-row',
-  standalone: true,
   imports: [SdProvenBadgeComponent, SdRightsChipComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[style.--i]': 'staggerIndex()', '[class.pal]': 'variant() === "palette"' },

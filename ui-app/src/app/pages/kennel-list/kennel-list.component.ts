@@ -107,7 +107,6 @@ function dedupeKennelsById(list: IKennelConfig[]): IKennelConfig[] {
  */
 @Component({
   selector: 'app-kennel-list',
-  standalone: true,
   imports: [
     SdTopBarComponent,
     SdSearchComponent,

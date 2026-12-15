@@ -667,7 +667,7 @@ The running dev server still runs the same suite after the reference index rebui
 | Backend | Express.js, TypeScript, Node.js VM |
 | Databases | **Four** physically-separate Prisma schemas, each with its own `*_DATABASE_URL`: `DATABASE_URL` (kennels + nodes), `CACHE_DATABASE_URL` (run-cache), `JSON_STORAGE_DATABASE_URL` (fachliche JSON-Ablage), `AUTH_DATABASE_URL` (User, OAuthClient, AccessToken, RefreshToken, AuthorizationCode). SQLite for local dev; PostgreSQL for **integration** and production. |
 | Auth | Google SSO via `openid-client`, OAuth 2.1 AS via `jose` (HS256 JWTs), browser session via `express-session` |
-| Frontend | Angular 18, Monaco Editor, vis-network |
+| Frontend | Angular 21, Monaco Editor, vis-network |
 | Core | `@martinschmieschek/slopdogs-core` (with `/runtime` and `/swaggrid`) from [slopdogs-core](https://github.com/MartinSchmieschek/slopdogs-core); BaseDogs from [slopdogs-base-dogs](https://github.com/MartinSchmieschek/slopdogs-base-dogs) — see [Core and Dog packages](#core-and-dog-packages) |
 
 ---

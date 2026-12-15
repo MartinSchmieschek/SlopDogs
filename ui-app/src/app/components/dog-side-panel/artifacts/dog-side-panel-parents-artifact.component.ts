@@ -4,7 +4,6 @@ import { EditSectionComponent } from '../../edit-section/edit-section.component'
 
 @Component({
   selector: 'app-dog-side-panel-parents-artifact',
-  standalone: true,
   imports: [EditSectionComponent],
   template: `
     <app-edit-section title="Parents" [hideHeader]="hideHeader">

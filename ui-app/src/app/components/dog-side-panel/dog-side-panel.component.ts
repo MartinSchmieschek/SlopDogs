@@ -26,7 +26,6 @@ export { DEFAULT_PANEL_SECTION, getDefaultPanelSection } from '../../utils/dog-p
 
 @Component({
   selector: 'app-dog-side-panel',
-  standalone: true,
   imports: [
     DogDisplayComponent,
     VersionTimelineComponent,
