@@ -157,6 +157,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         if (d.resultCacheInfinite !== undefined) updateData.resultCacheInfinite = Boolean(d.resultCacheInfinite);
         if (d.besucherSchluesselVon !== undefined) updateData.besucherSchluesselVon = d.besucherSchluesselVon;
         if (d.besucherSchreibenVon !== undefined) updateData.besucherSchreibenVon = d.besucherSchreibenVon;
+        if (d.kennelOrdnerVon !== undefined) updateData.kennelOrdnerVon = d.kennelOrdnerVon;
         // B1: die Besitz-Bestaetigung — fehlt sie (heal, rename, Freeze, Kaskade), bleibt die Zeile, wie sie ist.
         if (d.besitzBestaetigtVon !== undefined) updateData.besitzBestaetigtVon = d.besitzBestaetigtVon;
         if (d.createdAt !== undefined) updateData.createdAt = d.createdAt;
@@ -259,6 +260,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 resultCacheInfinite: Boolean(row.resultCacheInfinite),
                 besucherSchluesselVon: row.besucherSchluesselVon ?? null,
                 besucherSchreibenVon: row.besucherSchreibenVon ?? null,
+                kennelOrdnerVon: row.kennelOrdnerVon ?? null,
                 besitzBestaetigtVon: row.besitzBestaetigtVon ?? null,
                 lineageId: row.lineageId,
                 parentId: row.parentId,
@@ -608,6 +610,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 resultCacheInfinite: Boolean(r.resultCacheInfinite),
                 besucherSchluesselVon: r.besucherSchluesselVon ?? null,
                 besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+                kennelOrdnerVon: r.kennelOrdnerVon ?? null,
                 besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
                 lineageId: r.lineageId,
                 parentId: r.parentId,
@@ -845,6 +848,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             resultCacheInfinite: Boolean(r.resultCacheInfinite),
             besucherSchluesselVon: r.besucherSchluesselVon ?? null,
             besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+            kennelOrdnerVon: r.kennelOrdnerVon ?? null,
             besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
             createdAt: r.createdAt ?? null,
             updatedAt: r.updatedAt ?? null,
@@ -901,6 +905,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                     resultCacheInfinite: Boolean(r.resultCacheInfinite),
                     besucherSchluesselVon: r.besucherSchluesselVon ?? null,
                     besucherSchreibenVon: r.besucherSchreibenVon ?? null,
+                    kennelOrdnerVon: r.kennelOrdnerVon ?? null,
                     besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
                     updatedAt: r.updatedAt ?? null,
                 };

@@ -20,6 +20,7 @@ import type { ServerVersion } from '../../services/ServerVersion';
 import type { PendingAdmission, RunGates } from '../../server-app/runAdmission';
 import type { AnmeldungsKatalog } from '../../services/anmeldungen/AnmeldungsKatalog';
 import type { GoogleVerbindungen } from '../../services/verbindungen/GoogleVerbindungen';
+import type { DateiGrenzen } from '../../services/dateien/DateiGrenzen';
 import type { PluginRegistry } from '../../services/plugins/PluginRegistry';
 
 export interface BaseDogInfo {
@@ -88,7 +89,8 @@ export interface ToolDeps {
      * Anmeldung als Baustein: was die geladenen Base-Dogs verlangen, und die Google-Verbindungen der Nutzer — fuer
      * list_keys („verlangt von“, offene Anforderungen, Verbindungs-Status). Ohne (Tests): list_keys wie vorher.
      */
-    anmeldungen?: { katalog: AnmeldungsKatalog; google: GoogleVerbindungen };
+    /** Teil 8: `grenzen` — die Datei-Grenzen je Besitzer (list_keys, set_verbindung_einstellungen). */
+    anmeldungen?: { katalog: AnmeldungsKatalog; google: GoogleVerbindungen; grenzen?: DateiGrenzen };
     /**
      * Plugins der Config (Teil 7.8): ihre Werkzeuge haengen MCP und Actions an (mcp/tools/plugins.ts), ihre Textabschnitte
      * stehen in skill.md. Ohne (Tests, Config ohne Plugin): keine Plugin-Werkzeuge, Abschnitte fallen weg.

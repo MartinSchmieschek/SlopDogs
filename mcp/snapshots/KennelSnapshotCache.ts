@@ -19,6 +19,35 @@ import type { Waves } from '../../services/WavesConverter';
 import type { KennelSnapshotEntry } from './types';
 import { KeyRunState } from '../../services/keysCapability';
 import { ApproxHeapSize } from './ApproxHeapSize';
+import { DateiErgebnis } from '@martinschmieschek/slopdogs-core';
+
+/**
+ * Ersetzt jedes DateiErgebnis in Arrays und einfachen Objekten durch seine Sicht (`toJSON()`); verwirft dabei einen
+ * nicht ausgelieferten Strom. Alles andere bleibt dieselbe Referenz, solange darunter keine Datei liegt (keine Kopie).
+ */
+function ohneDateiInhalt<T>(wert: T, tiefe = 0): T {
+    if (wert instanceof DateiErgebnis) {
+        wert.verwerfe();
+        return wert.toJSON() as unknown as T;
+    }
+    if (tiefe > 12 || wert === null || typeof wert !== 'object') return wert;
+    if (Array.isArray(wert)) {
+        let kopie: unknown[] | null = null;
+        wert.forEach((x, i) => {
+            const neu = ohneDateiInhalt(x, tiefe + 1);
+            if (neu !== x) (kopie ??= [...wert])[i] = neu;
+        });
+        return (kopie ?? wert) as T;
+    }
+    const proto = Object.getPrototypeOf(wert);
+    if (proto !== Object.prototype && proto !== null) return wert;
+    let kopie: Record<string, unknown> | null = null;
+    for (const [k, x] of Object.entries(wert as Record<string, unknown>)) {
+        const neu = ohneDateiInhalt(x, tiefe + 1);
+        if (neu !== x) (kopie ??= { ...(wert as Record<string, unknown>) })[k] = neu;
+    }
+    return (kopie ?? wert) as T;
+}
 
 const MB = 1024 * 1024;
 const DEFAULT_MAX_ENTRIES = 200;
@@ -130,8 +159,10 @@ export class KennelSnapshotCache {
             return;
         }
         const run = KeyRunState.forResult(params.waves);
-        const waves = run.scrubValue(params.waves);
-        const leadResult = run.scrubValue(params.leadResult);
+        // Teil 8 (OOM): eine Datei liegt im Snapshot nur als Sicht (toJSON) — nie mit ihrem Inhalt. Sonst hielte ein
+        // Eintrag bis zu 25 MB in einem privaten Feld, das ApproxHeapSize nicht sieht (die 64-MB-Grenze griffe nicht).
+        const waves = run.scrubValue(ohneDateiInhalt(params.waves));
+        const leadResult = run.scrubValue(ohneDateiInhalt(params.leadResult));
         const bytes = ApproxHeapSize.of([waves, leadResult, params.kennelConfig, entry.query, entry.body]);
 
         if (bytes > this.maxBytes) {

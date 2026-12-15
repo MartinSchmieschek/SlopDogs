@@ -15,7 +15,9 @@
  *   - zweites Review: Datei-Lauf nur aus Datei-Lead plus Query/Body, eigener Topf getrennt von `public`, 2 je Quelle; ein
  *     `?link=`-Lauf haelt keinen Platz, waehrend die Quelle haengt; `kopfAusQuelle` (Typ/Name aus der Antwort, HTML nie
  *     inline, HEAD/304 ohne Rumpf) (B2); Cache-Control je Fall (B3); Dateinamen ueber bereinigeDateiname (B5); `?version=`
- *     nur aus der eigenen Lineage (B6); fehlender Base-Dog → 404 dog_unavailable (Punkt 7).
+ *     nur aus der eigenen Lineage (B6); fehlender Base-Dog → 404 dog_unavailable (Punkt 7);
+ *   - Teil 8 (direkt ueber DateiAuslieferung.liefere, der Handler reicht die Optionen noch nicht durch): `abruf` nur bei
+ *     GET 200/206, Zaehler genau einmal zu, `maxBytes` des Besitzers, Geheimnis-Pruefung in Fenstern fester Groesse.
  *
  * Kein Netz, keine Config-Aenderung: die Test-Base-Dogs liegen nur in einer Kopie der Base-Dog-Map.
  */
@@ -58,7 +60,8 @@ import { LeadOutcome } from '../../services/LeadOutcome';
 import type { BaseDogSchluessel } from '../../services/schluessel/BaseDogSchluessel';
 import { toSwaggridCast } from '../../services/swaggridAdapter';
 import { redactWavesForCtx } from '../../services/wavesRedaction';
-import { DateiAuslieferung } from '../../services/dateiAusgabe/DateiAuslieferung';
+import { DateiAuslieferung, type DateiAuslieferungAuftrag } from '../../services/dateiAusgabe/DateiAuslieferung';
+import type { AbrufAnmelden } from '../../services/dateien/DateiGrenzen';
 import { DateiTypRegel } from '../../services/dateien/DateiTypRegel';
 import type { IKennelStatsStore } from '../../store/IKennelStatsStore';
 import { MemoryKennelResultStore } from './kennelResultCacheTests';
@@ -592,6 +595,49 @@ class Netz {
     }
 }
 
+/** Ein Spion fuer `abruf` (Teil 8): merkt sich jede Anmeldung, die gezaehlten Bytes und jedes Schliessen (roh, ungeschuetzt). */
+class AbrufSpion {
+    readonly anmeldungen: Array<{ erwartet: number | null; beiNull: boolean }> = [];
+    gezaehlt = 0;
+    geschlossen = 0;
+
+    constructor(private readonly voll = false) {}
+
+    readonly abruf: AbrufAnmelden = async (erwartet, beiNull) => {
+        this.anmeldungen.push({ erwartet, beiNull });
+        if (this.voll) return null;
+        return {
+            zaehle: (n: number) => {
+                this.gezaehlt += n;
+            },
+            schliesse: async () => {
+                this.geschlossen++;
+            },
+        };
+    };
+}
+
+/** Was der Direkt-Server (Teil 8) je Anfrage ausliefert: eine frische Datei und die neuen Optionen des Auftrags. */
+interface DirektFall {
+    datei: () => DateiErgebnis;
+    optionen?: Partial<Pick<DateiAuslieferungAuftrag, 'abruf' | 'maxBytes' | 'geheimnisse' | 'geheim'>>;
+}
+
+/** Ein Strom aus festen Teilen (Base-Dog-Art); zaehlt, wie oft er abgebrochen wurde. */
+function teileStrom(teile: Uint8Array[], abbruch: { n: number } = { n: 0 }): ReadableStream<Uint8Array> {
+    const rest = [...teile];
+    return new ReadableStream<Uint8Array>({
+        pull(c) {
+            const t = rest.shift();
+            if (t === undefined) c.close();
+            else c.enqueue(t);
+        },
+        cancel() {
+            abbruch.n++;
+        },
+    });
+}
+
 export class DateiAusgabeTests {
     static readonly PREFIX = 'startup-da-';
     static readonly OWNER = 'DA-OWNER';
@@ -790,6 +836,21 @@ export class DateiAusgabeTests {
             );
             await this.check('Datei-Ausgabe Punkt 7: fehlender Base-Dog → 404 dog_unavailable statt 500, ohne Lauf', () =>
                 this.dogFehltFall(),
+            );
+            await this.check(
+                'Datei-Ausgabe Teil 8: abruf genau bei GET 200/206 (Laenge, ab Byte 0 oder halbe Datei), nie bei HEAD/304/416; voll → 429 tageslimit_besitzer',
+                () => this.abrufFall(),
+            );
+            await this.check(
+                'Datei-Ausgabe Teil 8: Zaehler bekommt genau die geschriebenen Bytes und schliesst einmal, auch bei Abbruch im Strom',
+                () => this.zaehlerFall(),
+            );
+            await this.check('Datei-Ausgabe Teil 8: maxBytes des Besitzers — bekannte Laenge 413, unbekannte Laenge Abbruch', () =>
+                this.maxBytesFall(),
+            );
+            await this.check(
+                'Datei-Ausgabe Teil 8: Geheimnis ueber Stueck- und Blockgrenzen gefunden, nur Fenster fester Groesse, Strom unverfaelscht',
+                () => this.geheimFensterFall(),
             );
         } finally {
             DateiAuslieferung.setzeGrenzen();
@@ -1447,7 +1508,7 @@ export class DateiAusgabeTests {
         const pfad = spec.paths[`/k/${T.K_QUELLE}`];
         T.erwarte(!!pfad?.get && !!pfad?.head, `Pfade: ${Object.keys(pfad ?? {}).join(',')}`);
         const r = pfad.get.responses;
-        for (const status of ['200', '206', '304', '400', '404', '413', '416', '502', '503'])
+        for (const status of ['200', '206', '304', '400', '404', '413', '416', '429', '502', '503'])
             T.erwarte(!!r[status], `Antwort ${status} fehlt`);
         const typen = Object.keys(r['200'].content);
         T.erwarte(
@@ -1817,7 +1878,7 @@ export class DateiAusgabeTests {
             warn: () => undefined,
         });
         T.erwarte(registry.namen.join(',') === 'kaputt', `Plugin nicht registriert: ${registry.namen.join(',')}`);
-        const routen = new PluginRouteHandler(registry, new SameOriginGuard(() => undefined), null);
+        const routen = new PluginRouteHandler(registry, new SameOriginGuard(() => undefined));
         const app = express();
         app.use(routen.ohneRoh(express.json()));
         routen.registerRoutes(app);
@@ -2170,6 +2231,473 @@ export class DateiAusgabeTests {
             neben.status === 404 && JSON.parse(neben.body.toString()).error === 'dog_unavailable',
             `fehlender Base-Dog daneben: ${neben.status} ${neben.body.toString()}`,
         );
+    }
+
+    // --- Teil 8: Tagesgrenzen und Dateigroesse des Besitzers, Geheimnis-Pruefung ohne Ganz-Kopie ---
+
+    /**
+     * Ein Mini-Server, der DateiAuslieferung.liefere direkt ruft (GET und HEAD auf /d): der Handler reicht `abruf`,
+     * `maxBytes` und `geheimnisse` noch nicht durch. Jede Anfrage eine eigene Quelle (die Grenze je Quelle greift nicht).
+     */
+    private async direkt(fall: (netz: Netz, setze: (f: DirektFall) => void) => Promise<void>): Promise<void> {
+        let aktuell: DirektFall | null = null;
+        let n = 0;
+        const app = express();
+        app.use(new SecurityHeaders().middleware());
+        app.get('/d', (req, res) => {
+            const f = aktuell;
+            if (!f) {
+                res.status(500).end();
+                return;
+            }
+            void DateiAuslieferung.liefere({
+                req,
+                res,
+                head: req.method === 'HEAD',
+                datei: f.datei(),
+                oeffentlich: false,
+                geheim: null,
+                quelle: `da-direkt-${n++}`,
+                ...f.optionen,
+            });
+        });
+        const netz = await Netz.start(app);
+        try {
+            await fall(netz, (f) => {
+                aktuell = f;
+            });
+        } finally {
+            await netz.close().catch(() => undefined);
+        }
+    }
+
+    private static bild(): DateiErgebnis {
+        return DateiErgebnis.aus({ art: 'datei', name: 'bild.png', mimeType: 'image/png', inhalt: BILD }, 'base');
+    }
+
+    /** Eine Quelle ueber QUELLE_DATEN (100 Bytes) mit Bereichen wie DaQuelleDog; zaehlt ihre Abrufe. */
+    private static quelle(abrufe: { n: number }, groesse: number | null = 100): DateiErgebnis {
+        const quelle: DateiQuelle = {
+            lade: async (range) => {
+                abrufe.n++;
+                const m = range ? /^bytes=(\d+)-(\d+)$/.exec(range) : null;
+                if (m) {
+                    const [a, b] = [Number(m[1]), Math.min(99, Number(m[2]))];
+                    return new Response(QUELLE_DATEN.slice(a, b + 1), {
+                        status: 206,
+                        headers: { etag: '"q-1"', 'content-range': `bytes ${a}-${b}/100`, 'content-length': String(b - a + 1) },
+                    });
+                }
+                return new Response(QUELLE_DATEN, { status: 200, headers: { etag: '"q-1"', 'content-length': '100' } });
+            },
+        };
+        return DateiErgebnis.aus({ art: 'datei', name: 'q.png', mimeType: 'image/png', groesse, inhalt: quelle }, 'base');
+    }
+
+    /** Kurz warten: ein zweites Schliessen (Ende der Antwort nach liefere) haette dann stattgefunden. */
+    private static async ruhe(): Promise<void> {
+        await new Promise((r) => setTimeout(r, 100));
+    }
+
+    private async abrufFall(): Promise<void> {
+        const T = DateiAusgabeTests;
+        await this.direkt(async (netz, setze) => {
+            const fall = async (
+                label: string,
+                datei: () => DateiErgebnis,
+                kopf: Record<string, string>,
+                erwartet: { status: number; anmeldung: { erwartet: number | null; beiNull: boolean } | null; bytes: number },
+                method = 'GET',
+            ): Promise<void> => {
+                const spion = new AbrufSpion();
+                setze({ datei, optionen: { abruf: spion.abruf } });
+                const a = await netz.anfrage(method, '/d', kopf);
+                T.erwarte(a.status === erwartet.status, `${label}: ${a.status} ${a.body.toString().slice(0, 200)}`);
+                if (erwartet.anmeldung) await T.bis(async () => spion.geschlossen > 0);
+                await T.ruhe();
+                const soll = erwartet.anmeldung ? [erwartet.anmeldung] : [];
+                T.erwarte(
+                    JSON.stringify(spion.anmeldungen) === JSON.stringify(soll),
+                    `${label}: Anmeldungen ${JSON.stringify(spion.anmeldungen)} statt ${JSON.stringify(soll)}`,
+                );
+                T.erwarte(spion.gezaehlt === erwartet.bytes, `${label}: ${spion.gezaehlt} Bytes gezaehlt statt ${erwartet.bytes}`);
+                T.erwarte(
+                    spion.geschlossen === (erwartet.anmeldung ? 1 : 0),
+                    `${label}: ${spion.geschlossen}x geschlossen statt ${erwartet.anmeldung ? 1 : 0}x`,
+                );
+            };
+            // Bytes: 200 ganz, 206 mitten (Laenge des Bereichs, nicht ab 0), 206 ab Byte 0.
+            await fall('Bytes 200', T.bild, {}, { status: 200, anmeldung: { erwartet: 1000, beiNull: true }, bytes: 1000 });
+            await fall(
+                'Bytes 206',
+                T.bild,
+                { range: 'bytes=100-199' },
+                { status: 206, anmeldung: { erwartet: 100, beiNull: false }, bytes: 100 },
+            );
+            // Teil 8 / Xata M1: ein grosser Bereich (`bytes=1-`) zaehlt als Abruf, sonst umgeht er das Abruf-Limit.
+            await fall(
+                'Bytes 206 ab 1',
+                T.bild,
+                { range: 'bytes=1-' },
+                { status: 206, anmeldung: { erwartet: 999, beiNull: true }, bytes: 999 },
+            );
+            await fall(
+                'Bytes 206 ab 0',
+                T.bild,
+                { range: 'bytes=0-9' },
+                { status: 206, anmeldung: { erwartet: 10, beiNull: true }, bytes: 10 },
+            );
+            // Ohne Rumpf: keine Anmeldung.
+            await fall('Bytes HEAD', T.bild, {}, { status: 200, anmeldung: null, bytes: 0 }, 'HEAD');
+            const etag = (await netz.anfrage('HEAD', '/d')).headers.etag as string;
+            T.erwarte(!!etag, 'Bytes ohne ETag — 304-Fall waere leer');
+            await fall('Bytes 304', T.bild, { 'if-none-match': etag }, { status: 304, anmeldung: null, bytes: 0 });
+            await fall('Bytes 416', T.bild, { range: 'bytes=5000-' }, { status: 416, anmeldung: null, bytes: 0 });
+            // Strom: Laenge unbekannt, beginnt bei 0; HEAD ohne Anmeldung.
+            const strom = () =>
+                DateiErgebnis.aus(
+                    {
+                        art: 'datei',
+                        name: 's.txt',
+                        mimeType: 'text/plain',
+                        inhalt: teileStrom([Buffer.from('eins-'), Buffer.from('zwei')]),
+                    },
+                    'base',
+                );
+            await fall('Strom 200', strom, {}, { status: 200, anmeldung: { erwartet: null, beiNull: true }, bytes: 9 });
+            await fall('Strom HEAD', strom, {}, { status: 200, anmeldung: null, bytes: 0 }, 'HEAD');
+            // Quelle: Laenge aus der Antwort, Bereich mitten und ab 0; HEAD und 416 ohne Anmeldung.
+            const abrufe = { n: 0 };
+            const quelle = () => T.quelle(abrufe);
+            await fall('Quelle 200', quelle, {}, { status: 200, anmeldung: { erwartet: 100, beiNull: true }, bytes: 100 });
+            await fall(
+                'Quelle 206',
+                quelle,
+                { range: 'bytes=10-19' },
+                { status: 206, anmeldung: { erwartet: 10, beiNull: false }, bytes: 10 },
+            );
+            await fall(
+                'Quelle 206 ab 1',
+                quelle,
+                { range: 'bytes=1-99' },
+                { status: 206, anmeldung: { erwartet: 99, beiNull: true }, bytes: 99 },
+            );
+            await fall(
+                'Quelle 206 ab 0',
+                quelle,
+                { range: 'bytes=0-49' },
+                { status: 206, anmeldung: { erwartet: 50, beiNull: true }, bytes: 50 },
+            );
+            await fall('Quelle HEAD', quelle, {}, { status: 200, anmeldung: null, bytes: 0 }, 'HEAD');
+            await fall('Quelle 416', quelle, { range: 'bytes=500-' }, { status: 416, anmeldung: null, bytes: 0 });
+
+            // Tagesgrenze voll: 429 tageslimit_besitzer — JSON statt Datei, kein Datei-Kopf, Retry-After bis Mitternacht.
+            for (const [label, datei] of [
+                ['Bytes', T.bild],
+                ['Strom', strom],
+                ['Quelle', quelle],
+            ] as const) {
+                const voll = new AbrufSpion(true);
+                setze({ datei, optionen: { abruf: voll.abruf } });
+                const a = await netz.anfrage('GET', '/d', label === 'Strom' ? {} : { range: 'bytes=0-9' });
+                const j = (() => {
+                    try {
+                        return JSON.parse(a.body.toString());
+                    } catch {
+                        return null;
+                    }
+                })();
+                const nach = Number(a.headers['retry-after']);
+                T.erwarte(
+                    a.status === 429 &&
+                        j?.code === 'tageslimit_besitzer' &&
+                        /owner/.test(String(j?.message)) &&
+                        String(a.headers['content-type']).startsWith('application/json') &&
+                        a.headers['content-range'] === undefined &&
+                        a.headers['content-disposition'] === undefined &&
+                        Number.isInteger(nach) &&
+                        nach >= 1 &&
+                        nach <= 86_400 &&
+                        voll.anmeldungen.length === 1,
+                    `${label} voll: ${a.status} ${a.body.toString().slice(0, 200)} Retry-After ${String(a.headers['retry-after'])}`,
+                );
+            }
+        });
+        // Retry-After: Sekunden bis Mitternacht in Berlin (23:59:30 MEZ → 30).
+        const s = DateiAuslieferung.sekundenBisTageswechsel(new Date('2026-12-15T22:59:30Z'));
+        T.erwarte(s === 30, `sekundenBisTageswechsel ${s} statt 30`);
+    }
+
+    private async zaehlerFall(): Promise<void> {
+        const T = DateiAusgabeTests;
+        await this.direkt(async (netz, setze) => {
+            // Ein Strom, der nach dem ersten Stueck haengt: der Leser bricht ab → Zaehler mit genau dem Stueck, einmal zu,
+            // der Strom des Dogs abgebrochen (reader.cancel).
+            const abbruch = { n: 0 };
+            const spion = new AbrufSpion();
+            setze({
+                datei: () =>
+                    DateiErgebnis.aus(
+                        {
+                            art: 'datei',
+                            name: 'h.txt',
+                            mimeType: 'text/plain',
+                            inhalt: new ReadableStream<Uint8Array>({
+                                start(c) {
+                                    c.enqueue(new TextEncoder().encode('anfang-'));
+                                },
+                                pull: () => new Promise<void>(() => undefined),
+                                cancel() {
+                                    abbruch.n++;
+                                },
+                            }),
+                        },
+                        'base',
+                    ),
+                optionen: { abruf: spion.abruf },
+            });
+            const h = await netz.haltend('/d');
+            try {
+                T.erwarte(h.status === 200, `haengender Strom: ${h.status}`);
+                await T.bis(async () => spion.gezaehlt === 7);
+                T.erwarte(spion.geschlossen === 0, 'Zaehler zu, bevor der Strom endet');
+            } finally {
+                h.zu();
+            }
+            await T.bis(async () => spion.geschlossen > 0 && abbruch.n > 0);
+            await T.ruhe();
+            T.erwarte(
+                spion.gezaehlt === 7 && spion.geschlossen === 1 && abbruch.n === 1,
+                `Abbruch: ${spion.gezaehlt} Bytes, ${spion.geschlossen}x zu, Strom ${abbruch.n}x abgebrochen`,
+            );
+            await T.bis(async () => DateiAuslieferung.laufendeStroeme === 0);
+
+            // Ein grosser Strom in ungleichen Teilen (auch ein Riesen-Teil): jedes Byte gezaehlt, einmal zu.
+            const teile = [1, 10, 70_000, 5, 200_000, 3].map((n) => randomBytes(n));
+            const gesamt = teile.reduce((s, t) => s + t.byteLength, 0);
+            const voll = new AbrufSpion();
+            setze({
+                datei: () =>
+                    DateiErgebnis.aus(
+                        { art: 'datei', name: 'g.bin', mimeType: 'application/octet-stream', inhalt: teileStrom(teile) },
+                        'base',
+                    ),
+                optionen: { abruf: voll.abruf },
+            });
+            const g = await netz.anfrage('GET', '/d');
+            await T.bis(async () => voll.geschlossen > 0);
+            await T.ruhe();
+            T.erwarte(
+                g.status === 200 && g.body.equals(Buffer.concat(teile)) && voll.gezaehlt === gesamt && voll.geschlossen === 1,
+                `grosser Strom: ${g.status}, ${g.body.length}/${gesamt} Bytes, ${voll.gezaehlt} gezaehlt, ${voll.geschlossen}x zu`,
+            );
+
+            // Bytes, deren Leser mitten drin geht: weniger als alles gezaehlt, einmal zu. 16 MiB wie im M3-Fall: mehr, als
+            // Socket-Puffer schlucken.
+            const gross = new Uint8Array(16 * 1024 * 1024).fill(3);
+            const halb = new AbrufSpion();
+            setze({
+                datei: () =>
+                    DateiErgebnis.aus({ art: 'datei', name: 'b.bin', mimeType: 'application/octet-stream', inhalt: gross }, 'base'),
+                optionen: { abruf: halb.abruf },
+            });
+            const b = await netz.haltend('/d');
+            try {
+                T.erwarte(b.status === 200, `grosse Bytes: ${b.status}`);
+                await T.bis(async () => halb.gezaehlt > 0);
+            } finally {
+                b.zu();
+            }
+            await T.bis(async () => halb.geschlossen > 0);
+            await T.ruhe();
+            T.erwarte(
+                halb.geschlossen === 1 && halb.gezaehlt > 0 && halb.gezaehlt < gross.byteLength,
+                `Bytes abgebrochen: ${halb.gezaehlt} gezaehlt, ${halb.geschlossen}x zu`,
+            );
+            await T.bis(async () => DateiAuslieferung.bytesInArbeit === 0);
+        });
+    }
+
+    private async maxBytesFall(): Promise<void> {
+        const T = DateiAusgabeTests;
+        await this.direkt(async (netz, setze) => {
+            const code = (a: Antwort): string => {
+                try {
+                    return String(JSON.parse(a.body.toString()).code);
+                } catch {
+                    return '';
+                }
+            };
+            // Bytes mit bekannter Laenge: ueber der Grenze 413 (auch HEAD), ohne Anmeldung; genau auf der Grenze 200.
+            const spion = new AbrufSpion();
+            setze({ datei: T.bild, optionen: { abruf: spion.abruf, maxBytes: 999 } });
+            const zuGross = await netz.anfrage('GET', '/d');
+            T.erwarte(zuGross.status === 413 && code(zuGross) === 'zu_gross', `Bytes ueber maxBytes: ${zuGross.status} ${code(zuGross)}`);
+            T.erwarte((await netz.anfrage('HEAD', '/d')).status === 413, 'Bytes ueber maxBytes, HEAD');
+            T.erwarte(spion.anmeldungen.length === 0, `Anmeldung trotz 413: ${spion.anmeldungen.length}`);
+            setze({ datei: T.bild, optionen: { maxBytes: 1000 } });
+            const passt = await netz.anfrage('GET', '/d');
+            T.erwarte(passt.status === 200 && passt.body.length === 1000, `Bytes genau maxBytes: ${passt.status}`);
+            // Hoeher als DATEI_MAX_BYTES gilt nicht: die Grenze des Dienstes bleibt (die Datei hier ist klein, also 200).
+            setze({ datei: T.bild, optionen: { maxBytes: DATEI_MAX_BYTES * 4 } });
+            T.erwarte((await netz.anfrage('GET', '/d')).status === 200, 'maxBytes ueber DATEI_MAX_BYTES');
+
+            // Quelle mit bekannter Groesse (Dog) oder Content-Length: 413; die Quelle wird bei bekannter Groesse nicht gefragt.
+            const abrufe = { n: 0 };
+            setze({ datei: () => T.quelle(abrufe), optionen: { maxBytes: 50 } });
+            const q = await netz.anfrage('GET', '/d');
+            T.erwarte(
+                q.status === 413 && code(q) === 'zu_gross' && abrufe.n === 0,
+                `Quelle (groesse 100) ueber 50: ${q.status}, ${abrufe.n} Abrufe`,
+            );
+            setze({ datei: () => T.quelle(abrufe, null), optionen: { maxBytes: 50 } });
+            const qLaenge = await netz.anfrage('GET', '/d');
+            T.erwarte(qLaenge.status === 413 && abrufe.n === 1, `Quelle (Content-Length 100) ueber 50: ${qLaenge.status}`);
+
+            // Unbekannte Laenge (Strom, Quelle ohne Content-Length): Abbruch, sobald mehr flossen; gezaehlt nur, was hinausging.
+            const strom = new AbrufSpion();
+            setze({
+                datei: () =>
+                    DateiErgebnis.aus(
+                        {
+                            art: 'datei',
+                            name: 's.txt',
+                            mimeType: 'text/plain',
+                            inhalt: teileStrom(['eins-', 'zwei-', 'drei'].map((t) => Buffer.from(t))),
+                        },
+                        'base',
+                    ),
+                optionen: { abruf: strom.abruf, maxBytes: 10 },
+            });
+            const s = await netz.anfrage('GET', '/d');
+            await T.bis(async () => strom.geschlossen > 0);
+            await T.ruhe();
+            // Wie viel der zwei erlaubten Teile vor dem Abbruch noch an die Antwort ging, haengt am Takt: nie mehr als 10, nie
+            // weniger als beim Leser ankam.
+            T.erwarte(
+                s.abgebrochen &&
+                    s.body.length <= strom.gezaehlt &&
+                    strom.gezaehlt <= 10 &&
+                    strom.anmeldungen.length === 1 &&
+                    strom.geschlossen === 1,
+                `Strom ueber maxBytes: ${s.status} abgebrochen=${s.abgebrochen} ${s.body.length} Bytes, ${strom.gezaehlt} gezaehlt`,
+            );
+            const ohneLaenge: DateiQuelle = {
+                lade: async () =>
+                    new Response(teileStrom([QUELLE_DATEN.slice(0, 50), QUELLE_DATEN.slice(50)]), {
+                        status: 200,
+                        headers: { etag: '"o-1"' },
+                    }),
+            };
+            setze({
+                datei: () => DateiErgebnis.aus({ art: 'datei', name: 'o.png', mimeType: 'image/png', inhalt: ohneLaenge }, 'base'),
+                optionen: { maxBytes: 60 },
+            });
+            const o = await netz.anfrage('GET', '/d');
+            T.erwarte(
+                o.abgebrochen && o.body.length <= 60,
+                `Quelle ohne Laenge ueber maxBytes: abgebrochen=${o.abgebrochen} ${o.body.length}`,
+            );
+        });
+        // Abgebrochene Stroeme geben ihren Platz erst frei, wenn liefere zurueckkehrt — kurz nach dem Ende beim Leser.
+        await T.bis(async () => DateiAuslieferung.laufendeStroeme === 0);
+    }
+
+    private async geheimFensterFall(): Promise<void> {
+        const T = DateiAusgabeTests;
+        const wert = DaGeheimDog.wert;
+        const muster = DateiAuslieferung.geheimnisBytes([wert, Buffer.from(wert).toString('base64'), wert]);
+        T.erwarte(muster.length === 2, `geheimnisBytes: ${muster.length} Muster statt 2 (doppelte fallen weg)`);
+        const latin = DateiAuslieferung.geheimnisBytes(['äbcdefgh', '€uro-1234', '']);
+        T.erwarte(latin.length === 3, `geheimnisBytes mit latin1/Euro: ${latin.length} Muster statt 3`);
+        // Der Text-Rueckfall bekommt nie mehr als ein Fenster; die Byte-Suche gibt ihm nur Name und Typ.
+        const block = DateiAuslieferung.PRUEF_BLOCK_BYTES;
+        const fenster = block + DateiAuslieferung.TEXT_UEBERLAPP;
+        let laengste = 0;
+        const geheim = (t: string): boolean => {
+            laengste = Math.max(laengste, t.length);
+            return t.includes(wert);
+        };
+        const inhalt = (vorher: number, gesamt: number): Buffer =>
+            Buffer.concat([Buffer.alloc(vorher, 'x'), Buffer.from(wert), Buffer.alloc(gesamt - vorher - wert.length, 'y')]);
+        const code = (a: Antwort): string => {
+            try {
+                return String(JSON.parse(a.body.toString()).code);
+            } catch {
+                return '';
+            }
+        };
+        await this.direkt(async (netz, setze) => {
+            // Bytes (300 KB), der Wert ueber einer Blockgrenze: Text-Rueckfall in Fenstern, Byte-Suche ohne Text.
+            const bytes = inhalt(block - 10, 300_000);
+            const bytesDatei = () =>
+                DateiErgebnis.aus({ art: 'datei', name: 'g.bin', mimeType: 'application/octet-stream', inhalt: bytes }, 'base');
+            laengste = 0;
+            setze({ datei: bytesDatei, optionen: { geheim } });
+            const text = await netz.anfrage('GET', '/d');
+            T.erwarte(text.status === 502 && code(text) === 'datei_geheimnis', `Bytes, Text-Rueckfall: ${text.status} ${code(text)}`);
+            T.erwarte(laengste > 0 && laengste <= fenster, `Text-Rueckfall las ${laengste} Zeichen am Stueck (Fenster ${fenster})`);
+            laengste = 0;
+            setze({ datei: bytesDatei, optionen: { geheim, geheimnisse: () => muster } });
+            const byte = await netz.anfrage('GET', '/d');
+            T.erwarte(byte.status === 502 && code(byte) === 'datei_geheimnis', `Bytes, Byte-Suche: ${byte.status} ${code(byte)}`);
+            T.erwarte(laengste < 100, `Byte-Suche gab dem Text-Rueckfall ${laengste} Zeichen`);
+
+            // Strom: der Wert ueber eine Stueckgrenze (Byte-Suche) und ueber eine Blockgrenze in einem Riesen-Stueck (Text).
+            const geteilt = () =>
+                DateiErgebnis.aus(
+                    {
+                        art: 'datei',
+                        name: 'g.txt',
+                        mimeType: 'text/plain',
+                        inhalt: teileStrom([
+                            Buffer.from('A'.repeat(1000) + wert.slice(0, 6)),
+                            Buffer.from(wert.slice(6) + 'B'.repeat(1000)),
+                        ]),
+                    },
+                    'base',
+                );
+            laengste = 0;
+            setze({ datei: geteilt, optionen: { geheim, geheimnisse: () => muster } });
+            const naht = await netz.anfrage('GET', '/d');
+            T.erwarte(
+                naht.abgebrochen && !naht.body.includes(wert) && !naht.body.includes(wert.slice(0, 6)) && laengste < 100,
+                `Strom, Wert ueber der Stueckgrenze: abgebrochen=${naht.abgebrochen}, ${naht.body.length} Bytes, Text ${laengste}`,
+            );
+            laengste = 0;
+            const riesig = inhalt(2 * block - 10, 300_000);
+            setze({
+                datei: () =>
+                    DateiErgebnis.aus({ art: 'datei', name: 'r.txt', mimeType: 'text/plain', inhalt: teileStrom([riesig]) }, 'base'),
+                optionen: { geheim },
+            });
+            const block2 = await netz.anfrage('GET', '/d');
+            T.erwarte(
+                block2.abgebrochen && !block2.body.includes(wert) && laengste > 0 && laengste <= fenster,
+                `Strom, Wert ueber der Blockgrenze im Riesen-Stueck: abgebrochen=${block2.abgebrochen}, Text ${laengste} (Fenster ${fenster})`,
+            );
+
+            // Ohne Wert: der Strom kommt Byte fuer Byte unverfaelscht an (Rest und Naht richtig weitergegeben), beide Wege.
+            const teile = [1, 10, 70_000, 5, 200_000, 3, 17].map((n) => randomBytes(n));
+            for (const [label, optionen] of [
+                ['Byte-Suche', { geheimnisse: () => muster }],
+                ['Text-Rueckfall', { geheim }],
+            ] as const) {
+                setze({
+                    datei: () =>
+                        DateiErgebnis.aus(
+                            { art: 'datei', name: 'z.bin', mimeType: 'application/octet-stream', inhalt: teileStrom(teile) },
+                            'base',
+                        ),
+                    optionen,
+                });
+                const a = await netz.anfrage('GET', '/d');
+                T.erwarte(
+                    a.status === 200 && !a.abgebrochen && a.body.equals(Buffer.concat(teile)),
+                    `${label}: sauberer Strom verfaelscht (${a.status}, ${a.body.length} Bytes)`,
+                );
+            }
+        });
     }
 
     /** Wartet (hoechstens 3 s), bis die Bedingung gilt; sonst Fehler. */

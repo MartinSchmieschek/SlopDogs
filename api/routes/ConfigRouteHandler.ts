@@ -42,6 +42,7 @@ import type { KennelListe } from '../../services/KennelListe';
 import type { DogStatsService } from '../../services/DogStatsService';
 import type { SeededKennelDelete } from '../../services/SeededKennelDelete';
 import { BesucherSchreibenSchalter } from '../../services/schreiben/BesucherSchreibenSchalter';
+import { KennelOrdnerSchalter } from '../../services/schreiben/KennelOrdnerSchalter';
 import { API_ROUTE } from './routeTable';
 
 /**
@@ -407,12 +408,14 @@ export class ConfigRouteHandler {
                 const ohne = { ...input };
                 delete ohne.besucherSchluessel;
                 delete ohne.besucherSchreiben;
+                delete ohne.kennelOrdnerLesen;
                 const selbst = req.ctx?.user?.id ?? null;
                 // Teil 7.9: Schreiben fuer Besucher gibt der Besitzer nie beim Anlegen frei, nur per Schalter (PUT).
                 input = {
                     ...ohne,
                     besucherSchluesselVon: selbst && ohne.ownerId === selbst ? selbst : null,
                     besucherSchreibenVon: null,
+                    kennelOrdnerVon: null,
                 };
             }
 
@@ -589,11 +592,13 @@ export class ConfigRouteHandler {
                 frozen: _frozenIn,
                 besucherSchluessel: schalterIn,
                 besucherSchreiben: schreibenIn,
+                kennelOrdnerLesen: ordnerIn,
                 besitzBestaetigen: besitzSchalterIn,
                 ...body
             } = req.body ?? {};
             delete body.besucherSchluesselVon;
             delete body.besucherSchreibenVon;
+            delete body.kennelOrdnerVon;
             delete body.besitzBestaetigtVon;
             // B1: speichert der Besitzer selbst (Kennel oder Dog), nimmt er ihn damit als eigenen an; speichert jemand anders
             // (Editor, Super-User), erlischt die Bestaetigung — bis dahin bekommt der Lauf keine Verbindung und keine Ablage.
@@ -643,6 +648,14 @@ export class ConfigRouteHandler {
                 // Void (Teil 7): speichert ein Nicht-Besitzer (Editor), erlischt die Schreib-Freigabe — sonst koennte er
                 // Dogs in einen freigegebenen Kennel setzen, die ins Drive des Besitzers schreiben. Der Besitzer schaltet neu.
                 else if (!(besitzer && selbst === besitzer)) body.besucherSchreibenVon = null;
+                // Teil 5: „Editoren duerfen den Kennel-Ordner lesen“ — nur der Schalter des Besitzers setzt oder nimmt zurueck;
+                // ein Editor-Speichern behaelt die Freigabe (sie haengt nicht an der Besitz-Bestaetigung), eine Uebertragung leert sie.
+                const ordner = KennelOrdnerSchalter.auswerten(ordnerIn, besitzer, selbst);
+                if (!ordner.ok) {
+                    res.status(ordner.status).json({ error: ordner.fehler, error_description: ordner.text });
+                    return;
+                }
+                if (ordner.wert !== undefined) body.kennelOrdnerVon = ordner.wert;
             }
             const nextVisibility = normalizeVisibility(body.visibility);
             if (nextVisibility && nextVisibility !== (existing.data as any).visibility && !canManageAcl(existing.data, req.ctx)) {

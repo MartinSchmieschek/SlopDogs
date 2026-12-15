@@ -76,7 +76,12 @@ export class KennelFingerprints {
         const runnable = dogs.own.filter((dog) => policy.mayRun(dog.acl));
         const classification = await this.classifier.classifyResolved(dogs);
         const ttl = ResultCacheTtl.ofKennel(config);
-        const k = config as IKennelConfig & { lineageId?: string; ownerId?: string | null; editors?: unknown };
+        const k = config as IKennelConfig & {
+            lineageId?: string;
+            ownerId?: string | null;
+            editors?: unknown;
+            kennelOrdnerVon?: string | null;
+        };
         const content = {
             v: 1,
             server: this.serverStamp(),
@@ -87,6 +92,8 @@ export class KennelFingerprints {
                 ownerId: k.ownerId ?? null,
                 editors: [...parseList(k.editors as string | string[] | null | undefined)].sort(),
                 ttl: ttl.value,
+                // Teil 5 (Nira): ein Ergebnis mit offenem Kennel-Ordner gilt nach dem Abschalten nicht mehr.
+                kennelOrdnerVon: k.kennelOrdnerVon ?? null,
             },
             own: dogs.own
                 .map((dog) => [dog.lineageId, dog.versionId, dog.type, policy.mayRun(dog.acl), KennelFingerprints.aclText(dog)])
@@ -108,7 +115,19 @@ export class KennelFingerprints {
     }
 
     private static memoKeyOf(config: IKennelConfig): string {
-        const k = config as IKennelConfig & { ownerId?: string | null; editors?: unknown; resultCacheTtl?: unknown };
-        return JSON.stringify([config.id, config.dogIds ?? [], k.ownerId ?? null, k.editors ?? null, k.resultCacheTtl ?? 0]);
+        const k = config as IKennelConfig & {
+            ownerId?: string | null;
+            editors?: unknown;
+            resultCacheTtl?: unknown;
+            kennelOrdnerVon?: string | null;
+        };
+        return JSON.stringify([
+            config.id,
+            config.dogIds ?? [],
+            k.ownerId ?? null,
+            k.editors ?? null,
+            k.resultCacheTtl ?? 0,
+            k.kennelOrdnerVon ?? null,
+        ]);
     }
 }

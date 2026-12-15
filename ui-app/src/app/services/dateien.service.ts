@@ -29,6 +29,22 @@ export class DateienService {
     });
   }
 
+  // --- Kennel folder (SlopDogs/<kennel> in the owner's Drive) ---
+
+  /** The files in the kennel folder of the signed-in owner. */
+  listKennel(kennel: string, seite?: string | null): Observable<IDateienListe> {
+    let params = new HttpParams().set('kennel', kennel);
+    if (seite) params = params.set('seite', seite);
+    return this.http.get<IDateienListe>('/api/dateien', { params });
+  }
+
+  /** One-time upload address into the kennel folder (owner only, else 403 nicht_besitzer). */
+  hochladeAdresseKennel(name: string, kennel: string): Observable<IHochladeAdresse> {
+    return this.http.post<IHochladeAdresse>('/api/dateien/hochladen-adresse', { name, kennel });
+  }
+
+  // --- End kennel folder ---
+
   freigeben(id: string): Observable<IFreigabeAntwort> {
     return this.http.post<IFreigabeAntwort>(`/api/dateien/${encodeURIComponent(id)}/freigabe`, {});
   }

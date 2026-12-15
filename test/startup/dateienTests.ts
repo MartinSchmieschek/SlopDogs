@@ -1,6 +1,6 @@
 /**
  * Dateien im eigenen Google Drive ueber das Plugin `dateien` aus dogs-drive (Teil 3, 4, 7.8): Upload-Weg, REST, MCP,
- * Auslieferung ueber den System-Kennel (`/k/datei?datei=<id>`, `?link=`), Kurzweg `/f/<id>` (308), Freigaben im Lauf,
+ * Auslieferung ueber den System-Kennel (`/k/datei?datei=<id>`, `?link=`), kein Sonderweg `/f/<id>`, Freigaben im Lauf,
  * Altbestand beim Start. Ohne Google: Token-Endpunkt und Drive sind Attrappen hinter einem injizierten `fetch`, je
  * Nutzer ein eigenes Drive (wie in echt: jede Verbindung sieht nur das Drive ihres Kontos).
  *
@@ -324,8 +324,9 @@ export class DateienTests {
                 'Dateien: Altbestand — fremd/anonym 503, Besitzer im eigenen Kennel ok; start() heilt, danach oeffentlich',
                 () => this.altbestandFall(kennels),
             );
-            await this.check('Dateien: /f/<id> → 308 auf /k/datei (CORS/CORP auf 308 und Ziel); 404 ohne Muster/Kennel/mit Besitzer', () =>
-                this.kurzwegFall(),
+            await this.check(
+                'Dateien: /f/<id> antwortet wie jede unbekannte Adresse (kein Kurzweg, keine Umleitung, kein offenes CORS)',
+                () => this.keinKurzwegFall(),
             );
             await this.check('Dateien: System-Kennel — ohne Besitzer angelegt, fremder Besitzer bleibt, fehlende Dogs nicht', () =>
                 this.systemKennelFall(kennels),
@@ -470,15 +471,10 @@ export class DateienTests {
         });
         handler.useVerbindungen(google);
         handler.useLaufErweiterungen({ freigaben: PluginFreigabenAnbieter.erweiterung(registry, this.paketVon) });
-        const routen = new PluginRouteHandler(registry, new SameOriginGuard(() => 'http://slopdogs.test'), this.systemKennels);
+        const routen = new PluginRouteHandler(registry, new SameOriginGuard(() => 'http://slopdogs.test'));
         const app = express();
         app.use(new SecurityHeaders().middleware());
-        app.use(
-            new CorsHeaders(
-                () => undefined,
-                (p) => routen.istKurzweg(p),
-            ).middleware(),
-        );
+        app.use(new CorsHeaders(() => undefined).middleware());
         app.use(routen.ohneRoh(express.json({ limit: '5mb' })));
         app.use(MiniHttp.identity());
         routen.registerRoutes(app);
@@ -681,7 +677,10 @@ export class DateienTests {
                 'dateien_liste,dateien_ablegen,dateien_hochladen_adresse,dateien_freigeben,dateien_loeschen',
             `Werkzeuge: ${e.werkzeuge.map((w) => w.name).join(',')}`,
         );
-        DateienTests.erwarte(e.kurzweg?.praefix === 'f' && e.systemKennel?.id === 'datei' && !!e.ablage, 'Kurzweg/System-Kennel/Ablage');
+        // Kurzwege gibt es nicht mehr (dogs-drive 0.4.0 liefert keinen; ein aelteres Paket mit `kurzweg` ignoriert der
+        // Server — das prueft der Regelfall mit Plugin „zwei“).
+        DateienTests.erwarte(!('kurzweg' in e), 'Kurzweg im Registry-Eintrag');
+        DateienTests.erwarte(e.systemKennel?.id === 'datei' && !!e.ablage, 'System-Kennel/Ablage');
         DateienTests.erwarte(JSON.stringify(reg.funktionen()) === '{"dateien":true}', `funktionen: ${JSON.stringify(reg.funktionen())}`);
         const pfade = reg.expressPfade().sort().join(' ');
         for (const p of [
@@ -690,9 +689,9 @@ export class DateienTests {
             '/api/dateien/hochladen/:token',
             '/api/dateien/:id/freigabe',
             '/api/dateien/:id',
-            '/f/:id',
         ])
             DateienTests.erwarte(pfade.split(' ').includes(p), `Pfad ${p} fehlt: ${pfade}`);
+        DateienTests.erwarte(!pfade.split(' ').some((p) => p.startsWith('/f/')), `Express-Pfad unter /f/: ${pfade}`);
 
         // Nur aus der Config: dieselbe Plugin-Form an einer Klasse ohne Paket (Nachbau) registriert nichts.
         const host = this.leererHost();
@@ -731,9 +730,10 @@ export class DateienTests {
                 klasse(stub('eins')),
                 klasse(
                     stub('zwei', 1, {
-                        kurzweg: { praefix: 'k', idMuster: /^a$/, ziel: () => '/k/x' },
                         routen: [{ methode: 'GET', pfad: '/../x', anmeldung: 'frei', behandle: async () => ({ status: 200, json: null }) }],
                         systemKennel: { id: 'x', name: 'x', beschreibung: 'x', dogIds: ['base:GibtEsNicht'] },
+                        // Ein aelteres Paket mit Kurzweg (sogar auf /k/): der Server ignoriert ihn ganz.
+                        kurzweg: { praefix: 'k', idMuster: /^[a-z]{3}$/, ziel: (id: string) => `/k/x?datei=${id}` },
                     }),
                 ),
             ],
@@ -743,8 +743,9 @@ export class DateienTests {
         );
         DateienTests.erwarte(regeln.namen.join(',') === 'eins,zwei', `Regeln: ${regeln.namen.join(',')} | ${warnungen.join(' | ')}`);
         const zwei = regeln.eintraege.find((x) => x.name === 'zwei')!;
-        DateienTests.erwarte(!zwei.kurzweg && zwei.routen.length === 0 && !zwei.systemKennel, 'Kurzweg /k/, Pfad mit .., fehlender Dog');
-        for (const muster of [/Version 1/, /gehoert dem Server/, /mehrfach/, /festen Pfad/, /Route/, /nicht in der Config/])
+        DateienTests.erwarte(zwei.routen.length === 0 && !zwei.systemKennel, 'Pfad mit .., fehlender Dog');
+        DateienTests.erwarte(!('kurzweg' in zwei), 'Kurzweg eines aelteren Pakets im Eintrag');
+        for (const muster of [/Version 1/, /gehoert dem Server/, /mehrfach/, /Route/, /nicht in der Config/])
             DateienTests.erwarte(
                 warnungen.some((w) => muster.test(w)),
                 `Warnung ${muster}: ${warnungen.join(' | ')}`,
@@ -1265,65 +1266,42 @@ export class DateienTests {
         DateienTests.erwarte(this.medienAbrufe(this.a) === medien + 1, 'nach Heilung weiter ueber die Verbindung');
     }
 
-    // --- 9. Kurzweg /f/ ---
+    // --- 9. Kein Kurzweg: /f/ ist eine unbekannte Adresse ---
 
-    private async kurzwegFall(): Promise<void> {
-        const inhalt = DateienTests.bytes(700, 15);
-        const d = await this.lade(this.a, 'kurz.png', 'image/png', inhalt, { freigeben: true });
-        const { pfad, id } = DateienTests.ziel(d.oeffentlich);
-        const r = await this.anfrage('GET', `/f/${id}`, { headers: { origin: 'https://fremd.example' } });
-        if (r.status !== 308 || r.headers.location !== pfad) throw new Error(`308: ${r.status} ${String(r.headers.location)}`);
-        DateienTests.erwarte(
-            r.headers['access-control-allow-origin'] === '*',
-            `308 ACAO ${String(r.headers['access-control-allow-origin'])}`,
-        );
-        DateienTests.erwarte(
-            r.headers['cross-origin-resource-policy'] === 'cross-origin',
-            `308 CORP ${String(r.headers['cross-origin-resource-policy'])}`,
-        );
-        DateienTests.erwarte(
-            /max-age=\d{1,4}\b/.test(String(r.headers['cache-control'])),
-            `308 Cache-Control ${String(r.headers['cache-control'])}`,
-        );
-        const kopf = await this.anfrage('HEAD', `/f/${id}`);
-        DateienTests.erwarte(kopf.status === 308 && kopf.headers.location === pfad, `HEAD: ${kopf.status}`);
-        // fetch (mode cors) und <img src> folgen nur, wenn auch das Ziel CORS/CORP erlaubt.
-        const ziel = await this.anfrage('GET', String(r.headers.location), { headers: { origin: 'https://fremd.example' } });
-        if (ziel.status !== 200 || Buffer.compare(ziel.body, inhalt) !== 0) throw new Error(`Ziel: ${ziel.status}`);
-        DateienTests.dateiKoepfe(ziel, 'Ziel der 308', d.id);
-        // Preflight auf den Kurzweg.
+    private async keinKurzwegFall(): Promise<void> {
+        const d = await this.lade(this.a, 'kurz.png', 'image/png', DateienTests.bytes(700, 15), { freigeben: true });
+        const { id } = DateienTests.ziel(d.oeffentlich);
+        const fremd = { headers: { origin: 'https://fremd.example' } };
+        // Massstab: eine andere unbekannte zweiteilige Adresse mit derselben ID.
+        const vergleich = await this.anfrage('GET', `/zz/${id}`, fremd);
+        for (const methode of ['GET', 'HEAD'] as const) {
+            const r = await this.anfrage(methode, `/f/${id}`, fremd);
+            DateienTests.erwarte(
+                r.status === vergleich.status && r.status !== 308 && r.status !== 200,
+                `${methode} /f/<id>: ${r.status}, unbekannte Adresse: ${vergleich.status}`,
+            );
+            DateienTests.erwarte(!r.headers.location, `${methode} /f/<id>: Location ${String(r.headers.location)}`);
+            DateienTests.erwarte(
+                r.headers['access-control-allow-origin'] !== '*',
+                `${methode} /f/<id>: ACAO ${String(r.headers['access-control-allow-origin'])}`,
+            );
+            DateienTests.erwarte(
+                r.headers['cross-origin-resource-policy'] !== 'cross-origin',
+                `${methode} /f/<id>: CORP ${String(r.headers['cross-origin-resource-policy'])}`,
+            );
+        }
+        // Preflight: keine offenen CORS-Kopfzeilen wie bei einem frueheren Kurzweg.
         const vorflug = await this.anfrage('OPTIONS', `/f/${id}`, {
             headers: { origin: 'null', 'access-control-request-headers': 'range' },
         });
         DateienTests.erwarte(
-            vorflug.status === 204 && vorflug.headers['access-control-allow-origin'] === '*',
-            `Preflight: ${vorflug.status}`,
+            vorflug.headers['access-control-allow-origin'] !== '*' &&
+                !/range/i.test(String(vorflug.headers['access-control-allow-headers'])),
+            `Preflight: ACAO ${String(vorflug.headers['access-control-allow-origin'])}, Headers ${String(vorflug.headers['access-control-allow-headers'])}`,
         );
-        // 404: ID passt nicht zum Muster (ganz), Pfad-Tricks.
-        for (const kaputt of ['/f/abc', `/f/${id}x`, '/f/..%2Fapi', `/f/${id.slice(0, 21)}%2F`]) {
-            const k = await this.anfrage('GET', kaputt);
-            if (k.status !== 404 || k.headers.location) throw new Error(`${kaputt}: ${k.status} ${String(k.headers.location)}`);
-        }
-        // Ohne System-Kennel und mit einem Kennel gleicher ID, der jemandem gehoert: 404.
-        for (const [label, kopfLeser] of [
-            ['kein Kennel', async () => null],
-            ['Kennel mit Besitzer', async () => ({ id: 'datei', lineageId: 'datei', ownerId: this.b })],
-        ] as const) {
-            const routen = new PluginRouteHandler(
-                this.haupt.registry,
-                new SameOriginGuard(() => undefined),
-                new SystemKennels(this.deps.kennelsStore, kopfLeser),
-            );
-            const app = express();
-            routen.registerRoutes(app);
-            const s = await MiniHttp.start(app);
-            try {
-                const x = await s.request('GET', `/f/${id}`);
-                if (x.status !== 404 || x.headers.location) throw new Error(`${label}: ${x.status}`);
-            } finally {
-                await s.close();
-            }
-        }
+        // Die einzige oeffentliche Form bleibt /k/datei?datei=<id>.
+        const offen = await this.anfrage('GET', `/k/datei?datei=${id}`);
+        DateienTests.erwarte(offen.status === 200, `/k/datei?datei=<id>: ${offen.status}`);
     }
 
     // --- 10. System-Kennel ---
@@ -2014,7 +1992,6 @@ export class DateienTests {
         merke(await this.anfrage('GET', pfad));
         merke(await this.anfrage('HEAD', pfad));
         merke(await this.anfrage('GET', pfad, { headers: { range: 'bytes=5000-' } }));
-        merke(await this.anfrage('GET', `/f/${id}`));
         // Google liefert HTML mit der ID (503) und ein Link auf die Datei mit HTML (502).
         this.welt.oeffentlichStoerung = (x) =>
             x === d.id ? new Response(`<html>${x}</html>`, { status: 200, headers: { 'content-type': 'text/html' } }) : null;
@@ -2177,7 +2154,12 @@ export class DateienTests {
         if (anonym.ergebnis.verbunden || (anonym.ergebnis as { grund: string }).grund !== 'anonym')
             throw new Error(`anonym: ${JSON.stringify(anonym.ergebnis)}`);
         const fremd = await lauf(this.b);
-        if (fremd.ergebnis.verbunden || (fremd.ergebnis as { grund: string }).grund !== 'nicht_verbunden')
+        // Teil 8 (Punkt 1): der wahre Grund — ein fremder Kennel, ohne Verbinden-Pfad und ohne Blick auf seine Verbindung.
+        if (
+            fremd.ergebnis.verbunden ||
+            (fremd.ergebnis as { grund: string }).grund !== 'fremder_kennel' ||
+            'verbindenPfad' in fremd.ergebnis
+        )
             throw new Error(`fremder Nutzer: ${JSON.stringify(fremd.ergebnis)}`);
         const superUser = await lauf(null, {}, { userId: null, isSuperUser: true });
         if (superUser.ergebnis.verbunden) throw new Error('Super-User verbunden');

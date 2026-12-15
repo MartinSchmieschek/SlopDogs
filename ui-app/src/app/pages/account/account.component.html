@@ -190,9 +190,49 @@
                         <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="!g.verfuegbar" (click)="connectGoogle()">Reconnect Google</button>
                       </div>
                     }
+                    @if (limits(); as l) {
+                      <fieldset class="req__write">
+                        <legend class="sd-label">File limits</legend>
+                        <p class="req__what sd-small sd-muted">All three limits on one page. They apply to your Drive files and your kennel folders; you yourself are never counted.</p>
+                        <div class="req__limits">
+                          <label class="sd-small">Max. file size (MB)
+                            <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'Max. file size in MB, ' + fileLimit.maxMb.min + ' to ' + fileLimit.maxMb.max"
+                              [value]="limMaxMb()" [disabled]="limBusy()" (input)="limMaxMb.set($any($event.target).value)" />
+                          </label>
+                        </div>
+                        <p class="req__what sd-small sd-muted">Applies to every upload (MCP, upload address, kennel folder) and to serving your files.</p>
+                        <div class="req__limits">
+                          <label class="sd-small">Visitor downloads per day
+                            <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'Visitor downloads per day, 0 to ' + fileLimit.downloads.max + ', 0 is unlimited'"
+                              [value]="limDownloads()" [disabled]="limBusy()" (input)="limDownloads.set($any($event.target).value)" />
+                          </label>
+                          <label class="sd-small">Visitor MB per day
+                            <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'Visitor MB per day, 0 to ' + fileLimit.downloadMb.max + ', 0 is unlimited'"
+                              [value]="limDownloadMb()" [disabled]="limBusy()" (input)="limDownloadMb.set($any($event.target).value)" />
+                          </label>
+                        </div>
+                        <p class="req__what sd-small sd-muted">0 = unlimited. Counts downloads of your shared files by others (also via a Drive link) and reads of your kennel folder by editors, per day (Berlin time), for all visitors together — one visitor can use up the day, then everyone (editors too) waits until midnight;
+                          beyond the limit they get “tageslimit_besitzer” (429) until midnight. A download is a request from the first byte or over half the file — small pieces count as none, so only the MB limit is a hard cap.
+                          Today: {{ l.heute.abrufe }} {{ l.heute.abrufe === 1 ? 'download' : 'downloads' }}, {{ l.heute.mb }} MB.</p>
+                        @if (g.verbindung?.verbunden && !expired) {
+                          <p class="req__what sd-small sd-muted">Visitor <strong>uploads</strong> per day are set below, under “Kennel runs writing to your Drive” (Also others: files and MB per day).</p>
+                        }
+                        @if (limProblem(); as e) {
+                          <p class="req__notice req__notice--error sd-small" role="alert">{{ e }}</p>
+                        }
+                        @if (limNotice(); as n) {
+                          <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
+                        }
+                        <div class="req__actions">
+                          <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="limDirty()"
+                            [disabled]="!limDirty() || limBusy() || !!limProblem()" [attr.aria-busy]="limBusy()"
+                            (click)="saveFileLimits()">{{ limBusy() ? 'Saving…' : 'Save' }}</button>
+                        </div>
+                      </fieldset>
+                    }
                     @if (g.verbindung?.verbunden && !expired && write(); as w) {
                       <fieldset class="req__write">
-                        <legend class="sd-label">Kennel runs writing to your Drive</legend>
+                        <legend class="sd-label">Kennel runs writing to your Drive · visitor uploads per day</legend>
                         @for (l of writeLevels; track l.value) {
                           <label class="req__radio sd-small">
                             <input type="radio" name="sd-write-level" [value]="l.value" [checked]="writeLevel() === l.value"
@@ -202,16 +242,16 @@
                         }
                         @if (writeLevel() === 'auch_andere') {
                           <div class="req__limits">
-                            <label class="sd-small">Files per day
+                            <label class="sd-small">Visitor uploads: files per day
                               <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'Files per day, ' + writeLimit.files.min + ' to ' + writeLimit.files.max"
                                 [value]="writeFiles()" [disabled]="writeBusy()" (input)="writeFiles.set($any($event.target).value)" />
                             </label>
-                            <label class="sd-small">MB per day
+                            <label class="sd-small">Visitor uploads: MB per day
                               <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'MB per day, ' + writeLimit.mb.min + ' to ' + writeLimit.mb.max"
                                 [value]="writeMb()" [disabled]="writeBusy()" (input)="writeMb.set($any($event.target).value)" />
                             </label>
                           </div>
-                          <p class="req__what sd-small sd-muted">Resets at midnight (Berlin time); then writing fails until the next day. Max 25 MB per file.
+                          <p class="req__what sd-small sd-muted">Resets at midnight (Berlin time); then writing fails until the next day. Max file size: see “File limits”.
                             Today visitors wrote {{ w.schreibHeuteDateien ?? 0 }} {{ (w.schreibHeuteDateien ?? 0) === 1 ? 'file' : 'files' }} ({{ w.schreibHeuteMb ?? 0 }} MB).
                             Each kennel needs its own permission: “Visitors may write to my Drive” in its settings.</p>
                         }
@@ -324,7 +364,7 @@
         <section class="pane">
           <h3 class="sd-h2">Your files</h3>
           <p class="sd-small sd-muted">Stored in the folder “SlopDogs” in your Google Drive. SlopDogs only sees files it created. Max {{ filesMaxMb() }} MB per file.</p>
-          <p class="sd-small sd-muted">Public files stay reachable at their /f/ link even when your Google connection expires. Uploading, deleting and sharing still need the connection.</p>
+          <p class="sd-small sd-muted">Public files stay reachable at their public /k/datei?datei=… link even when your Google connection expires. Uploading, deleting and sharing still need the connection.</p>
           @if (reqNotice(); as n) {
             <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
           }
@@ -348,7 +388,7 @@
                   </label>
                   <label class="upload__share sd-small">
                     <input type="checkbox" [checked]="shareAfterUpload()" (change)="shareAfterUpload.set($any($event.target).checked)" />
-                    Public (shareable /f/ link)
+                    Public (shareable /k/datei?datei=… link)
                   </label>
                 </div>
                 @if (uploadPercent() !== null) {

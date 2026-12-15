@@ -63,13 +63,14 @@ async function main(): Promise<void> {
             // Die Datei-Handler antworten mit eigenem Text (`upload_token_ungueltig`, `Nicht gefunden.`): steht er da,
             // war der Handler montiert, auch wenn der Status ebenfalls 404 ist.
             hochladenHandler: /upload_token_ungueltig/.test(hochladen.text),
+            // /f/ gibt es auch mit Plugin nicht mehr: unbekannte Adresse, nie ein Handler des Plugins.
             f: f.status,
             fHandler: f.text === 'Nicht gefunden.',
             kDatei: kDatei.status,
             kDateiText: kDatei.text.slice(0, 300),
             kDateiKennelDa: dateiZeilen.length > 0,
             kDateiKennelVomKind: dateiZeilen.some((z) => (z.createdAt ? new Date(z.createdAt).getTime() : 0) >= bootBeginn),
-            pluginRouten: stack.some((p) => p.startsWith('/api/dateien') || p === '/f/:id'),
+            pluginRouten: stack.some((p) => p.startsWith('/api/dateien') || p.startsWith('/f/')),
             openapi: openapi.status,
             openapiDateien: /dateien_/.test(openapi.text),
             readme: readme.status,

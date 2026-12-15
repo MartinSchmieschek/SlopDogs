@@ -45,6 +45,7 @@ model Dog {
   // Teil 7.9: wer Besuchern das Schreiben in sein Drive fuer diesen Kennel freigegeben hat (User.id). Nur per Schalter des
   // Besitzers (nie automatisch), gilt nur, solange es der Besitzer ist und nur an der Kopfversion; Uebertragung leert es.
   besucherSchreibenVon  String?
+  kennelOrdnerVon       String?
   // B1 (15.12.): wer diesen Kennel/Dog als eigenen bestaetigt hat (User.id). Gilt nur, solange es der Besitzer ist, und nur
   // am Kopf. Anlegen und Speichern durch den Besitzer setzen es; Speichern durch andere und jede Uebertragung leeren es.
   // null (Altbestand) = unbestaetigt: keine Verbindung, keine Ablage, kein besitzerDogs. Additiv.
@@ -422,12 +423,28 @@ model UserVerbindung {
 
   @@unique([userId, anbieter])
 }
+// Teil 8 (15.12.): die Datei-Grenzen, die ein Nutzer fuer sein Drive einstellt — eigene Tabelle je Nutzer (nicht an der
+// UserVerbindung: die wird beim Trennen geloescht, die Grenzen sollen bleiben). Fehlt die Zeile, gelten die Standards
+// (25 MB je Datei, Besucher-Abrufe unbegrenzt). besucherAbrufeTag/besucherMbTag 0 = unbegrenzt. Gezaehlt werden Abrufe
+// seiner Dateien ueber /k/datei?datei= durch andere (nicht ?link=, nie er selbst) und Lesen ueber die Kennel-Ordner-
+// Verbindung durch Editoren, je Berliner Tag (wie schreibTag), atomar; Bytes in KiB (Int reicht bis 2 TiB am Tag).
+model DateiGrenze {
+  userId            String   @id                 // User.id
+  maxDateiMb        Int      @default(25)        // 1-25: groesste Datei (Upload, Ablage, Auslieferung)
+  besucherAbrufeTag Int      @default(0)         // 0 = unbegrenzt
+  besucherMbTag     Int      @default(0)         // 0 = unbegrenzt
+  abrufTag          String?                      // YYYY-MM-DD Europe/Berlin des Zaehlerstands
+  abrufeHeute       Int      @default(0)
+  abrufKibHeute     Int      @default(0)
+  updatedAt         DateTime @updatedAt
+}
 
-// Oeffentlich freigegebene Drive-Dateien (Teil 3): /f/<publicId> liefert die Datei mit der Google-Verbindung des
+
+// Oeffentlich freigegebene Drive-Dateien (Teil 3): /k/datei?datei=<publicId> liefert die Datei mit der Google-Verbindung des
 // Besitzers aus. publicId ist zufaellig (128 Bit, base64url), nie die Drive-ID. Freigeben = Zeile anlegen,
-// Widerrufen = Zeile loeschen; die Tabelle ist die Wahrheit fuer /f/. Typ und Name fuer die Kopfzeilen der Auslieferung.
+// Widerrufen = Zeile loeschen; die Tabelle ist die Wahrheit fuer /k/datei. Typ und Name fuer die Kopfzeilen der Auslieferung.
 // Seit dogs-drive 0.2.0 ist die Datei zusaetzlich in Drive fuer „Jeder mit dem Link“ freigegeben (driveOeffentlich):
-// /f/ laedt sie dann zuerst ohne Verbindung, die Verbindung des Besitzers ist nur noch Rueckfall.
+// /k/datei laedt sie dann zuerst ohne Verbindung, die Verbindung des Besitzers ist nur noch Rueckfall.
 model DateiFreigabe {
   publicId     String    @id                // zufaellig, 22 Zeichen base64url — die oeffentliche Adresse
   ownerId      String                      // User.id — wem die Datei (und die Verbindung) gehoert
@@ -436,7 +453,7 @@ model DateiFreigabe {
   mimeType     String
   size         Int                         // Bytes (hoechstens 25 MB)
   etag         String?                     // Inhalts-ETag beim Freigeben/Ersetzen (MD5 von Drive)
-  driveOeffentlich Boolean @default(false) // auch in Drive selbst „Jeder mit dem Link“ (anyone/reader): /f/ laedt dann ohne Verbindung
+  driveOeffentlich Boolean @default(false) // auch in Drive selbst „Jeder mit dem Link“ (anyone/reader): /k/datei laedt dann ohne Verbindung
   kontoMail    String?                     // Google-Konto der Verbindung beim Freigeben: Entziehen/Loeschen nur mit demselben Konto (null = Altbestand)
   createdAt    DateTime  @default(now())
 

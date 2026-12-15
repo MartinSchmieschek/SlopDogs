@@ -6,15 +6,18 @@
 //     Google-Hosts (https, Standard-Port, keine Zugangsdaten in der URL), setzt den Bearer selbst und folgt
 //     keiner Umleitung. Der Token landet zusaetzlich im Scrub des Laufs (KeyRunState), falls ein Dog ihn doch
 //     irgendwo spiegelt.
-//   - Kein Rueckgriff auf den Kennel-Besitzer: der Anbieter eines Laufs kennt genau einen Nutzer.
+//   - Kein Rueckgriff auf den Kennel-Besitzer fuer die volle Verbindung: sie gehoert genau dem Ausfuehrenden. Einzige
+//     Ausnahme ist die Kennel-Ordner-Verbindung (Teil 5): nur lesen, nur der Ordner dieses Kennels im Drive des
+//     Besitzers, nur fuer die Haende des Kennels (KennelOrdnerVerbindung).
 //   - Trennen widerruft bei Google und loescht die Zeile; scheitert der Widerruf, wird trotzdem geloescht (Log).
-import type { IVerbindung, VerbindungsAnfrage } from '@martinschmieschek/slopdogs-core';
+import type { IVerbindung, VerbindungsAnfrage, VerbindungsLuecke } from '@martinschmieschek/slopdogs-core';
 import type { IVerbindungsAnbieter, VerbindungsAnfrageAnAnbieter } from '@martinschmieschek/slopdogs-core/runtime';
 import type { KeyRunState } from '../keysCapability';
 import { GoogleOAuthKlient, GoogleRechte, VerbindungsFehler, type FetchFn } from './GoogleOAuth';
 import type { SchreibEingabe, SchreibStand } from '../schreiben/SchreibEinstellung';
 import type { SchreibZaehlung, VerbindungsSicht, VerbindungsStore } from './VerbindungsStore';
 import { VerbindungsAblauf, type VerbindungsAblaufSicht } from './VerbindungsAblauf';
+import { KennelOrdnerVerbindung, type KennelOrdnerGrenzen } from './KennelOrdnerVerbindung';
 
 interface GecachterToken {
     token: string;
@@ -23,6 +26,28 @@ interface GecachterToken {
 
 /** Ob ein Lauf die Verbindung seines Nutzers hergeben darf — der Kennel-Lauf entscheidet (KennelRunHandler). */
 export type VerbindungsFreigabe = () => boolean;
+
+/** Teil 5: wer im Lauf die Kennel-Ordner-Verbindung bekommt — der Kennel-Lauf entscheidet (DogRunPolicy). */
+export interface KennelOrdnerZugang {
+    /** DogRunPolicy.kennelOrdnerErlaubt — erst gefragt, wenn ein Dog die Verbindung will (dann ist der Kennel gefuellt). */
+    erlaubt(): boolean;
+    /** Die Lineage des Kennels — derselbe Ordner `SlopDogs/<kennelId>`, in den die Ablage schreibt. */
+    kennelId: string;
+    /** Der Kennel-Besitzer: in seinem Drive liegt der Ordner, mit seiner Verbindung wird gelesen. */
+    besitzerId: string;
+    /** Groesste Datei und Besucher-Abrufe des Besitzers. Ohne: 25 MB, nichts gezaehlt. */
+    grenzen?: KennelOrdnerGrenzen | null;
+}
+
+/** Was ein Kennel-Lauf ueber die Freigabe hinaus festlegt (core 0.3.8). Ohne: keine Gruende, keine Kennel-Ordner-Verbindung. */
+export interface LaufVerbindungsRegeln {
+    /**
+     * Der Grund aus der Regel des Laufs (DogRunPolicy.verbindungsLueckeGrund, samt Bestaetigen-Pfad), oder null, wenn sie
+     * die Verbindung erlaubt. Erst dann nennt der Anbieter den Zustand der eigenen Verbindung.
+     */
+    luecke?(): VerbindungsLuecke | null;
+    kennelOrdner?: KennelOrdnerZugang | null;
+}
 
 /** Der Anbieter eines Laufs; `schliesse()` am Laufende — danach wirft jede Verbindung dieses Laufs. */
 export interface LaufVerbindungsAnbieter extends IVerbindungsAnbieter {
@@ -37,6 +62,14 @@ export interface GoogleVerbindungenOptionen {
     /** Wie lange eine Verbindung voraussichtlich gilt (Default: aus GOOGLE_VERBINDUNG_GUELTIG_TAGE). */
     ablauf?: VerbindungsAblauf;
 }
+
+/** Steht fuer eine unbrauchbare Besitzer-Verbindung in der Kennel-Ordner-Verbindung eines Editors: jede Anfrage scheitert. */
+const KEINE_BESITZER_VERBINDUNG: IVerbindung = Object.freeze({
+    art: 'google' as const,
+    fetch: async (): Promise<Response> => {
+        throw new Error('besitzer_verbindung_unbrauchbar');
+    },
+});
 
 export class GoogleVerbindungen {
     /**
@@ -173,22 +206,58 @@ export class GoogleVerbindungen {
     }
 
     /**
-     * Der Anbieter fuer GENAU einen Lauf: nur `nutzerId`, nur wenn `freigabe()` zustimmt, nur wenn die Verbindung
-     * alle Rechte traegt, die der Dog verlangt. Sonst null — kein Rueckgriff auf andere Nutzer.
+     * Der Anbieter fuer GENAU einen Lauf: die volle Verbindung nur fuer `nutzerId`, nur wenn `freigabe()` zustimmt, nur
+     * wenn sie alle Rechte traegt, die der Dog verlangt. Sonst null — kein Rueckgriff auf andere Nutzer.
+     *
+     * Mit `regeln` (core 0.3.8): `luecke` nennt den Grund, warum es keine Verbindung gibt — zuerst die Regel des Laufs,
+     * erst wenn sie erlaubt, den Zustand der eigenen Verbindung (nie einem Fremden, ob jemand verbunden ist).
+     * `kennelVerbindung` gibt die Kennel-Ordner-Verbindung (Teil 5) mit der Verbindung des Kennel-Besitzers.
      */
-    anbieterFuer(nutzerId: string | null, freigabe: VerbindungsFreigabe, lauf: KeyRunState | null): LaufVerbindungsAnbieter {
+    anbieterFuer(
+        nutzerId: string | null,
+        freigabe: VerbindungsFreigabe,
+        lauf: KeyRunState | null,
+        regeln: LaufVerbindungsRegeln = {},
+    ): LaufVerbindungsAnbieter {
         let offen = true;
-        const freigegeben = (): boolean => offen && !!nutzerId && this.verfuegbar && freigabe();
+        const kennelOrdner = regeln.kennelOrdner ?? null;
+        const volleFreigabe = (): boolean => offen && !!nutzerId && this.verfuegbar && freigabe();
+        const ordnerFreigabe = (): boolean => offen && !!nutzerId && this.verfuegbar && !!kennelOrdner && kennelOrdner.erlaubt();
         return {
-            freigegeben,
+            // Der Nutzer-Namensraum (`nutzer:<id>:`) nur mit der vollen Verbindung. Nur mit der Kennel-Ordner-Verbindung ein
+            // eigener (`ordner:<id>:`, core 0.3.8 `nurOrdner`, Nira): was ein Dog mit der vollen Verbindung abgelegt hat (die
+            // ganze Drive-Liste), kommt so nie in einem Lauf an, der nur den Ordner lesen darf — und nie unter `anonym:`.
+            freigegeben: () => volleFreigabe(),
+            nurOrdner: () => !volleFreigabe() && ordnerFreigabe(),
             verbindung: async (anfrage: VerbindungsAnfrageAnAnbieter): Promise<IVerbindung | null> => {
-                if (anfrage.art !== 'google' || !nutzerId || !freigegeben()) return null;
+                if (anfrage.art !== 'google' || !nutzerId || !volleFreigabe()) return null;
                 const sicht = await this.store.finde(nutzerId, 'google');
                 if (!sicht) return null;
                 if (GoogleRechte.fehlende(anfrage.rechte, sicht.rechte).length > 0) return null;
                 // Im Kennel-Lauf nur lesen (GET/HEAD): kein Base-Dog schreibt, loescht oder gibt frei — auch kein kuenftiger
                 // und keiner mit Fehler. Schreiben bleibt den Server-Wegen mit direkteVerbindung (eigene Anmeldung).
                 return new GoogleVerbindung(this, nutzerId, lauf, () => offen, true);
+            },
+            luecke: (anfrage: VerbindungsAnfrageAnAnbieter) => this.lueckeFuer(nutzerId, anfrage, regeln, freigabe, () => offen),
+            kennelVerbindung: async (anfrage: VerbindungsAnfrageAnAnbieter): Promise<IVerbindung | null> => {
+                if (anfrage.art !== 'google' || !nutzerId || !kennelOrdner || !ordnerFreigabe()) return null;
+                // Die Verbindung des BESITZERS (nur lesen) — nur gueltig und mit den Rechten des Dogs. Liest der Besitzer selbst,
+                // gibt es sonst keine. Liest ein anderer (Editor), entsteht die Ordner-Verbindung trotzdem, aber jede Anfrage
+                // scheitert (Xata N2): getrennt, abgelaufen oder ohne Rechte waere sonst als `verbunden:false` ablesbar —
+                // KennelOrdnerVerbindung.drive() meldet einheitlich 503 `kennel_ordner_nicht_lesbar`.
+                const sicht = await this.store.finde(kennelOrdner.besitzerId, 'google').catch(() => null);
+                const brauchbar = !!sicht && !sicht.ungueltigSeit && GoogleRechte.fehlende(anfrage.rechte, sicht.rechte).length === 0;
+                if (!brauchbar && nutzerId === kennelOrdner.besitzerId) return null;
+                return new KennelOrdnerVerbindung({
+                    besitzerVerbindung: brauchbar
+                        ? new GoogleVerbindung(this, kennelOrdner.besitzerId, lauf, () => offen, true)
+                        : KEINE_BESITZER_VERBINDUNG,
+                    besitzerId: kennelOrdner.besitzerId,
+                    leserId: nutzerId,
+                    kennelId: kennelOrdner.kennelId,
+                    grenzen: kennelOrdner.grenzen ?? null,
+                    offen: () => offen,
+                });
             },
             schliesse: () => {
                 offen = false;
@@ -197,8 +266,38 @@ export class GoogleVerbindungen {
     }
 
     /**
+     * Warum es in diesem Lauf keine (volle) Verbindung gibt. Reihenfolge: anonym; die Regel des Laufs (fremder Kennel,
+     * fremde Dogs, nicht bestaetigt — ohne Store-Abfrage); erst dann der Store: Dienst aus, keine Verbindung, ungueltig,
+     * Rechte fehlen. Ohne `regeln.luecke` (aelterer Aufrufer) gilt eine verweigerte Freigabe als fremder Kennel.
+     */
+    private async lueckeFuer(
+        nutzerId: string | null,
+        anfrage: VerbindungsAnfrageAnAnbieter,
+        regeln: LaufVerbindungsRegeln,
+        freigabe: VerbindungsFreigabe,
+        offen: () => boolean,
+    ): Promise<VerbindungsLuecke | null> {
+        if (anfrage.art !== 'google' || !offen()) return null;
+        if (!nutzerId) return { grund: 'anonym' };
+        const regel = regeln.luecke ? regeln.luecke() : freigabe() ? null : ({ grund: 'fremder_kennel' } as const);
+        if (regel) return regel;
+        if (!this.verfuegbar) return { grund: 'nicht_verfuegbar' };
+        let sicht: VerbindungsSicht | null;
+        try {
+            sicht = await this.store.finde(nutzerId, 'google');
+        } catch {
+            return { grund: 'nicht_verfuegbar' };
+        }
+        if (!sicht) return { grund: 'nicht_verbunden' };
+        if (sicht.ungueltigSeit) return { grund: 'verbindung_ungueltig' };
+        if (GoogleRechte.fehlende(anfrage.rechte, sicht.rechte).length > 0) return { grund: 'rechte_fehlen' };
+        return null;
+    }
+
+    /**
      * Die eigene Verbindung eines angemeldeten Nutzers fuer Server-Wege ausserhalb eines Kennel-Laufs (Datei-API,
-     * Upload, MCP-Werkzeuge, Auslieferung `/f/` mit der Verbindung des Besitzers). Kein Rueckgriff auf andere Nutzer.
+     * Upload, MCP-Werkzeuge, Auslieferung `/k/datei?datei=` mit der Verbindung des Besitzers). Kein Rueckgriff auf andere
+     * Nutzer.
      * Wirft mit klarem Code: `google_nicht_konfiguriert`/`verbindungen_aus` (503), `nicht_verbunden`,
      * `verbindung_ungueltig` (abgelaufen/widerrufen), `rechte_fehlen` (409).
      */

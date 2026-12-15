@@ -1,4 +1,4 @@
-// Routen und Kurzwege der Plugins (Teil 7.8) — aus der PluginRegistry, nicht aus der Routentabelle.
+// Routen der Plugins (Teil 7.8) — aus der PluginRegistry, nicht aus der Routentabelle.
 //
 //   /api/<plugin><pfad>   je PluginRoute; VOR ConfigRouteHandler (`/api/:subpath`) registrieren.
 //     - Same-Origin-Schutz (403 cross_origin_refused) fuer jede Route ausser `anmeldung: 'frei'` + `roh` (Upload mit
@@ -8,19 +8,13 @@
 //       Antwortet es, bevor der Koerper gelesen ist (413, 429, 404), wird der Rest zuerst verworfen (hoechstens 1 MB oder
 //       2 s Stille) — sonst verliert der Client die Antwort durch einen Reset; ist danach noch etwas offen, Verbindung zu.
 //     - Antwort: Status, JSON, Kopfzeilen des Plugins (ohne Set-Cookie und Rahmen-Kopfzeilen); Standard `no-store`.
-//   /<praefix>/:id        Kurzweg (GET/HEAD): 308 auf `ziel(id)` nur, wenn `idMuster` die ganze ID trifft UND der
-//                         System-Kennel des Plugins existiert und niemandem gehoert (SystemKennels.istSystemKennel) — sonst
-//                         404. Mit `Access-Control-Allow-Origin: *` und `Cross-Origin-Resource-Policy: cross-origin`: ein
-//                         `fetch` (mode cors) oder `<img src>` auf fremden Seiten folgt der Umleitung; die Zielantwort
-//                         (Datei-Auslieferung unter /k/) erlaubt CORS ebenso.
 //   Wirft das Schreiben der Antwort (eine Kopfzeile mit ungueltigem Zeichen, JSON mit BigInt oder einem Zyklus), antwortet
 //   der Handler 500 — sind die Kopfzeilen schon hinaus, wird die Verbindung geschlossen. Keine Anfrage bleibt haengen (N6).
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { Readable } from 'stream';
-import type { PluginAnfrage, PluginAntwort, PluginKurzweg, PluginRoute, PluginSystemKennel } from '@martinschmieschek/slopdogs-core';
+import type { PluginAnfrage, PluginAntwort, PluginRoute } from '@martinschmieschek/slopdogs-core';
 import type { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import type { PluginRegistry, RegistriertesPlugin } from '../../services/plugins/PluginRegistry';
-import type { SystemKennels } from '../../services/plugins/SystemKennels';
 import { sendLoginRequired } from './ConfigRouteHandler';
 
 /** Eine montierte Route: Express-Pfad und das Muster fuer die Parser-Ausnahme. */
@@ -36,8 +30,6 @@ export class PluginRouteHandler {
     static readonly NACHLAUF_BYTES = 1024 * 1024;
     /** ... oder bis so lange nichts mehr kommt. */
     static readonly NACHLAUF_MS = 2_000;
-    /** Die 308 eines Kurzwegs darf kurz gecacht werden (das Ziel entscheidet selbst). */
-    static readonly KURZWEG_CACHE_CONTROL = 'public, max-age=300';
     /** Kopfzeilen, die ein Plugin nie setzt. */
     private static readonly GESPERRTE_KOEPFE = new Set([
         'set-cookie',
@@ -57,8 +49,6 @@ export class PluginRouteHandler {
     constructor(
         private readonly registry: PluginRegistry,
         private readonly sameOrigin: SameOriginGuard,
-        /** Fuer den Kurzweg; ohne: jeder Kurzweg antwortet 404. */
-        private readonly systemKennels: SystemKennels | null,
     ) {
         this.montiert = registry.eintraege.flatMap((plugin) =>
             plugin.routen.map((route) => {
@@ -88,12 +78,6 @@ export class PluginRouteHandler {
         return (req: Request, res: Response, next: NextFunction) => (this.istRoh(req) ? next() : parser(req, res, next));
     }
 
-    /** Ist das der Pfad eines Kurzwegs (`/<praefix>/…`)? Fuer die CORS-Kopfzeilen. */
-    istKurzweg(path: string): boolean {
-        const p = path.toLowerCase();
-        return this.registry.kurzwege().some(({ kurzweg }) => p.startsWith(`/${kurzweg.praefix}/`));
-    }
-
     registerRoutes(app: Application): void {
         const guard = (req: Request, res: Response, next: NextFunction): void => {
             if (this.sameOrigin.allows(req)) return next();
@@ -114,16 +98,6 @@ export class PluginRouteHandler {
             });
             const methode = m.route.methode.toLowerCase() as 'get' | 'post' | 'put' | 'delete';
             app[methode](m.pfad, ...kette);
-        }
-        for (const { kurzweg, systemKennel } of this.registry.kurzwege()) {
-            const pfad = `/${kurzweg.praefix}/:id`;
-            const kurz = (req: Request, res: Response): void => {
-                this.kurzweg(kurzweg, systemKennel, req, res).catch((err: unknown) =>
-                    this.notfall(req, res, err, `Kurzweg /${kurzweg.praefix}/`),
-                );
-            };
-            app.head(pfad, kurz);
-            app.get(pfad, kurz);
         }
     }
 
@@ -286,42 +260,5 @@ export class PluginRouteHandler {
         if (req.headers['transfer-encoding']) return false;
         const laenge = req.headers['content-length'];
         return laenge === undefined || laenge === '0';
-    }
-
-    // --- Kurzweg ---
-
-    private async kurzweg(kurzweg: PluginKurzweg, kennel: PluginSystemKennel | null, req: Request, res: Response): Promise<void> {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-        const id = String(req.params.id ?? '');
-        const ziel = await this.zielVon(kurzweg, kennel, id);
-        if (res.headersSent || res.destroyed) return;
-        if (!ziel) {
-            res.setHeader('Cache-Control', 'no-store');
-            res.status(404).type('text/plain').send('Nicht gefunden.');
-            return;
-        }
-        res.setHeader('Cache-Control', PluginRouteHandler.KURZWEG_CACHE_CONTROL);
-        res.setHeader('Location', ziel);
-        res.status(308).end();
-    }
-
-    /** Das Ziel der Umleitung, oder null (ID passt nicht, kein System-Kennel, Ziel nicht unter dessen /k/-Adresse). */
-    private async zielVon(kurzweg: PluginKurzweg, kennel: PluginSystemKennel | null, id: string): Promise<string | null> {
-        if (!id || id.length > 512) return null;
-        const muster = new RegExp(kurzweg.idMuster.source, kurzweg.idMuster.flags.replace(/[gy]/g, ''));
-        const treffer = muster.exec(id);
-        if (!treffer || treffer[0] !== id) return null;
-        if (!kennel || !this.systemKennels || !(await this.systemKennels.istSystemKennel(kennel.id))) return null;
-        let ziel: unknown;
-        try {
-            ziel = kurzweg.ziel(id);
-        } catch {
-            return null;
-        }
-        const basis = `/k/${kennel.id}`;
-        if (typeof ziel !== 'string' || /[\r\n\0\\]/.test(ziel) || ziel.includes('//')) return null;
-        if (ziel !== basis && !ziel.startsWith(`${basis}?`) && !ziel.startsWith(`${basis}/`)) return null;
-        return ziel;
     }
 }

@@ -240,6 +240,26 @@
   }
 }
 
+// Kennel folder (Teil 5): the file list of the owner's folder.
+.folder-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.folder-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--line);
+
+  .nm {
+    overflow-wrap: anywhere;
+  }
+}
+
 // Visitors writing to the owner's Drive (Teil 7.9): the switch and its hint.
 .write-switch {
   display: flex;

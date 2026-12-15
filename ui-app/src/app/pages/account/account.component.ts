@@ -6,7 +6,7 @@ import { switchMap } from 'rxjs';
 import { AuthService } from '../../services/auth.service';
 import { TokenService, type INewPersonalToken, type IPersonalToken } from '../../services/token.service';
 import { UserKeyService } from '../../services/user-key.service';
-import { AnmeldungenService } from '../../services/anmeldungen.service';
+import { AnmeldungenService, type IDateiGrenzenStand } from '../../services/anmeldungen.service';
 import { ConfirmService } from '../../services/confirm.service';
 import { DateienService } from '../../services/dateien.service';
 import type { IDatei, IDateiFehler } from '../../models/datei.model';
@@ -36,6 +36,9 @@ type ListState = 'idle' | 'loading' | 'ready' | 'error' | 'disabled';
 
 const FILES_RETURN_TO = '/account?tab=files';
 const MB = 1024 * 1024;
+
+/** File limits of your account (Teil 8) — the same ranges the server checks. 0 = unlimited for the visitor limits. */
+const FILE_LIMIT = { maxMb: { min: 1, max: 25 }, downloads: { min: 0, max: 100_000 }, downloadMb: { min: 0, max: 102_400 } } as const;
 
 /** Google link needed for the files tab: first connection or a dead one. */
 interface FilesConnect {
@@ -150,6 +153,26 @@ export class AccountComponent {
     if (this.writeLevel() !== (w.schreibStufe ?? 'aus')) return true;
     if (this.writeLevel() !== 'auch_andere') return false;
     return this.writeFiles().trim() !== String(w.schreibLimitDateien ?? '') || this.writeMb().trim() !== String(w.schreibLimitMb ?? '');
+  });
+
+  /** File limits (GET/PUT /api/verbindungen/google/grenzen, independent of the connection): stored state and the form. */
+  readonly fileLimit = FILE_LIMIT;
+  readonly limits = signal<IDateiGrenzenStand | null>(null);
+  readonly limMaxMb = signal('25');
+  readonly limDownloads = signal('0');
+  readonly limDownloadMb = signal('0');
+  readonly limBusy = signal(false);
+  readonly limNotice = signal<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  readonly limProblem = computed(() => {
+    if (wholeIn(this.limMaxMb(), FILE_LIMIT.maxMb) === null) return `Max. file size: a whole number from ${FILE_LIMIT.maxMb.min} to ${FILE_LIMIT.maxMb.max} MB.`;
+    if (wholeIn(this.limDownloads(), FILE_LIMIT.downloads) === null) return `Downloads per day: a whole number from 0 to ${FILE_LIMIT.downloads.max} (0 = unlimited).`;
+    if (wholeIn(this.limDownloadMb(), FILE_LIMIT.downloadMb) === null) return `MB per day: a whole number from 0 to ${FILE_LIMIT.downloadMb.max} (0 = unlimited).`;
+    return null;
+  });
+  readonly limDirty = computed(() => {
+    const l = this.limits();
+    if (!l) return false;
+    return this.limMaxMb().trim() !== String(l.maxDateiMb) || this.limDownloads().trim() !== String(l.besucherAbrufeTag) || this.limDownloadMb().trim() !== String(l.besucherMbTag);
   });
 
   readonly files = signal<IDatei[]>([]);
@@ -437,6 +460,7 @@ export class AccountComponent {
         this.reqState.set('ready');
         if (r.google.verbindung?.verbunden) this.loadWriteLevel();
         else this.write.set(null);
+        this.loadFileLimits();
       },
       error: (err: HttpErrorResponse) => {
         if (err.status === 401) {
@@ -518,6 +542,48 @@ export class AccountComponent {
         this.writeNotice.set({ tone: 'error', text: err.error?.error_description ?? `Couldn't save (${err.status || 'network'}).` });
       },
     });
+  }
+
+  /** The file limits of your account; a failure only hides the section. */
+  loadFileLimits(): void {
+    this.anmeldungenApi.fileLimits().subscribe({
+      next: (l) => this.applyFileLimits(l),
+      error: () => this.limits.set(null),
+    });
+  }
+
+  saveFileLimits(): void {
+    if (this.limBusy() || !this.limDirty() || this.limProblem()) return;
+    this.limBusy.set(true);
+    this.limNotice.set(null);
+    this.anmeldungenApi
+      .setFileLimits({
+        maxDateiMb: wholeIn(this.limMaxMb(), FILE_LIMIT.maxMb) ?? undefined,
+        besucherAbrufeTag: wholeIn(this.limDownloads(), FILE_LIMIT.downloads) ?? undefined,
+        besucherMbTag: wholeIn(this.limDownloadMb(), FILE_LIMIT.downloadMb) ?? undefined,
+      })
+      .subscribe({
+        next: (l) => {
+          this.limBusy.set(false);
+          this.applyFileLimits(l);
+          this.limNotice.set({ tone: 'ok', text: 'Saved.' });
+        },
+        error: (err: HttpErrorResponse) => {
+          this.limBusy.set(false);
+          if (err.status === 401) {
+            void this.router.navigate(['/login'], { queryParams: { returnTo: '/account?tab=keys' } });
+            return;
+          }
+          this.limNotice.set({ tone: 'error', text: err.error?.error_description ?? `Couldn't save (${err.status || 'network'}).` });
+        },
+      });
+  }
+
+  private applyFileLimits(l: IDateiGrenzenStand): void {
+    this.limits.set(l);
+    this.limMaxMb.set(String(l.maxDateiMb));
+    this.limDownloads.set(String(l.besucherAbrufeTag));
+    this.limDownloadMb.set(String(l.besucherMbTag));
   }
 
   private applyWriteLevel(w: ISchreibStand): void {

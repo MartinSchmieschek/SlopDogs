@@ -88,6 +88,7 @@ import { ServerPluginHost } from '../services/plugins/PluginHost';
 import { PluginRegistry } from '../services/plugins/PluginRegistry';
 import { PluginFreigabenAnbieter } from '../services/plugins/PluginFreigabenAnbieter';
 import { KennelAblageTor } from '../services/schreiben/KennelAblageTor';
+import { DateiGrenzen, type DateiGrenzenPrisma } from '../services/dateien/DateiGrenzen';
 import { SystemKennels } from '../services/plugins/SystemKennels';
 
 export type CreateHttpApplicationInput = {
@@ -291,9 +292,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Kopfzeilen fuer jede Antwort und die Sandbox der Kennel-Seiten (SecurityHeaders) — vor allem anderen.
     app.use(new SecurityHeaders().middleware());
 
-    // Kurzwege der Plugins (/f/<id>) bekommen offene CORS-Kopfzeilen; die Plugins stehen erst weiter unten fest.
-    let pluginRouten: PluginRouteHandler | null = null;
-    app.use(new CorsHeaders(allowedOriginForRequest, (path) => pluginRouten?.istKurzweg(path) ?? false).middleware());
+    app.use(new CorsHeaders(allowedOriginForRequest).middleware());
 
     // Kompression (brotli/gzip) fuer alles Textartige — vor /static, der Landing, der SPA und jeder Route.
     // SSE (/mcp) und der WebSocket-Hub bleiben ungepackt; HTTP_COMPRESSION=0 schaltet ab.
@@ -317,26 +316,37 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         new VerbindungsStore(authPrisma as unknown as VerbindungsPrisma, keyStore.masterKeyring),
         localMode ? null : GoogleOAuthKlient.fromEnv(),
     );
-    // Plugins (Teil 7.8): ein Base-Dog-Paket der Config bringt Werkzeuge, Routen, Kurzweg, System-Kennel und Ablage mit
+    // Plugins (Teil 7.8): ein Base-Dog-Paket der Config bringt Werkzeuge, Routen, System-Kennel und Ablage mit
     // (`static plugin` an seiner Klasse, z. B. das Datei-Plugin `dateien` aus dogs-drive). Nur Klassen aus einem Paket der
-    // Config zaehlen; der Server importiert kein Dog-Paket. Ohne Plugin: keine /api/<name>, kein Kurzweg, keine Werkzeuge.
+    // Config zaehlen; der Server importiert kein Dog-Paket. Ohne Plugin: keine /api/<name>, keine Werkzeuge.
+    // Teil 8 (Punkt 4): die Datei-Grenzen je Besitzer (groesste Datei, Besucher-Abrufe am Tag) — Upload, Ablage,
+    // Auslieferung, Kennel-Ordner-Verbindung, REST, MCP und UI lesen sie hier.
+    const dateiGrenzen = new DateiGrenzen(authPrisma as unknown as DateiGrenzenPrisma);
     const pluginHost = new ServerPluginHost({
         google: googleVerbindungen,
         freigaben: new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
+        grenzen: dateiGrenzen,
+        // Teil 5: nur der Besitzer legt in den Ordner eines Kennels ab (Kopf der Lineage, kein Superuser-Sonderweg).
+        kennelBesitzer: async (kennelId) => {
+            const antwort = await kennelsController.getById(kennelId);
+            if (!antwort.ok || !antwort.data) return null;
+            const ownerId = (antwort.data as { ownerId?: unknown }).ownerId;
+            return typeof ownerId === 'string' && ownerId ? ownerId : null;
+        },
     });
     const plugins = PluginRegistry.ausBaseDogs(baseDogsMap.values(), (dog) => packs.packageOf(dog), pluginHost, {
         baseDogNamen: new Set<string>(allBaseDogs.map((dog: { name: string }) => dog.name)),
     });
     if (plugins.namen.length > 0) console.log(`[plugins] registriert: ${plugins.namen.join(', ')}`);
     PluginRegistry.merke(app, plugins);
-    // System-Kennels der Plugins (ohne Besitzer) — der Kurzweg zeigt nur auf einen, den es so gibt.
+    // System-Kennels der Plugins (ohne Besitzer).
     const pluginSystemKennels = new SystemKennels(kennelsStore, async (id) => {
         const antwort = await kennelsController.getById(id);
         return antwort.ok ? (antwort.data as { id: string; lineageId?: string; ownerId?: unknown } | null) : null;
     });
-    pluginRouten = new PluginRouteHandler(plugins, new SameOriginGuard((req) => allowedOriginForRequest(req)), pluginSystemKennels);
+    const pluginRouten = new PluginRouteHandler(plugins, new SameOriginGuard((req) => allowedOriginForRequest(req)));
     // Roh-Routen eines Plugins (Upload mit Einmal-Token) lesen ihren Body selbst als Strom — kein Parser davor.
-    const ohneRoh = (parser: express.RequestHandler) => pluginRouten!.ohneRoh(parser);
+    const ohneRoh = (parser: express.RequestHandler) => pluginRouten.ohneRoh(parser);
     app.use(ohneRoh(express.json({ limit: '5mb' })));
     app.use(cookieParser());
     app.use(ohneRoh(express.urlencoded({ extended: false, limit: '1mb' })));
@@ -377,7 +387,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     kennelsController.reserviereSystemIds(plugins.systemKennels().map(({ kennel }) => kennel.id));
     // System-Kennels der Plugins (z. B. `datei`): beim Start ohne Besitzer anlegen, wenn sie fehlen und ihre Base-Dogs in der
     // Config stehen. Ein Kennel gleicher ID mit Besitzer bleibt unangetastet (Stoerung: console.error, /api/health meldet sie,
-    // der Kurzweg antwortet 404 und /k/<id> 503).
+    // /k/<id> antwortet 503).
     const pluginBaseDogNamen = new Set<string>(allBaseDogs.map((dog: { name: string }) => dog.name));
     for (const { kennel } of plugins.systemKennels()) await pluginSystemKennels.sorge(kennel, pluginBaseDogNamen);
     // Eigene Seiten (Landing und Liste je Nutzer): ein Dienst fuer REST, MCP, die Umleitung und /api/kennel-list.
@@ -519,9 +529,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Key-Store (P4c): /api/keys und /api/keys/:alias — ebenfalls VOR /api/:subpath.
     new KeysRouteHandler(keyStore).registerRoutes(app);
     // Anmeldung als Baustein: /api/anmeldungen und /api/verbindungen/google — ebenfalls VOR /api/:subpath.
-    new VerbindungenRouteHandler(anmeldungsKatalog, keyStore, googleVerbindungen, sameOriginGuard).registerRoutes(app);
-    // Plugins: /api/<name>… und ihre Kurzwege (/f/:id → 308 auf /k/datei?datei=<id>) — ebenfalls VOR /api/:subpath.
-    // Ohne Plugin nicht montiert: /api/dateien… antwortet dann der Controller-404, /f/ die SPA-404.
+    new VerbindungenRouteHandler(anmeldungsKatalog, keyStore, googleVerbindungen, sameOriginGuard, dateiGrenzen).registerRoutes(app);
+    // Plugins: /api/<name>… — ebenfalls VOR /api/:subpath.
+    // Ohne Plugin nicht montiert: /api/dateien… antwortet dann der Controller-404.
     pluginRouten.registerRoutes(app);
     // Eigene Seiten: /api/my-pages — ebenfalls VOR /api/:subpath.
     new MyPagesRouteHandler(myPages, sameOriginGuard).registerRoutes(app);
@@ -556,6 +566,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         verbindungen: googleVerbindungen,
         // Teil 6: Base-Dogs holen ihren API-Schluessel aus dem Key-Store (eigener, sonst Besucher-Freigabe des Besitzers).
         schluessel: new BaseDogSchluessel(keyStore),
+        // Teil 8/5: Besucher-Abrufe zaehlen, groesste Datei des Besitzers.
+        grenzen: dateiGrenzen,
     });
     // Teil 7: die Freigabe-Tabelle im Lauf — nur fuer Dog-Klassen aus einem Paket, das ein registriertes Plugin stellt.
     // Teil 7.9: Schreiben im Lauf — die Ablage des (ersten) Plugins, das eine stellt. Stufe, Freigabe am Kennel,
@@ -566,6 +578,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             ? new KennelAblageTor({
                   verbindungen: googleVerbindungen,
                   ablage: ablagePlugin.ablage,
+                  grenzen: dateiGrenzen,
                   klasseErlaubt: (klasse) => packs.packageOf(klasse)?.name === ablagePlugin.paket,
               })
             : null;
@@ -590,6 +603,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             await kennelStats.forgetKennel(lineageId);
             await resultCache.forgetKennel(lineageId);
         },
+        forgetResults: (lineageId) => resultCache.forgetKennel(lineageId),
     });
     landingPage.useRunner(kennelRunHandler);
     kennelListPage.use(kennelRunHandler, {
@@ -733,7 +747,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         callCounter: input.callCounter,
         dogStats,
         keyStore,
-        anmeldungen: { katalog: anmeldungsKatalog, google: googleVerbindungen },
+        anmeldungen: { katalog: anmeldungsKatalog, google: googleVerbindungen, grenzen: dateiGrenzen },
         plugins,
         myPages,
         runGates,
@@ -767,7 +781,12 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     const reseed = (trigger: ReseedTrigger | null): Promise<ReseedOutcome> => seedReseed.run(trigger);
 
     const startePlugins = (): void => plugins.starte();
-    const vergissNutzer = (nutzerId: string): Promise<void> => plugins.vergissNutzer(nutzerId);
+    const vergissNutzer = async (nutzerId: string): Promise<void> => {
+        await plugins.vergissNutzer(nutzerId);
+        await dateiGrenzen
+            .vergissNutzer(nutzerId)
+            .catch((err) => console.warn(`[datei-grenzen] vergissNutzer: ${(err as Error)?.message ?? err}`));
+    };
 
     return {
         app,

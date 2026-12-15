@@ -477,9 +477,8 @@ export function getNodeTools(): ToolDef[] {
                     visibility: { type: 'string', enum: [...VISIBILITIES] },
                     besitzBestaetigen: {
                         type: 'boolean',
-                        enum: [true],
                         description:
-                            'owner only: accept this dog as yours — alone (without tsCode) it saves nothing else. Until then (after a transfer, after an editor saved it, or for dogs from before this check) kennels with it get none of your connections (Google) and no visitor writing. ' +
+                            'owner only: true accepts this dog as yours — alone (without tsCode) it saves nothing else. Until then (after a transfer, after an editor saved it, or for dogs from before this check) kennels with it get none of your connections (Google) and no visitor writing. ' +
                             'Any save by the owner accepts it too; a save by an editor or a transfer clears it. A dog with editors other than you never counts as yours for that. ' +
                             'Only the newest version is accepted: a kennel that pins an older, unaccepted version of this dog (version GUID in dogIds) keeps running that version as foreign — re-pin it.',
                     },

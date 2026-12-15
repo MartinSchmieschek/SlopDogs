@@ -27,7 +27,7 @@ export interface DateiFreigabeZeile {
     mimeType: string;
     size: number;
     etag: string | null;
-    /** In Drive selbst „Jeder mit dem Link“ — /f/ laedt dann ohne Verbindung. */
+    /** In Drive selbst „Jeder mit dem Link“ — die Datei laedt dann ohne Verbindung (/k/datei?datei=). */
     driveOeffentlich: boolean;
     /** Google-Konto der Verbindung beim Freigeben; null = Altbestand/unbekannt. */
     kontoMail: string | null;
@@ -46,6 +46,8 @@ export class DateiFreigaben {
     /** 16 Byte = 128 Bit, base64url ohne Auffuellung: 22 Zeichen. */
     static readonly ID_BYTES = 16;
     static readonly ID_RX = /^[A-Za-z0-9_-]{22}$/;
+    /** Eine Drive-ID, wie sie in der Tabelle stehen kann (Form wie dogs-drive). */
+    static readonly DRIVE_ID_RX = /^[A-Za-z0-9_-]{10,200}$/;
 
     constructor(private readonly prisma: DateiFreigabePrisma) {}
 
@@ -53,10 +55,25 @@ export class DateiFreigaben {
         return randomBytes(DateiFreigaben.ID_BYTES).toString('base64url');
     }
 
-    /** Fuer /f/: die Zeile zu einer oeffentlichen ID; null fuer Unbekanntes und alles, was keine ID sein kann. */
+    /** Fuer /k/datei?datei=: die Zeile zu einer oeffentlichen ID; null fuer Unbekanntes und alles, was keine ID sein kann. */
     async finde(publicId: string): Promise<DateiFreigabeZeile | null> {
         if (!DateiFreigaben.ID_RX.test(publicId)) return null;
         return (await this.prisma.dateiFreigabe.findUnique({ where: { publicId } })) as DateiFreigabeZeile | null;
+    }
+
+    /**
+     * Teil 8 (Nira): wem gehoeren Freigaben dieser Drive-Datei? Fuer `/k/datei?link=` — der Abruf zaehlt dann gegen die
+     * Grenzen des Besitzers. Hoechstens drei verschiedene (mehr als einer ist ohnehin nicht eindeutig); [] fuer Unbekanntes.
+     */
+    async besitzerVonDrive(driveFileId: string): Promise<string[]> {
+        if (typeof driveFileId !== 'string' || !DateiFreigaben.DRIVE_ID_RX.test(driveFileId)) return [];
+        const zeilen = (await this.prisma.dateiFreigabe.findMany({
+            where: { driveFileId },
+            select: { ownerId: true },
+            distinct: ['ownerId'],
+            take: 3,
+        })) as Array<{ ownerId: string }>;
+        return zeilen.map((z) => z.ownerId);
     }
 
     /** Die Freigaben eines Besitzers, je Drive-ID — fuer die Liste. */
@@ -119,7 +136,7 @@ export class DateiFreigaben {
     }
 
     /**
-     * Die Drive-Freigabe einer Datei vermerken (Selbstheilung von /f/) — je Besitzer und Datei, nicht je publicId: gibt es
+     * Die Drive-Freigabe einer Datei vermerken (Selbstheilung der oeffentlichen Adresse) — je Besitzer und Datei, nicht je publicId: gibt es
      * irgendeine Zeile zu dieser Datei (auch eine inzwischen neu angelegte), bleibt die Berechtigung. Liefert false nur,
      * wenn es keine Zeile mehr gibt — dann hat jemand gerade entzogen, und der Aufrufer nimmt die Berechtigung weg.
      */

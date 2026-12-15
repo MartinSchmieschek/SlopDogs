@@ -32,7 +32,7 @@ export class ServerVersionService {
   }
 
   /**
-   * Does this server have files (`/api/dateien`, `/f/`)? Only when its app config loads the Drive base dog. An older
+   * Does this server have files (`/api/dateien`)? Only when its app config loads the Drive base dog. An older
    * server without the field, or a failed request, counts as yes — then the tab shows what the API answers.
    */
   async files(): Promise<boolean> {

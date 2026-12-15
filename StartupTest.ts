@@ -67,6 +67,9 @@ import { AnmeldungTests } from './test/startup/anmeldungTests';
 import { SchluesselTests } from './test/startup/schluesselTests';
 import { SchreibenTests } from './test/startup/schreibenTests';
 import { EigeneHandTests } from './test/startup/eigeneHandTests';
+import { LueckeTests } from './test/startup/lueckeTests';
+import { KennelOrdnerTests } from './test/startup/kennelOrdnerTests';
+import { GrenzenTests } from './test/startup/grenzenTests';
 import { DateiAusgabeTests } from './test/startup/dateiAusgabeTests';
 import { DateienTests } from './test/startup/dateienTests';
 import { OhneDriveTests } from './test/startup/ohneDrive/ohneDriveTests';
@@ -321,6 +324,26 @@ export class StartupTest {
                     this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
             }).run();
 
+            // Teil 8 Punkt 1: luecke — Regel des Laufs vor dem Zustand der Verbindung, fuer Lesen und Ablage.
+            await new LueckeTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+            }).run();
+
+            // Teil 5 + Teil 8 Punkt 4: Kennel-Ordner-Verbindung fuer die Haende, Zaehlen gegen den Besitzer, /k/datei.
+            await new KennelOrdnerTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // Teil 8 Punkt 4: Datei-Grenzen ueber REST, MCP und den Zaehler.
+            await new GrenzenTests((name, passed, error) => this.addResult(name, passed, error)).run();
+
             // Teil 7: Kennels liefern Dateien aus (Typ-Positivliste, Bereiche, ETag, kein Ergebnis-Cache, Swagger, rohe Query).
             await new DateiAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
                 nodesStore,
@@ -330,7 +353,7 @@ export class StartupTest {
                     this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
             }).run();
 
-            // Dateien ueber das Plugin aus dogs-drive (Teil 3, 4, 7.8): Upload-Weg, REST, MCP, /k/datei, /f/ (308), Lauf liest nur.
+            // Dateien ueber das Plugin aus dogs-drive (Teil 3, 4, 7.8): Upload-Weg, REST, MCP, /k/datei, /f/ ohne Sonderweg, Lauf liest nur.
             await new DateienTests((name, passed, error) => this.addResult(name, passed, error), {
                 nodesStore,
                 kennelsStore,
@@ -566,7 +589,7 @@ export class StartupTest {
                     (p) => p !== LEGACY_ROUTE.kennel || KennelRunHandler.legacyRedirectEnabled(),
                 ),
             );
-            // Teil 7.8: Routen und Kurzwege der Plugins stehen nicht in der Tabelle — sie kommen aus der Registry der App.
+            // Teil 7.8: Routen der Plugins stehen nicht in der Tabelle — sie kommen aus der Registry der App.
             for (const p of PluginRegistry.vonApp(app)?.expressPfade() ?? []) expected.add(p);
             const missing = [...expected].filter((p) => !registered.has(p));
             const extra = [...registered].filter((p) => !expected.has(p));
