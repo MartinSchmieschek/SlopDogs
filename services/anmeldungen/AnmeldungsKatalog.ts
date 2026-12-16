@@ -30,13 +30,27 @@ export interface GoogleAnforderung {
     verlangtVon: VerlangtVon[];
 }
 
-export interface ApiKeyAnforderung {
+export interface ApiKeyAnforderung extends ApiKeyKatalogFelder {
     art: 'apiKey';
     alias: string;
     /** Vereinigung der Domains aller verlangenden Dogs. */
     domains: string[];
     verlangtVon: VerlangtVon[];
 }
+
+/**
+ * core 0.3.9: der Eintrag auf der Kontoseite, wie ihn der Base-Dog deklariert (Titel, Beschreibung, Hinweis, Bezugslink,
+ * Einrichtungsseite) — vom ersten Dog, der das Feld nennt. core hat die Felder schon geprueft (https, Pfad unter /api/).
+ */
+export interface ApiKeyKatalogFelder {
+    titel?: string;
+    beschreibung?: string;
+    hinweis?: string;
+    bezugUrl?: string;
+    einrichtenPfad?: string;
+}
+
+const KATALOG_FELDER = ['titel', 'beschreibung', 'hinweis', 'bezugUrl', 'einrichtenPfad'] as const;
 
 export type Anforderung = GoogleAnforderung | ApiKeyAnforderung;
 
@@ -103,6 +117,10 @@ export class AnmeldungsKatalog {
                 } else {
                     const eintrag = keys.get(a.alias) ?? { art: 'apiKey' as const, alias: a.alias, domains: [], verlangtVon: [] };
                     eintrag.domains = AnmeldungsKatalog.vereinigt(eintrag.domains, a.domains);
+                    for (const feld of KATALOG_FELDER) {
+                        const wert = (a as ApiKeyKatalogFelder)[feld];
+                        if (typeof wert === 'string' && wert && eintrag[feld] === undefined) eintrag[feld] = wert;
+                    }
                     eintrag.verlangtVon.push({ ...basis, wozu: a.wozu, domains: [...a.domains] });
                     keys.set(a.alias, eintrag);
                 }
@@ -190,7 +208,19 @@ export class AnmeldungsKatalog {
     private static kopie(a: Anforderung): Anforderung {
         return a.art === 'google'
             ? { art: 'google', rechte: [...a.rechte], verlangtVon: a.verlangtVon.map((v) => ({ ...v })) }
-            : { art: 'apiKey', alias: a.alias, domains: [...a.domains], verlangtVon: a.verlangtVon.map((v) => ({ ...v })) };
+            : {
+                  art: 'apiKey',
+                  alias: a.alias,
+                  domains: [...a.domains],
+                  verlangtVon: a.verlangtVon.map((v) => ({ ...v })),
+                  ...AnmeldungsKatalog.katalogFelder(a),
+              };
+    }
+
+    private static katalogFelder(a: ApiKeyKatalogFelder): ApiKeyKatalogFelder {
+        const out: ApiKeyKatalogFelder = {};
+        for (const feld of KATALOG_FELDER) if (typeof a[feld] === 'string') out[feld] = a[feld];
+        return out;
     }
 
     private static vereinigt(a: readonly string[], b: readonly string[]): string[] {

@@ -7,9 +7,12 @@
 //   - verbindungsStatus: Konto, seit wann, voraussichtlicher Ablauf — nie ein Token.
 //   - freigaben: die Tabelle DateiFreigabe (allgemeine Ablage: oeffentliche ID → Datei eines Besitzers).
 //   - fetch: nach aussen ohne Cookies (das globale `fetch`, zur Aufrufzeit gelesen; Tests reichen ihr eigenes).
+//   - core 0.3.9, nur am Host eines Plugins (`fuerPlugin`): speicher/speicherGlobal (PluginSpeicher, Dog-Code kommt nicht
+//     dran) und schluessel (Klartext NUR der eigenen, vom eigenen Paket deklarierten Aliase, nur des Nutzers selbst).
 import type {
     IPluginFreigaben,
     IPluginHost,
+    IPluginSpeicher,
     IVerbindung,
     PluginDateiGrenzen,
     PluginVerbindungsStatus,
@@ -20,6 +23,17 @@ import type { DateiFreigaben } from '../dateien/DateiFreigaben';
 import { GoogleOAuthKlient, VerbindungsFehler } from '../verbindungen/GoogleOAuth';
 import type { GoogleVerbindungen } from '../verbindungen/GoogleVerbindungen';
 import type { DateiGrenzen } from '../dateien/DateiGrenzen';
+import type { KeyStoreService } from '../KeyStoreService';
+import { PluginSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
+
+/** Was `host.schluessel` vom Key-Store braucht. */
+export type PluginSchluesselQuelle = Pick<KeyStoreService, 'enabled' | 'eigenerFuerDog' | 'decrypt' | 'touch'>;
+
+/** Wem ein Host gehoert (core 0.3.9): Name des Plugins und die Aliase seines Pakets samt Domains. */
+export interface PluginIdentitaet {
+    readonly name: string;
+    readonly aliase: ReadonlyMap<string, readonly string[]>;
+}
 
 export interface PluginHostOptionen {
     google: GoogleVerbindungen;
@@ -34,6 +48,12 @@ export interface PluginHostOptionen {
     grenzen?: Pick<DateiGrenzen, 'maxDateiBytes'>;
     /** Teil 5: der Besitzer eines Kennels (Lineage-ID) oder null (`istKennelBesitzer`). Ohne: keine Kennel-Ordner-Ablage. */
     kennelBesitzer?: (kennelId: string) => Promise<string | null>;
+    /** core 0.3.9: die JSON-Ablage fuer den Plugin-Speicher. Ohne: kein `speicher`. */
+    speicher?: PluginSpeicherAblage;
+    /** core 0.3.9: der Key-Store fuer `schluessel`. Ohne: kein `schluessel`. */
+    schluesselQuelle?: PluginSchluesselQuelle;
+    /** core 0.3.9: der Host gehoert genau diesem Plugin (gesetzt von `fuerPlugin`). */
+    plugin?: PluginIdentitaet;
 }
 
 export class ServerPluginHost implements IPluginHost {
@@ -48,8 +68,16 @@ export class ServerPluginHost implements IPluginHost {
     readonly dateiGrenzen?: (nutzerId: string) => Promise<PluginDateiGrenzen>;
     /** core 0.3.8 (Teil 5): ist der Nutzer Besitzer des Kennels? Fehlt ohne `kennelBesitzer`. */
     readonly istKennelBesitzer?: (nutzerId: string, kennelId: string) => Promise<boolean>;
+    /** core 0.3.9: der Speicher dieses Plugins je Nutzer. Nur am Host eines Plugins mit Ablage. */
+    readonly speicher?: (nutzerId: string) => IPluginSpeicher;
+    /** core 0.3.9: der Speicher dieses Plugins ohne Nutzer. */
+    readonly speicherGlobal?: () => IPluginSpeicher;
+    /** core 0.3.9: der Klartext eines eigenen Aliases dieses Plugins fuer diesen Nutzer. */
+    readonly schluessel?: (nutzerId: string, alias?: string) => Promise<string | null>;
+    private readonly optionen: PluginHostOptionen;
 
     constructor(optionen: PluginHostOptionen) {
+        this.optionen = optionen;
         this.google = optionen.google;
         // Die Tabelle passt strukturell zu IPluginFreigaben (freigeben nimmt driveOeffentlich/kontoMail optional).
         this.freigaben = optionen.freigaben;
@@ -71,6 +99,54 @@ export class ServerPluginHost implements IPluginHost {
                 return (await kennelBesitzer(kennelId)) === nutzerId;
             };
         }
+        const plugin = optionen.plugin;
+        const ablage = optionen.speicher;
+        if (plugin && ablage) {
+            this.speicher = (nutzerId) => PluginSpeicher.fuerNutzer(ablage, plugin.name, ServerPluginHost.echterNutzer(nutzerId) ?? '');
+            this.speicherGlobal = () => PluginSpeicher.global(ablage, plugin.name);
+        }
+        const quelle = optionen.schluesselQuelle;
+        if (plugin && quelle) this.schluessel = (nutzerId, alias) => ServerPluginHost.eigenerSchluessel(quelle, plugin, nutzerId, alias);
+    }
+
+    /** Der Host fuer genau ein Plugin (core 0.3.9): dieselben Dienste, dazu Speicher und Schluessel nur dieses Plugins. */
+    fuerPlugin(plugin: PluginIdentitaet): ServerPluginHost {
+        return new ServerPluginHost({ ...this.optionen, plugin: { name: plugin.name, aliase: new Map(plugin.aliase) } });
+    }
+
+    /** Eine echte Nutzer-ID (keine Dog-Identitaet, keine leere), sonst null. */
+    private static echterNutzer(nutzerId: unknown): string | null {
+        return typeof nutzerId === 'string' && nutzerId.length > 0 && !nutzerId.includes(':') && PluginSpeicher.NUTZER_ID_RX.test(nutzerId)
+            ? nutzerId
+            : null;
+    }
+
+    /**
+     * Der eigene Schluessel des Nutzers unter einem Alias dieses Plugins: der aelteste, dessen Allowlist alle Domains des
+     * Pakets deckt (wie im Lauf, Schritt 1), gleich welche Nutzung — nie der eines anderen Nutzers. Ohne Alias der einzige
+     * des Plugins. Wirft nie mit einem Wert im Text: ein nicht entschluesselbarer Schluessel gilt als keiner.
+     */
+    private static async eigenerSchluessel(
+        quelle: PluginSchluesselQuelle,
+        plugin: PluginIdentitaet,
+        nutzerId: string,
+        alias?: string,
+    ): Promise<string | null> {
+        const nutzer = ServerPluginHost.echterNutzer(nutzerId);
+        if (!nutzer || !quelle.enabled) return null;
+        const gewaehlt = alias === undefined ? (plugin.aliase.size === 1 ? [...plugin.aliase.keys()][0] : undefined) : alias;
+        const domains = gewaehlt === undefined ? undefined : plugin.aliase.get(gewaehlt);
+        if (gewaehlt === undefined || !domains || domains.length === 0) return null;
+        const row = await quelle.eigenerFuerDog(nutzer, gewaehlt, domains);
+        if (!row) return null;
+        let wert: string;
+        try {
+            wert = quelle.decrypt(row);
+        } catch {
+            return null;
+        }
+        await quelle.touch(row.id).catch(() => undefined);
+        return wert;
     }
 
     basis(): string {

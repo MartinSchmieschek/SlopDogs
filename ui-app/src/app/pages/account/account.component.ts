@@ -604,6 +604,24 @@ export class AccountComponent {
     this.keyFormOpen.set(true);
   }
 
+  /** Only https: URLs pass (defense in depth; the server validates too). */
+  safeBezugUrl(r: IAnmeldungApiKey): string | null {
+    const u = r.bezugUrl;
+    if (!u) return null;
+    try {
+      return new URL(u).protocol === 'https:' ? u : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Only same-origin /api/ paths without "//" pass. */
+  safeEinrichtenPfad(r: IAnmeldungApiKey): string | null {
+    const p = r.einrichtenPfad;
+    if (!p || !p.startsWith('/api/') || p.includes('//') || p.includes('\\')) return null;
+    return p;
+  }
+
   sharedWithVisitors(r: IAnmeldungApiKey): boolean {
     return (r.schluessel ?? []).some((k) => k.nutzung === 'besucher');
   }

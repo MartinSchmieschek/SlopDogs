@@ -31,6 +31,7 @@ import type { AppStore, ConfigContext } from './config/AppConfig';
 import { AppConfigError, AppConfigLoader } from './config/loadAppConfig';
 import type { ICacheStore } from './config/cache/ICacheStore';
 import { JsonStorageService } from './services/JsonStorageService';
+import { JSON_STORE_DOC, JsonStoreBruecke } from './services/JsonStoreBruecke';
 import path from 'path';
 import { runSeeds } from './seed-data/seed';
 import { SeedReseed } from './services/SeedReseed';
@@ -44,7 +45,7 @@ import { warnMissingEnv } from './server-app/startupEnvCheck';
 import { KennelCallCounter } from './services/KennelCallCounter';
 import { KennelKopfAbgleichTakt } from './services/KennelKopfAbgleichTakt';
 import { DogReferenceIndex } from './services/DogReferenceIndex';
-import { KeyRunState, KeysCapability, scrubbingConsoleSink } from './services/keysCapability';
+import { KeysCapability, scrubbingConsoleSink } from './services/keysCapability';
 import { logBootMemory } from './api/utils/memoryLog';
 import { Watchpost } from './services/Watchpost';
 import type { TestResult } from './StartupTest';
@@ -242,52 +243,9 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     // Die Doku reist mit der Registrierung: der MCP kuendigt jsonStore dadurch von
     // selbst an. Ohne das ist er im MCP unsichtbar (kein Dog, kein Node, kein Tool)
     // und ein Agent bastelt sich stattdessen eine eigene Ablage.
-    registerVmGlobalCapability(
-        'jsonStore',
-        (ctx) => {
-            const userId = ctx?.userId ?? null;
-            const isSuper = ctx?.isSuperUser === true;
-            // SECURITY (2026-09-13): anonymous callers used to get the RAW, unprefixed
-            // store — so a public kennel run without a login could snapshot()/list()
-            // EVERY user's `user:<id>:*` keys and set() straight into them, overwriting
-            // other users' data. Keys must be tenant-scoped for everyone except the
-            // super-user (dev/admin). Logged-in users get `user:<id>:`; anonymous callers
-            // get a single shared, isolated `anon:` namespace — enough for public-kennel
-            // caches, but with no reach into any `user:` key. This is the isolation the
-            // MCP tool contract already promised ("Keys sind pro eingeloggtem User isoliert").
-            const prefix = isSuper ? '' : typeof userId === 'string' && userId.length > 0 ? `user:${userId}:` : 'anon:';
-            const usePrefix = prefix !== '';
-            // Ergebnis-Cache: jede Benutzung macht den Lauf persoenlich (Tor D4) — vermerkt am Laufzustand.
-            const run = KeyRunState.of(ctx);
-            const wrap = (k: string) => {
-                run?.notePersonalUse('jsonStore');
-                return prefix + k;
-            };
-
-            return {
-                get: (k: string) => jsonStorageService.get(wrap(k)),
-                set: (k: string, v: unknown) => jsonStorageService.set(wrap(k), v),
-                delete: (k: string) => jsonStorageService.delete(wrap(k)),
-                has: (k: string) => jsonStorageService.has(wrap(k)),
-                list: async () => {
-                    run?.notePersonalUse('jsonStore');
-                    const all = await jsonStorageService.list();
-                    if (!usePrefix) return all;
-                    return all.filter((k) => k.startsWith(prefix)).map((k) => k.substring(prefix.length));
-                },
-                snapshot: async () => {
-                    run?.notePersonalUse('jsonStore');
-                    const all = await jsonStorageService.snapshot();
-                    if (!usePrefix) return all;
-                    return all.filter((e) => e.key.startsWith(prefix)).map((e) => ({ ...e, key: e.key.substring(prefix.length) }));
-                },
-            };
-        },
-        'jsonStore.get(key) / .set(key, value) / .delete(key) / .has(key) / .list() / .snapshot() — ' +
-            'persistente JSON-Ablage, direkt als Global im Dog-Code verfuegbar (kein Parent noetig, alle Methoden async). ' +
-            'Keys sind pro eingeloggtem User isoliert. Nutze sie fuer Caches und Zustand, statt dir eine eigene Ablage zu bauen. ' +
-            'Die Ablage ist Klartext: API-Schluessel gehoeren nicht hierher, sondern in den Key-Store (set_key, dann keys.fetch).',
-    );
+    // Die Bruecke (Praefix je Aufrufer, Plugin-Bereiche gesperrt) lebt in JsonStoreBruecke.
+    const jsonStoreBruecke = new JsonStoreBruecke(jsonStorageService);
+    registerVmGlobalCapability('jsonStore', (ctx) => jsonStoreBruecke.bundleFor(ctx), JSON_STORE_DOC);
 
     // Lobby-Hub: In-Memory-Raeume fuer den WebSocketChannelRetriever.
     const channelHub = new ChannelHub({
@@ -379,6 +337,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         runStartupSuite,
         disconnect: disconnectHttpApplication,
         keyStore,
+        pluginSchluesselSperre,
         networkBoundary,
         reseed,
         startePlugins,
@@ -400,6 +359,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         dogStatsStore: store,
         userPageStore: store,
         channelTickets,
+        jsonStorage: jsonStorageService,
     });
 
     // Spur K: Landing und Kennel-Liste auf den Repo-Stand, wenn `--reseed` oder eine neue SLOPDOGS_RESEED-Marke es
@@ -418,7 +378,8 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     // createHttpApplication besitzt — deshalb erst hier. keys.fetch ersetzt `{{key:<alias>}}` auf dem
     // Host, der Klartext betritt nie die VM. `console` im Dog-Code laeuft ab jetzt ueber die Bridge und
     // wird vor der Ausgabe um die im Lauf benutzten Werte bereinigt (Leck L7).
-    new KeysCapability(keyStore).register();
+    // Policy-Fix (core 0.3.9): Schluessel eines Plugin-Pakets (z. B. telegram-bot, gemini) bekommt Dog-Code nie.
+    new KeysCapability(keyStore, undefined, pluginSchluesselSperre).register();
     setVmConsoleSink(scrubbingConsoleSink);
 
     // Eine Zeile im (Render-)Log: welche Teile den Store-Client teilen, welche eigene Clients haben.

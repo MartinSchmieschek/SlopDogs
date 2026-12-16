@@ -302,10 +302,17 @@ export class KeysFetchError extends Error {}
  * Die Capability `keys`: je Dog-Lauf ein Bundle {fetch, list}, gebunden an den Kontext des Dogs.
  * Registriert von main.ts; der Selbsttest registriert sie mit einem Fake-Netz und stellt sie zurueck.
  */
+/** Welche Aliase gehoeren einem Plugin-Paket (core 0.3.9, PluginSchluesselSperre)? */
+export interface KeysReservierung {
+    istReserviert(alias: string): boolean;
+}
+
 export class KeysCapability {
     constructor(
         private readonly store: KeyStoreService,
         private readonly network: KeysNetwork = nodeKeysNetwork,
+        /** Policy-Fix (0.3.9): Schluessel eines Plugin-Pakets bekommt Dog-Code nie. Ohne: nichts reserviert. */
+        private readonly reservierung: KeysReservierung | null = null,
     ) {}
 
     /** Als VM-Global `keys` registrieren (ersetzt eine fruehere Registrierung). */
@@ -342,11 +349,16 @@ export class KeysCapability {
         return null;
     }
 
-    /** keys.list(): Aliase, last4, Domains des Runners — nie ein Wert. */
+    /**
+     * keys.list(): Aliase, last4, Domains des Runners — nie ein Wert. Ohne die Aliase der Plugin-Pakete (Policy-Fix 0.3.9):
+     * Dog-Code kann sie nicht nutzen (key_reserved) und soll nicht sehen, ob jemand einen Bot oder Gemini-Key hat.
+     */
     async list(ctx: VmGlobalCapabilityContext): Promise<Array<{ alias: string; last4: string; allowedDomains: string[] }>> {
         const owner = this.runnerOf(ctx);
         if (!owner || !this.store.enabled) throw new KeysFetchError('keys_unavailable');
-        return (await this.store.list(owner)).map((k) => ({ alias: k.alias, last4: k.last4, allowedDomains: k.allowedDomains }));
+        return (await this.store.list(owner))
+            .filter((k) => !this.reservierung?.istReserviert(k.alias))
+            .map((k) => ({ alias: k.alias, last4: k.last4, allowedDomains: k.allowedDomains }));
     }
 
     /** keys.fetch(url, opts) — Ablauf 4c.4, Schritte 1-7. */
@@ -355,6 +367,11 @@ export class KeysCapability {
         const aliases = KeysCapability.aliasesIn(request);
         if (aliases.length === 0)
             throw new KeysFetchError('keys.fetch needs at least one {{key:<alias>}} placeholder — use fetch for calls without a key');
+        // Policy-Fix (0.3.9): ein Alias, den ein Plugin-Paket deklariert, gilt nur fuer dessen Base-Dogs und Routen — vor
+        // jeder Aufloesung abgewiesen, auch ueber eine Kennel-Freigabe des Besitzers.
+        const reserviert = aliases.find((a) => this.reservierung?.istReserviert(a));
+        if (reserviert)
+            throw new KeysFetchError(`key_reserved:${reserviert} — this key belongs to a base dog plugin and is not available to dog code`);
         const host = KeysCapability.hostOhnePlatzhalter(request.url, 'keys.fetch');
         if (!this.store.enabled) throw new KeysFetchError('keys_unavailable');
 

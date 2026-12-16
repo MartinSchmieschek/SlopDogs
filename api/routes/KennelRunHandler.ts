@@ -580,6 +580,9 @@ export class KennelRunHandler {
                     }) ?? null,
                 ablage: this.ablageFuerLauf(config, lineageId, ausfuehrender, policy, laufEnde.signal),
                 beiPersoenlich: (grund) => keyRun.notePersonalUse(grund),
+                // core 0.3.9: dieselbe Regel wie fuer Verbindungen, ohne Art — fuer Plugin-Dogs, die im Namen des
+                // Ausfuehrenden handeln (Telegram senden/lesen). Erst nach dem Fuellen gefragt.
+                eigenerLauf: () => KennelRunHandler.regelLuecke(policy, lineageId),
             });
             if (typeof vmTimeoutMs === 'number' && vmTimeoutMs > 0) {
                 kennelRun.setVmTimeoutMs(vmTimeoutMs);

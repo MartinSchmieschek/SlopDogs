@@ -945,7 +945,9 @@ export class KennelOrdnerTests {
             fetch: this.welt.oeffentlichFetch as unknown as typeof fetch,
             grenzen: this.grenzen,
         });
-        const registry = PluginRegistry.ausBaseDogs(this.baseDogs.values(), this.paketVon, host, {
+        // Nur der Drive-Dog (wie DateienTests): kein anderes Plugin der Config bekommt den Test-Host.
+        const nurDrive = [...this.baseDogs.values()].filter((d) => this.paketVon(d)?.name === '@martinschmieschek/slopdogs-dogs-drive');
+        const registry = PluginRegistry.ausBaseDogs(nurDrive, this.paketVon, host, {
             baseDogNamen: new Set(this.baseDogs.keys()),
         });
         const eintrag = registry.eintraege.find((e) => e.name === 'dateien');

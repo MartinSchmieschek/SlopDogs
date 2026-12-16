@@ -30,6 +30,16 @@ export interface IAnmeldungApiKey extends IAnmeldungBasis {
   fehlendeDomains?: string[];
   /** The signed-in user's own keys under this alias. */
   schluessel?: IUserKey[];
+  /** Human-readable name from the declaring base dog, e.g. "Telegram bot". */
+  titel?: string;
+  /** What the key is used for. */
+  beschreibung?: string;
+  /** Provider conditions, e.g. "Paid tier required in the EEA". */
+  hinweis?: string;
+  /** https link where the user can get the key. */
+  bezugUrl?: string;
+  /** Relative setup page path, always /api/<plugin>/... */
+  einrichtenPfad?: string;
 }
 
 export type IAnmeldungAnforderung = IAnmeldungGoogle | IAnmeldungApiKey;

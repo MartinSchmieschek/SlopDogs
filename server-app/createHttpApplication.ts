@@ -85,6 +85,8 @@ import { VerbindungenRouteHandler } from '../api/routes/VerbindungenRouteHandler
 import { PluginRouteHandler } from '../api/routes/PluginRouteHandler';
 import { DateiFreigaben, type DateiFreigabePrisma } from '../services/dateien/DateiFreigaben';
 import { ServerPluginHost } from '../services/plugins/PluginHost';
+import { PluginSchluesselSperre } from '../services/plugins/PluginSchluesselSperre';
+import type { PluginSpeicherAblage } from '../services/plugins/PluginSpeicher';
 import { PluginRegistry } from '../services/plugins/PluginRegistry';
 import { PluginFreigabenAnbieter } from '../services/plugins/PluginFreigabenAnbieter';
 import { KennelAblageTor } from '../services/schreiben/KennelAblageTor';
@@ -123,6 +125,8 @@ export type CreateHttpApplicationInput = {
     userPageStore: IUserPageStore;
     /** Lobby-Tickets fuer Kennel-Seiten unter der Sandbox; die Netzgrenze prueft sie am Hub-Pfad. */
     channelTickets?: ChannelTickets;
+    /** core 0.3.9: die JSON-Ablage fuer den Plugin-Speicher (`host.speicher`). Ohne: Plugins haben keinen Speicher. */
+    jsonStorage?: PluginSpeicherAblage;
 };
 
 export type CreateHttpApplicationResult = {
@@ -147,6 +151,8 @@ export type CreateHttpApplicationResult = {
     disconnect: () => Promise<void>;
     /** Der Key-Store (P4c) — main.ts registriert damit die VM-Capability `keys`. */
     keyStore: KeyStoreService;
+    /** core 0.3.9: die apiKey-Aliase der Plugin-Pakete — keys.fetch weist sie ab (Policy-Fix). */
+    pluginSchluesselSperre: PluginSchluesselSperre;
     /** Netzgrenze (Spur L2) fuer den WebSocket-Upgrade; null in integration/production ohne lokalen Modus. */
     networkBoundary: NetworkBoundary | null;
     /**
@@ -333,11 +339,22 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             const ownerId = (antwort.data as { ownerId?: unknown }).ownerId;
             return typeof ownerId === 'string' && ownerId ? ownerId : null;
         },
+        // core 0.3.9: je Plugin eigener Speicher (Dog-Code kommt nicht dran) und Klartext nur der eigenen Aliase.
+        ...(input.jsonStorage ? { speicher: input.jsonStorage } : {}),
+        schluesselQuelle: keyStore,
     });
+    // Policy-Fix (core 0.3.9): die apiKey-Aliase der Plugin-Pakete gehoeren deren Dogs und Routen — keys.fetch (main.ts) und
+    // die Base-Dog-Schluessel (unten) lesen dieselbe Sperre.
+    const pluginSchluesselSperre = new PluginSchluesselSperre();
     const plugins = PluginRegistry.ausBaseDogs(baseDogsMap.values(), (dog) => packs.packageOf(dog), pluginHost, {
         baseDogNamen: new Set<string>(allBaseDogs.map((dog: { name: string }) => dog.name)),
+        schluesselSperre: pluginSchluesselSperre,
+        hostFuer: (plugin) => pluginHost.fuerPlugin(plugin),
     });
-    if (plugins.namen.length > 0) console.log(`[plugins] registriert: ${plugins.namen.join(', ')}`);
+    // Immer genau eine Zeile (auch ohne Plugin) — ein ausgefallenes Plugin soll im Log nicht durch Fehlen auffallen muessen.
+    const startZeile = plugins.startZeile();
+    if (plugins.ausfaelle.length > 0) console.warn(startZeile);
+    else console.log(startZeile);
     PluginRegistry.merke(app, plugins);
     // System-Kennels der Plugins (ohne Besitzer).
     const pluginSystemKennels = new SystemKennels(kennelsStore, async (id) => {
@@ -512,7 +529,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             dateien: false,
             ...plugins.funktionen(),
         },
-        () => ({ systemKennelFremd: pluginSystemKennels.fremde }),
+        () => ({ systemKennelFremd: pluginSystemKennels.fremde, pluginAusgefallen: plugins.ausfaelle.map((a) => a.name) }),
     ).registerRoutes(app);
 
     // Landing-Daten (P4) VOR /api/:subpath — sonst antwortet dort der Controller-404. Keine Bremse.
@@ -565,7 +582,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         runGates,
         verbindungen: googleVerbindungen,
         // Teil 6: Base-Dogs holen ihren API-Schluessel aus dem Key-Store (eigener, sonst Besucher-Freigabe des Besitzers).
-        schluessel: new BaseDogSchluessel(keyStore),
+        schluessel: new BaseDogSchluessel(keyStore, { sperre: pluginSchluesselSperre, paketVon: (klasse) => packs.packageOf(klasse) }),
         // Teil 8/5: Besucher-Abrufe zaehlen, groesste Datei des Besitzers.
         grenzen: dateiGrenzen,
     });
@@ -795,6 +812,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         runStartupSuite,
         disconnect,
         keyStore,
+        pluginSchluesselSperre,
         networkBoundary,
         reseed,
         startePlugins,
