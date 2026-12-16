@@ -23,6 +23,7 @@ model Dog {
   defaultBody          String?
   emoji                String?
   task                 String?
+  shellFaehigkeiten    String?
   nodes                String?
   edges                String?
   visibility           String?  // "public" | "run-only" | "private"   (P3.5: run-only neu)

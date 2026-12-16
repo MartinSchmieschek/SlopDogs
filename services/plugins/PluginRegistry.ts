@@ -352,7 +352,10 @@ export class PluginRegistry {
 
     /** Die Express-Pfade, die der PluginRouteHandler montiert (StartupTest: Abgleich Routentabelle ↔ Stack). */
     expressPfade(): string[] {
-        const pfade = this.eintraege.flatMap((e) => e.routen.map((r) => `/api/${e.name}${r.pfad}`));
+        // `/intern/…` ist keine HTTP-Route: der Server liefert diese Seiten selbst aus (PluginRouteHandler.liefereSeite).
+        const pfade = this.eintraege.flatMap((e) =>
+            e.routen.filter((r) => r.pfad !== '/intern' && !r.pfad.startsWith('/intern/')).map((r) => `/api/${e.name}${r.pfad}`),
+        );
         return [...new Set(pfade)];
     }
 

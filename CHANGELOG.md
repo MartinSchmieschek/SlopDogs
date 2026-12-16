@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-16)
 
 ### Changed
 - In a kennel run the Google connection only reads (`GET`, `HEAD`); other methods fail with `nur_lesen` before Google is called. Writes go through the signed-in server paths only.
@@ -15,6 +15,19 @@
 - `prisma db push` no longer runs with `--accept-data-loss` by default (build, `prisma:sync*`, the cache, JSON-storage and auth helpers). A schema change that would drop columns or tables now stops the sync loudly instead of deleting production data; `PRISMA_ACCEPT_DATA_LOSS=1` allows it on purpose.
 
 ### Added
+- Kennel shell (plugin `dogs-shell` 0.1.0, `dogs-gemini` 0.2.0).
+  - **When:** a kennel declares `shellFaehigkeiten` (MCP `create_kennel`/`update_kennel`/`build_kennel`, checked against a fixed list). A GET of `/k/<id>` whose run returns HTML is then wrapped server-side into a shell page: one run, one response. The kennel HTML sits escaped in a sandboxed `srcdoc` frame (opaque origin). The frame gets `<base href>` and `window.slopdogs = {kennel, pfad, query}`.
+  - **Capabilities:** microphone, camera and screen go to the frame through a local WebRTC loop. Also file, clipboard, notification, wake lock, fullscreen, location and `token:gemini`. Each one only after a click in the shell bar, and only those the kennel declared.
+  - **Binding:** a server script marks the real document; the shell binds its port only to that document and tears everything down on leave or a second document.
+  - **Unchanged:** JSON, POST, HEAD, errors and kennels without capabilities. A code fetch of a shell kennel's HTML now gets the shell page.
+  - Only the owner sets `token:gemini`, editors cannot.
+- Gemini tokens for visitors: the visitor's own key first. Otherwise the kennel owner's key, only if shared for visitors (key use `besucher`), within its daily limit and a hard cap of 200 per day, counted atomically.
+- App pages, `/auth`, `/api` and OAuth send `frame-ancestors 'none'` and `X-Frame-Options: DENY`. Kennel output and files stay embeddable as before.
+
+### Fixed
+- `safeReturnTo` (server and UI) rejects backslashes and control characters.
+
+### Added (plugins)
 - Plugins `dogs-telegram` 0.1.0 and `dogs-gemini` 0.1.0 (core 0.3.9).
   - Both declare their own key entry with title, description, notice and a "get a key" link. Their aliases `telegram-bot` and `gemini` are reserved for their package: `keys.fetch` from other dog code gets `key_reserved`, and `keys.list` hides them.
   - Telegram has a setup page under `/api/telegram/einrichten` (browser session only). It sets the webhook with a secret and binds a private chat with a one-time code; only messages from bound private chats are accepted. `TelegramNachricht` sends only in the runner's own run, as plain text, with links only to this instance. `TelegramEingang` reads incoming messages, which expire after 7 days.

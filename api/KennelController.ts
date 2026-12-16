@@ -12,6 +12,7 @@ import {
 import { generateVersionId } from './utils/versioning';
 import { aclOf, normalizeVisibility, type Visibility } from '../mcp/auth/visibility';
 import { ResultCacheTtl, type ResultCacheTtlValue } from '../services/kennelCache/ResultCacheTtl';
+import { ShellFaehigkeiten } from '../services/shell/ShellFaehigkeiten';
 import { KennelKopfRegel } from '../store/KennelKopfRegel';
 import { BesitzBestaetigung } from '../services/dogAccess';
 import type { KennelKopfTreffer } from '../store/IKennelKopfStore';
@@ -29,6 +30,8 @@ export interface ICreateKennelInput extends ICreateInput {
     defaultQuery?: Record<string, string>;
     defaultBody?: any;
     task?: string;
+    /** Browser-Faehigkeiten, die die Seite ueber die Shell anfragen darf (services/shell/ShellFaehigkeiten); fehlt es, bleibt die gespeicherte. */
+    shellFaehigkeiten?: string[] | null;
     nodes?: IKennelNodeAnnotation[];
     edges?: IKennelEdgeAnnotation[];
     visibility?: Visibility;
@@ -72,6 +75,8 @@ export interface ISaveKennelInput extends IUpdateInput {
     defaultQuery?: Record<string, string>;
     defaultBody?: any;
     task?: string;
+    /** Browser-Faehigkeiten, die die Seite ueber die Shell anfragen darf (services/shell/ShellFaehigkeiten); fehlt es, bleibt die gespeicherte. */
+    shellFaehigkeiten?: string[] | null;
     nodes?: IKennelNodeAnnotation[];
     edges?: IKennelEdgeAnnotation[];
     visibility?: Visibility;
@@ -81,6 +86,12 @@ export interface ISaveKennelInput extends IUpdateInput {
     runners?: string[] | string | null;
     /** Ergebnis-Cache: 0 (aus), Sekunden oder "unendlich"; fehlt sie, bleibt die gespeicherte. */
     resultCacheTtl?: ResultCacheTtlValue | null;
+    /**
+     * N1: wer speichert (User.id, null = ohne Nutzer). Setzen die Eingaenge (REST, MCP) — nie aus dem Rumpf. Ist es nicht der
+     * Besitzer, nimmt das Speichern \`shellFaehigkeiten\` vom Kopf der Lineage und darf \`token:gemini\` nicht neu setzen. Fehlt es,
+     * gilt der Aufruf als vertraut (Seeds, Import, interne Wege).
+     */
+    speichernderId?: string | null;
     /**
      * Teil 6 (H1): Bestaetigung der Besucher-Schluessel. Fehlt es, bleibt die gespeicherte — ausser der Besitzer wechselt
      * (Uebertragung, Abgabe): dann ist sie leer. Die Eingaenge setzen sie auf den Besitzer, wenn er selbst speichert.
@@ -258,6 +269,10 @@ export class KennelController extends AbstractController<IKennelConfig> {
             const admitted = await this.admitTtl(input.resultCacheTtl, input.dogIds || []);
             if (!('ttl' in admitted)) return admitted;
             const ttl = admitted.ttl;
+            const shellEingabe =
+                input.shellFaehigkeiten == null ? { ok: true as const, wert: [] } : ShellFaehigkeiten.pruefe(input.shellFaehigkeiten);
+            if (!shellEingabe.ok) return { ok: false, error: shellEingabe.error };
+            const shellFaehigkeiten = shellEingabe.wert;
 
             const lineageId = input.id || `kennel-${Date.now()}`;
             const versionId = generateVersionId();
@@ -316,6 +331,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 defaultQuery: config.defaultQuery ? JSON.stringify(config.defaultQuery) : undefined,
                 defaultBody: config.defaultBody ? JSON.stringify(config.defaultBody) : undefined,
                 task: config.task,
+                shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(shellFaehigkeiten),
                 nodes: config.nodes ? JSON.stringify(config.nodes) : undefined,
                 edges: config.edges ? JSON.stringify(config.edges) : undefined,
                 visibility,
@@ -346,6 +362,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(viewers !== undefined ? { viewers } : {}),
                 ...(runners !== undefined ? { runners } : {}),
                 resultCacheTtl: ttl.value,
+                shellFaehigkeiten,
                 besucherSchluesselVon,
                 besucherSchreibenVon,
                 kennelOrdnerVon,
@@ -435,7 +452,40 @@ export class KennelController extends AbstractController<IKennelConfig> {
             }
             const ttlChanged = !nextTtl.equals(existingTtl);
 
-            const contentChanged = this.hasContentChanged(existing, config) || ttlChanged;
+            // Shell-Faehigkeiten: eine Aenderung allein ist eine neue Version.
+            const existingShell = ShellFaehigkeiten.vonKennel(existing);
+            let nextShell = existingShell;
+            // N1: `token:gemini` setzt nur der Besitzer — gemessen am KOPF der Lineage, nicht an der adressierten Version (ein
+            // Speichern ueber eine alte Versions-GUID holte sonst eine laengst entfernte Freigabe zurueck). Speichert kein
+            // Besitzer, gilt ohne eigene Angabe die Liste des Kopfs. `speichernderId` setzen die Eingaenge (REST, MCP); fehlt es
+            // (Seeds, Import, interne Wege), gilt der Aufruf als vertraut.
+            const nichtBesitzer =
+                input.speichernderId !== undefined && !(existingOwnerId && (input.speichernderId as string | null) === existingOwnerId);
+            let kopf: IKennelConfig = existing;
+            if (nichtBesitzer) {
+                const lineage = (existing as { lineageId?: string }).lineageId || existing.id;
+                const zeilen = await this.store.findByLineage(this.KENNEL_TYPE, lineage);
+                if (zeilen.length > 0) kopf = this.parseEntity(this.pickLatestKennelStoreRow(zeilen));
+                nextShell = ShellFaehigkeiten.vonKennel(kopf);
+            }
+            if (input.shellFaehigkeiten !== undefined) {
+                const geprueft =
+                    input.shellFaehigkeiten === null ? { ok: true as const, wert: [] } : ShellFaehigkeiten.pruefe(input.shellFaehigkeiten);
+                if (!geprueft.ok) return { ok: false, error: geprueft.error };
+                if (nichtBesitzer) {
+                    const fehler = ShellFaehigkeiten.neuesGeminiDurchNichtBesitzer(
+                        geprueft.wert,
+                        kopf,
+                        (existingOwnerId as string | null) ?? null,
+                        (input.speichernderId as string | null) ?? null,
+                    );
+                    if (fehler) return { ok: false, error: fehler };
+                }
+                nextShell = geprueft.wert;
+            }
+            const shellChanged = JSON.stringify(nextShell) !== JSON.stringify(existingShell);
+
+            const contentChanged = this.hasContentChanged(existing, config) || ttlChanged || shellChanged;
             // Normalize visibility: null/undefined are equivalent to the default 'public'
             // — a DB-stored null must not look "different" from a freshly-resolved 'public'.
             const visibilityChanged = (nextVisibility ?? 'public') !== (existingVisibility ?? 'public');
@@ -506,6 +556,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 defaultQuery: config.defaultQuery ? JSON.stringify(config.defaultQuery) : undefined,
                 defaultBody: config.defaultBody ? JSON.stringify(config.defaultBody) : undefined,
                 task: config.task,
+                shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(nextShell),
                 nodes: config.nodes ? JSON.stringify(config.nodes) : undefined,
                 edges: config.edges ? JSON.stringify(config.edges) : undefined,
                 visibility: nextVisibility,
@@ -546,6 +597,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(nextViewers !== undefined ? { viewers: nextViewers } : {}),
                 ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
                 resultCacheTtl: nextTtl.value,
+                shellFaehigkeiten: nextShell,
                 besucherSchluesselVon: nextBesucherVon,
                 besucherSchreibenVon: nextSchreibenVon,
                 kennelOrdnerVon: nextOrdnerVon,
@@ -682,6 +734,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                     ? JSON.stringify(patch.defaultBody !== undefined ? patch.defaultBody : existing.defaultBody)
                     : undefined,
                 task: nextTask || undefined,
+                shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(ShellFaehigkeiten.vonKennel(existing)),
                 nodes: nextNodes ? JSON.stringify(nextNodes) : undefined,
                 edges: nextEdges ? JSON.stringify(nextEdges) : undefined,
                 ...(besitzLeeren ? { besitzBestaetigtVon: null } : {}),
@@ -1157,6 +1210,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
         if (data.editors !== undefined) result.editors = data.editors;
         if (data.viewers !== undefined) result.viewers = data.viewers;
         if (data.runners !== undefined) result.runners = data.runners;
+        result.shellFaehigkeiten = ShellFaehigkeiten.vonKennel(data);
         result.frozen = Boolean(data.frozen);
         // Teil 6 (H1): Bestaetigung der Besucher-Schluessel (nur am Kopf und nur vom Besitzer wirksam).
         result.besucherSchluesselVon = data.besucherSchluesselVon ?? null;

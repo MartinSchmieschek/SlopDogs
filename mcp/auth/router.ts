@@ -19,6 +19,7 @@ import { createPersonalTokensRouter } from './personal-tokens';
 import { BetaKeyError, BetaKeys, type BetaKeyPrisma } from './betaKeys';
 import { renderBetaKeyPage } from './beta-page';
 import type { SameOriginGuard } from './sameOriginGuard';
+import { safeReturnTo } from './safeReturnTo';
 
 export type AuthRouterOptions = {
     /**
@@ -59,16 +60,6 @@ export function createAuthRouter(prisma: PrismaClient, sameOrigin: SameOriginGua
 
     // Personal Access Tokens — /tokens (HTML UI + form posts). Ausgabe und Widerruf nur von den eigenen Seiten.
     router.use('/tokens', sameOrigin.middleware(), createPersonalTokensRouter(prisma));
-
-    // Only allow returnTo values that are same-origin paths (start with "/" but not "//").
-    // Prevents open-redirect via ?returnTo=https://attacker.example/.
-    // Laenge begrenzt: der Wert reist in der (anonym anlegbaren) Session mit.
-    function safeReturnTo(raw: unknown): string | undefined {
-        if (typeof raw !== 'string') return undefined;
-        if (raw.length > 2048) return undefined;
-        if (!raw.startsWith('/') || raw.startsWith('//')) return undefined;
-        return raw;
-    }
 
     router.get('/google/login', async (req: Request, res: Response) => {
         try {

@@ -85,6 +85,8 @@ import { VerbindungenRouteHandler } from '../api/routes/VerbindungenRouteHandler
 import { PluginRouteHandler } from '../api/routes/PluginRouteHandler';
 import { DateiFreigaben, type DateiFreigabePrisma } from '../services/dateien/DateiFreigaben';
 import { ServerPluginHost } from '../services/plugins/PluginHost';
+import { ShellSeitenAnbieter } from '../services/shell/ShellSeitenAnbieter';
+import { ShellKennelAuskunft, type ShellKennelAnsicht } from '../services/shell/ShellKennelAuskunft';
 import { PluginSchluesselSperre } from '../services/plugins/PluginSchluesselSperre';
 import type { PluginSpeicherAblage } from '../services/plugins/PluginSpeicher';
 import { PluginRegistry } from '../services/plugins/PluginRegistry';
@@ -328,7 +330,17 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Teil 8 (Punkt 4): die Datei-Grenzen je Besitzer (groesste Datei, Besucher-Abrufe am Tag) — Upload, Ablage,
     // Auslieferung, Kennel-Ordner-Verbindung, REST, MCP und UI lesen sie hier.
     const dateiGrenzen = new DateiGrenzen(authPrisma as unknown as DateiGrenzenPrisma);
+    // Kennel-Shell-Prototyp: Auskunft fuer die Plugins shell (Leiste, Besitz) und gemini (Key je Kennel).
+    const shellAuskunft = new ShellKennelAuskunft({
+        kennel: async (kennelId) => {
+            const antwort = await kennelsController.getById(kennelId);
+            return antwort.ok && antwort.data ? (antwort.data as unknown as ShellKennelAnsicht) : null;
+        },
+        keys: keyStore,
+        merkeMs: 3000,
+    });
     const pluginHost = new ServerPluginHost({
+        shellAuskunft,
         google: googleVerbindungen,
         freigaben: new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
         grenzen: dateiGrenzen,
@@ -599,6 +611,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
                   klasseErlaubt: (klasse) => packs.packageOf(klasse)?.name === ablagePlugin.paket,
               })
             : null;
+    // Kennel-Shell: liefert der Lauf von /k/<id> HTML und hat der Kennel Faehigkeiten angemeldet, wird die Antwort zur Shell-Seite
+    // des Plugins `shell` (interne Route), die das HTML als srcdoc eines sandboxed Rahmens traegt.
+    kennelRunHandler.useShellSeiten(ShellSeitenAnbieter.erzeuge(pluginRouten));
     kennelRunHandler.useLaufErweiterungen({
         freigaben: PluginFreigabenAnbieter.erweiterung(plugins, (dog) => packs.packageOf(dog)),
         ...(ablageTor ? { ablage: (ctx: AblageLaufKontext) => ablageTor.anbieter(ctx) } : {}),

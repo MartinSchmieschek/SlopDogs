@@ -69,6 +69,7 @@ import { SchreibenTests } from './test/startup/schreibenTests';
 import { EigeneHandTests } from './test/startup/eigeneHandTests';
 import { LueckeTests } from './test/startup/lueckeTests';
 import { PluginHostTests } from './test/startup/pluginHostTests';
+import { ShellTests } from './test/startup/shellTests';
 import { KennelOrdnerTests } from './test/startup/kennelOrdnerTests';
 import { GrenzenTests } from './test/startup/grenzenTests';
 import { DateiAusgabeTests } from './test/startup/dateiAusgabeTests';
@@ -335,6 +336,14 @@ export class StartupTest {
             // core 0.3.9: Plugin-Speicher, jsonStore-Sperre, eigener Host je Plugin, host.schluessel, Policy-Fix keys.fetch und
             // Base-Dog-Schluessel, Plugin-Seiten mit Server-CSP.
             await new PluginHostTests((name, passed, error) => this.addResult(name, passed, error), app).run();
+
+            // Kennel-Shell-Prototyp: Feld shellFaehigkeiten, MCP-Pruefung, Shell-Route, Gemini-Key je Kennel (eigener, Besitzer, Limit, anonym).
+            await new ShellTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                baseDogsMap,
+                kennelsController: kennelsController as KennelController,
+                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, trustRunHandler),
+            }).run();
 
             // Teil 5 + Teil 8 Punkt 4: Kennel-Ordner-Verbindung fuer die Haende, Zaehlen gegen den Besitzer, /k/datei.
             await new KennelOrdnerTests((name, passed, error) => this.addResult(name, passed, error), {
