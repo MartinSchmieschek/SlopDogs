@@ -143,7 +143,7 @@
                 <article class="req">
                   <div class="req__head">
                     <h4 class="req__title">
-                      @if (r.art === 'google') { Google } @else { <span class="sd-data">{{ r.alias }}</span> }
+                      @if (r.art === 'google') { Google } @else if (r.titel) { {{ r.titel }} · <span class="sd-data sd-small">{{ r.alias }}</span> } @else { <span class="sd-data">{{ r.alias }}</span> }
                     </h4>
                     @if (r.erfuellt !== undefined) {
                       <span class="sd-chip" [class.sd-chip--live]="r.erfuellt">{{ r.erfuellt ? 'met' : 'not met' }}</span>
@@ -161,6 +161,10 @@
                       @for (x of r.domains; track x) { <span class="sd-data">{{ x }}</span>{{ $last ? '' : ', ' }} }
                     }
                   </p>
+                  @if (r.art === 'apiKey') {
+                    @if (r.beschreibung) { <p class="req__what sd-small">{{ r.beschreibung }}</p> }
+                    @if (r.hinweis) { <p class="req__notice sd-small" role="note">{{ r.hinweis }}</p> }
+                  }
 
                   @if (r.art === 'google') {
                     @let g = req()!.google;
@@ -299,6 +303,12 @@
                     }
                     <div class="req__actions">
                       <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="r.erfuellt === false" (click)="setKeyFor(r)">{{ r.schluessel?.length ? 'Add key' : 'Set key' }}</button>
+                      @if (safeBezugUrl(r); as u) {
+                        <a class="sd-btn sd-btn--sm" [href]="u" target="_blank" rel="noopener noreferrer">Get a key</a>
+                      }
+                      @if (safeEinrichtenPfad(r); as p) {
+                        <a class="sd-btn sd-btn--sm" [href]="p">Set up</a>
+                      }
                     </div>
                   }
 

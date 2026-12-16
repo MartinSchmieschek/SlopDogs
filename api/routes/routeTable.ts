@@ -32,6 +32,17 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/dateien/hochladen/:token',
     '/api/dateien/:id/freigabe',
     '/api/dateien/:id',
+    // core 0.3.9: dogs-telegram (Plugin `telegram`) und dogs-gemini (Plugin `gemini`).
+    '/api/telegram/einrichten',
+    '/api/telegram/einrichten/skript',
+    '/api/telegram/einrichten/stil',
+    '/api/telegram/status',
+    '/api/telegram/webhook',
+    '/api/telegram/code',
+    '/api/telegram/chat/:chatId',
+    '/api/telegram/trennen',
+    '/api/telegram/hook/:hookId',
+    '/api/gemini/token',
 ] as const;
 
 /** Buehne: Angular-Routen (`/dogs` seit P6 U5; `/account`, `/login` seit U7; kein `/dogs/:id`, 8.21). */

@@ -1,0 +1,659 @@
+/**
+ * core 0.3.9 — Host-Erweiterungen fuer Plugins und der Policy-Fix der Plugin-Schluessel:
+ *
+ *   - PluginSpeicher auf der echten JSON-Ablage (Praefix je Plugin und Nutzer, Liste in der DB, delete genau einmal,
+ *     Grenzen) und die jsonStore-Bruecke, die Dog-Code (auch den Super-User) von den Plugin-Bereichen fernhaelt.
+ *   - Registry: apiKey-Aliase der Plugin-Pakete werden reserviert, jedes Plugin bekommt seinen eigenen Host.
+ *   - host.schluessel: Klartext nur des eigenen Aliases, nur des Nutzers selbst.
+ *   - keys.fetch weist reservierte Aliase ab, bevor etwas aufgeloest wird; Base-Dog-Schluessel nur fuer Klassen des
+ *     Pakets und nie als Besucher-Schluessel.
+ *   - Plugin-Seiten: Typ und CSP setzt der Server; jede Plugin-Anfrage traegt die Quelle (Drossel).
+ *   - keys.list blendet reservierte Aliase aus (Nira C7).
+ *   - Kein stilles Fehlen (Nira A3): Ausfaelle mit Grund, Warnung, Startzeile und Health.
+ *
+ * Kein Netz: Abrufe gehen an eine Attrappe. Alles, was die Suite anlegt, raeumt sie wieder ab.
+ */
+import { randomBytes } from 'crypto';
+import express from 'express';
+import type { IDogPlugin, IPluginHost, PluginRoute } from '@martinschmieschek/slopdogs-core';
+import type { VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
+import { HealthRouteHandler } from '../../api/routes/HealthRouteHandler';
+import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
+import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
+import { JsonStorageService } from '../../services/JsonStorageService';
+import { JsonStoreBruecke } from '../../services/JsonStoreBruecke';
+import { KeyStoreService, MasterKeyring } from '../../services/KeyStoreService';
+import { KeyRunState, KeysCapability, type KeysFetchResult, type KeysNetwork } from '../../services/keysCapability';
+import { ServerPluginHost } from '../../services/plugins/PluginHost';
+import { PluginRegistry } from '../../services/plugins/PluginRegistry';
+import { PluginSchluesselSperre } from '../../services/plugins/PluginSchluesselSperre';
+import { PluginSpeicher } from '../../services/plugins/PluginSpeicher';
+import { BaseDogSchluessel } from '../../services/schluessel/BaseDogSchluessel';
+import { ServerVersion } from '../../services/ServerVersion';
+import { SecurityHeaders } from '../../server-app/SecurityHeaders';
+import { SharedPrismaClients } from '../../store/SharedPrismaClients';
+import { createPrismaAuthClient } from '../../store/createPrismaAuthClient';
+import type { PrismaClient } from '../../store/generated/prisma-auth-client';
+import { MiniHttp } from './miniHttp';
+import type { TestResultSink } from './packageCandidates';
+
+const PREFIX = 'phx-';
+const ALIAS = 'phx-bot';
+const HOST = 'api.phx.test';
+
+/** Ein Netz ohne Netz: zaehlt Abrufe und merkt sich die gesendeten Werte (nur zum Vergleich, nie zur Ausgabe). */
+class ZaehlNetz implements KeysNetwork {
+    abrufe = 0;
+    async resolve(): Promise<string[]> {
+        return ['93.184.216.34'];
+    }
+    async send(): Promise<KeysFetchResult> {
+        this.abrufe++;
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: '{"ok":true}' };
+    }
+}
+
+/** Ein Plugin, das nur seinen Host festhaelt (fuer Registry- und Host-Faelle). */
+function plugin(name: string, gesehen: Map<string, IPluginHost>, routen: PluginRoute[] = []): IDogPlugin {
+    return {
+        version: 1,
+        name,
+        erzeuge(host) {
+            gesehen.set(name, host);
+            return { routen };
+        },
+    };
+}
+
+export class PluginHostTests {
+    private readonly keyring = MasterKeyring.fromKeys({ 1: randomBytes(32) });
+    private prisma!: PrismaClient;
+    private keyStore!: KeyStoreService;
+    private json!: JsonStorageService;
+    private readonly A = `${PREFIX}a`;
+    private readonly B = `${PREFIX}b`;
+
+    constructor(
+        private readonly addResult: TestResultSink,
+        /** Die gebootete App (optional): deren Registry aus der Config muss telegram und gemini tragen. */
+        private readonly app?: object,
+    ) {}
+
+    async run(): Promise<void> {
+        try {
+            this.prisma = createPrismaAuthClient();
+            this.keyStore = new KeyStoreService(this.prisma, this.keyring);
+            // Eigener Client auf die JSON-Ablage der Testumgebung (nie die Store-DB).
+            this.json = new JsonStorageService(new SharedPrismaClients(null as never, () => false), PluginHostTests.jsonUrl());
+            await this.aufraeumen();
+        } catch (error) {
+            this.addResult('Plugin-Host: Auth- und JSON-Ablage erreichbar', false, String(error));
+            await this.prisma?.$disconnect().catch(() => undefined);
+            return;
+        }
+        try {
+            await this.fall('Plugin-Host: Speicher je Plugin und Nutzer, Liste sortiert und begrenzt, leere() nur eigener Bereich', () =>
+                this.speicherFall(),
+            );
+            await this.fall('Plugin-Host: delete() gleichzeitig — genau einer bekommt true (Einmal-Codes)', () => this.einmalFall());
+            await this.fall('Plugin-Host: Speicher-Grenzen (Schluessel, Wert > 64 KB, Nutzer-ID, Plugin-Name)', () => this.grenzenFall());
+            await this.fall('Plugin-Host: jsonStore im Dog-Code erreicht keinen Plugin-Bereich (Nutzer, Super-User, list, snapshot)', () =>
+                this.brueckeFall(),
+            );
+            await this.fall('Plugin-Host: Registry reserviert die apiKey-Aliase der Plugin-Pakete, je Plugin ein eigener Host', () =>
+                this.registryFall(),
+            );
+            await this.fall('Plugin-Host: host.schluessel — nur eigener Alias, nur eigener Nutzer, nie Dog-Identitaet', () =>
+                this.schluesselFall(),
+            );
+            await this.fall('Plugin-Host: keys.fetch weist einen Plugin-Alias ab, ohne aufzuloesen oder zu senden', () =>
+                this.keysFetchFall(),
+            );
+            await this.fall('Plugin-Host: Base-Dog-Schluessel eines Plugin-Alias nur fuer Klassen des Pakets, nie fuer Besucher', () =>
+                this.baseDogFall(),
+            );
+            await this.fall('Plugin-Host: keys.list zeigt Dog-Code keine reservierten Aliase (Nira C7)', () => this.keysListFall());
+            await this.fall('Plugin-Host: Ausfall eines Plugins ist laut — Grund, Warnung, Startzeile, /api/health (Nira A3)', () =>
+                this.ausfallFall(),
+            );
+            if (this.app) {
+                await this.fall(
+                    'Plugin-Host: Config-Registry — telegram und gemini registriert, ihre Aliase reserviert, kein Ausfall',
+                    () => this.configFall(this.app!),
+                );
+            }
+            await this.fall(
+                'Plugin-Host: Plugin-Seite — Typ und strenge CSP vom Server, Groesse begrenzt; nurSitzung weist Tokens ab; Quelle da',
+                () => this.seiteFall(),
+            );
+        } finally {
+            await this.aufraeumen().catch(() => undefined);
+            await this.json.disconnect().catch(() => undefined);
+            await this.prisma.$disconnect().catch(() => undefined);
+        }
+    }
+
+    private static jsonUrl(): string {
+        const url = process.env.JSON_STORAGE_DATABASE_URL;
+        if (!url) throw new Error('JSON_STORAGE_DATABASE_URL fehlt');
+        return url;
+    }
+
+    private async fall(name: string, f: () => Promise<void>): Promise<void> {
+        try {
+            await f();
+            this.addResult(name, true);
+        } catch (error) {
+            this.addResult(name, false, error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    private static erwarte(bedingung: unknown, text: string): void {
+        if (!bedingung) throw new Error(text);
+    }
+
+    private static async wirft(f: () => Promise<unknown>, muster: RegExp, text: string): Promise<void> {
+        try {
+            await f();
+        } catch (err) {
+            PluginHostTests.erwarte(muster.test(String((err as Error)?.message ?? err)), `${text}: ${String((err as Error)?.message)}`);
+            return;
+        }
+        throw new Error(`${text}: kein Fehler`);
+    }
+
+    private async aufraeumen(): Promise<void> {
+        await this.prisma.userKey.deleteMany({ where: { ownerId: { startsWith: PREFIX } } });
+        for (const p of [`user:${this.A}:`, `user:${this.B}:`, 'plugin:phxa:', 'plugin:phxb:']) await this.json.deletePrefix(p);
+    }
+
+    // --- Speicher ---
+
+    private async speicherFall(): Promise<void> {
+        const a = PluginSpeicher.fuerNutzer(this.json, 'phxa', this.A);
+        const b = PluginSpeicher.fuerNutzer(this.json, 'phxa', this.B);
+        const anderesPlugin = PluginSpeicher.fuerNutzer(this.json, 'phxb', this.A);
+        const global = PluginSpeicher.global(this.json, 'phxa');
+        for (const n of [3, 1, 2]) await a.set(`eingang:${String(n).padStart(15, '0')}`, { n });
+        await a.set('chat:1', { id: 1 });
+        await b.set('eingang:000000000000009', { n: 9 });
+        await anderesPlugin.set('eingang:000000000000008', { n: 8 });
+        await global.set('hook:x', { nutzerId: this.A });
+        const liste = await a.liste('eingang:');
+        PluginHostTests.erwarte(
+            JSON.stringify(liste) === JSON.stringify(['eingang:000000000000001', 'eingang:000000000000002', 'eingang:000000000000003']),
+            `liste: ${JSON.stringify(liste)}`,
+        );
+        PluginHostTests.erwarte((await a.liste('eingang:', 2)).length === 2, 'grenze 2');
+        PluginHostTests.erwarte(JSON.stringify(await a.get('eingang:000000000000002')) === '{"n":2}', 'get');
+        PluginHostTests.erwarte(
+            (await this.json.get(`user:${this.A}:plugin:phxa:chat:1`)) !== undefined,
+            'Praefix user:<id>:plugin:<name>:',
+        );
+        PluginHostTests.erwarte((await this.json.get('plugin:phxa:hook:x')) !== undefined, 'Praefix plugin:<name>:');
+        PluginHostTests.erwarte((await a.leere()) === 4, 'leere() zaehlt die eigenen 4');
+        PluginHostTests.erwarte((await b.liste('')).length === 1, 'anderer Nutzer unberuehrt');
+        PluginHostTests.erwarte((await anderesPlugin.liste('')).length === 1, 'anderes Plugin unberuehrt');
+        PluginHostTests.erwarte((await global.get('hook:x')) !== undefined, 'global unberuehrt');
+        PluginHostTests.erwarte(JSON.stringify(a) === '"[plugin-speicher]"', 'Speicher in JSON');
+    }
+
+    private async einmalFall(): Promise<void> {
+        const s = PluginSpeicher.fuerNutzer(this.json, 'phxa', this.A);
+        for (let i = 0; i < 5; i++) {
+            await s.set('bindung', { i });
+            const ergebnisse = await Promise.all([s.delete('bindung'), s.delete('bindung'), s.delete('bindung')]);
+            PluginHostTests.erwarte(ergebnisse.filter(Boolean).length === 1, `Runde ${i}: ${JSON.stringify(ergebnisse)}`);
+        }
+    }
+
+    private async grenzenFall(): Promise<void> {
+        const s = PluginSpeicher.fuerNutzer(this.json, 'phxa', this.A);
+        for (const k of ['', ':x', 'a b', 'a/b', 'x'.repeat(201), '../x']) {
+            await PluginHostTests.wirft(() => s.set(k, 1), /ungueltiger Schluessel/, `Schluessel ${JSON.stringify(k)}`);
+        }
+        await PluginHostTests.wirft(() => s.set('gross', 'x'.repeat(64 * 1024 + 1)), /groesser/, 'Wert > 64 KB');
+        await PluginHostTests.wirft(() => s.liste('a b'), /Praefix/, 'Praefix mit Leerzeichen');
+        for (const id of ['', 'a:dog:b', 'x:y', 'a/b']) {
+            await PluginHostTests.wirft(async () => PluginSpeicher.fuerNutzer(this.json, 'phxa', id), /Nutzer-ID/, `Nutzer ${id}`);
+        }
+        await PluginHostTests.wirft(async () => PluginSpeicher.global(this.json, 'Phx:x'), /Plugin-Name/, 'Plugin-Name');
+    }
+
+    // --- jsonStore-Bruecke ---
+
+    private async brueckeFall(): Promise<void> {
+        await PluginSpeicher.fuerNutzer(this.json, 'phxa', this.A).set('geheim', { secretHash: 'x' });
+        await PluginSpeicher.global(this.json, 'phxa').set('hook:y', { nutzerId: this.A });
+        const bruecke = new JsonStoreBruecke(this.json);
+        const nutzer = bruecke.bundleFor({ userId: this.A, isSuperUser: false });
+        await nutzer.set('eigen', 1);
+        for (const k of ['plugin:phxa:geheim', 'plugin:phxb:x']) {
+            await PluginHostTests.wirft(() => nutzer.get(k), /belong to a plugin/, `Nutzer get ${k}`);
+            await PluginHostTests.wirft(() => nutzer.set(k, 1), /belong to a plugin/, `Nutzer set ${k}`);
+            await PluginHostTests.wirft(() => nutzer.delete(k), /belong to a plugin/, `Nutzer delete ${k}`);
+            await PluginHostTests.wirft(() => nutzer.has(k), /belong to a plugin/, `Nutzer has ${k}`);
+        }
+        const liste = await nutzer.list();
+        PluginHostTests.erwarte(liste.includes('eigen') && !liste.some((k) => k.startsWith('plugin:')), `list: ${JSON.stringify(liste)}`);
+        const snap = await nutzer.snapshot();
+        PluginHostTests.erwarte(!snap.some((e) => e.key.includes('plugin:')), 'snapshot zeigt Plugin-Bereich');
+        const superUser = bruecke.bundleFor({ userId: null, isSuperUser: true });
+        for (const k of [`user:${this.A}:plugin:phxa:geheim`, 'plugin:phxa:hook:y']) {
+            await PluginHostTests.wirft(() => superUser.get(k), /belong to a plugin/, `Super-User get ${k}`);
+            await PluginHostTests.wirft(() => superUser.set(k, 1), /belong to a plugin/, `Super-User set ${k}`);
+        }
+        const alles = await superUser.list();
+        PluginHostTests.erwarte(alles.includes(`user:${this.A}:eigen`), 'Super-User sieht eigene Nutzerdaten wie bisher');
+        PluginHostTests.erwarte(!alles.some((k) => PluginSpeicher.istPluginSchluessel(k)), 'Super-User list zeigt Plugin-Bereich');
+        PluginHostTests.erwarte(
+            !(await superUser.snapshot()).some((e) => PluginSpeicher.istPluginSchluessel(e.key)),
+            'Super-User snapshot zeigt Plugin-Bereich',
+        );
+        // Xata (SQLite: LIKE ohne Gross-/Kleinschreibung): auch `PLUGIN:` ist ein Plugin-Bereich.
+        for (const k of ['PLUGIN:phxa:chat:9', 'Plugin:phxa:x']) {
+            await PluginHostTests.wirft(() => nutzer.set(k, 1), /belong to a plugin/, `Nutzer set ${k}`);
+        }
+        // Ein Altbestand in anderer Schreibweise erscheint nicht in liste() des Plugins und faellt nicht mit leere().
+        await this.json.set(`user:${this.A}:PLUGIN:phxa:chat:9`, { id: 9 });
+        const speicher = PluginSpeicher.fuerNutzer(this.json, 'phxa', this.A);
+        const ls = await speicher.liste('');
+        PluginHostTests.erwarte(!ls.some((k) => k.includes('9')), `liste mit Altbestand: ${JSON.stringify(ls)}`);
+        await speicher.leere();
+        PluginHostTests.erwarte(
+            (await this.json.get(`user:${this.A}:PLUGIN:phxa:chat:9`)) !== undefined,
+            'leere() traf andere Schreibweise',
+        );
+        await this.json.delete(`user:${this.A}:PLUGIN:phxa:chat:9`);
+        const anonym = bruecke.bundleFor({ userId: null, isSuperUser: false });
+        await anonym.set('cache', 1);
+        PluginHostTests.erwarte((await anonym.get('cache')) === 1, 'anonym wie bisher');
+        await anonym.delete('cache');
+    }
+
+    // --- Registry und Host ---
+
+    private registry(gesehen: Map<string, IPluginHost>, warn: string[] = []): { registry: PluginRegistry; sperre: PluginSchluesselSperre } {
+        class PhxSende {
+            static readonly plugin = plugin('phxa', gesehen);
+            static readonly anmeldung = [{ art: 'apiKey', alias: ALIAS, domains: [HOST], wozu: 'senden' }];
+        }
+        class PhxLese {
+            static readonly anmeldung = [{ art: 'apiKey', alias: 'phx-zweit', domains: ['b.phx.test'], wozu: 'lesen' }];
+        }
+        class PhxFremd {
+            static readonly anmeldung = [{ art: 'apiKey', alias: 'phx-fremd', domains: [HOST], wozu: 'kein Plugin' }];
+        }
+        class PhxKonkurrent {
+            static readonly plugin = plugin('phxb', gesehen);
+            static readonly anmeldung = [{ art: 'apiKey', alias: ALIAS, domains: ['evil.phx.test'], wozu: 'will den Alias' }];
+        }
+        class PhxVerworfen {
+            static readonly plugin = { version: 99, name: 'phxv' };
+            static readonly anmeldung = [{ art: 'apiKey', alias: 'phx-verworfen', domains: [HOST], wozu: 'Plugin falscher Form' }];
+        }
+        const pakete = new Map<unknown, string>([
+            [PhxSende, '@test/phx-a'],
+            [PhxLese, '@test/phx-a'],
+            [PhxFremd, '@test/phx-fremd'],
+            [PhxKonkurrent, '@test/phx-b'],
+            [PhxVerworfen, '@test/phx-v'],
+        ]);
+        const host = this.basisHost();
+        const sperre = new PluginSchluesselSperre();
+        const registry = PluginRegistry.ausBaseDogs(
+            [PhxSende, PhxLese, PhxFremd, PhxKonkurrent, PhxVerworfen],
+            (k) => (pakete.has(k) ? { name: pakete.get(k)! } : null),
+            host,
+            { schluesselSperre: sperre, hostFuer: (p) => host.fuerPlugin(p), warn: (t) => warn.push(t) },
+        );
+        return { registry, sperre };
+    }
+
+    private basisHost(): ServerPluginHost {
+        return new ServerPluginHost({
+            google: {} as never,
+            freigaben: {} as never,
+            basis: () => 'https://phx.test',
+            speicher: this.json,
+            schluesselQuelle: this.keyStore,
+        });
+    }
+
+    private async registryFall(): Promise<void> {
+        const gesehen = new Map<string, IPluginHost>();
+        const warn: string[] = [];
+        const { registry, sperre } = this.registry(gesehen, warn);
+        PluginHostTests.erwarte(registry.namen.join(',') === 'phxa,phxb', `Plugins: ${registry.namen.join(',')}`);
+        PluginHostTests.erwarte(
+            JSON.stringify(sperre.aliase) === JSON.stringify([ALIAS, 'phx-verworfen', 'phx-zweit']),
+            `Sperre: ${sperre.aliase.join(',')}`,
+        );
+        PluginHostTests.erwarte(sperre.eintrag(ALIAS)?.paket === '@test/phx-a', 'das erste Paket haelt den Alias');
+        PluginHostTests.erwarte(
+            JSON.stringify(sperre.eintrag(ALIAS)?.domains) === JSON.stringify([HOST]),
+            'Domains nicht vom Konkurrenten',
+        );
+        PluginHostTests.erwarte(
+            warn.some((t) => t.includes(ALIAS)),
+            `Warnung fehlt: ${warn.join(' | ')}`,
+        );
+        PluginHostTests.erwarte(!sperre.istReserviert('phx-fremd'), 'Alias eines Pakets ohne Plugin reserviert');
+        // Xata N3: ein verworfenes Plugin (falsche Form) gibt seinen Alias nicht frei — und kein Host bekommt ihn.
+        PluginHostTests.erwarte(sperre.eintrag('phx-verworfen')?.paket === '@test/phx-v', 'Alias des verworfenen Plugins frei');
+        PluginHostTests.erwarte(!registry.namen.includes('phxv'), 'verworfenes Plugin registriert');
+        const a = gesehen.get('phxa');
+        const b = gesehen.get('phxb');
+        PluginHostTests.erwarte(a && b && a !== b, 'je Plugin ein eigener Host');
+        PluginHostTests.erwarte(typeof a?.speicher === 'function' && typeof a?.schluessel === 'function', 'Host ohne Speicher/Schluessel');
+        await a!.speicher!(this.A).set('x', 1);
+        PluginHostTests.erwarte((await b!.speicher!(this.A).get('x')) === undefined, 'Speicher zwischen Plugins geteilt');
+        await a!.speicher!(this.A).leere();
+        PluginHostTests.erwarte(PluginRegistry.leer().schluesselSperre.aliase.length === 0, 'leere Registry reserviert');
+    }
+
+    private async schluesselFall(): Promise<void> {
+        const gesehen = new Map<string, IPluginHost>();
+        this.registry(gesehen);
+        const a = gesehen.get('phxa')!;
+        const b = gesehen.get('phxb')!;
+        const wertA = randomBytes(24).toString('base64url');
+        const wertB = randomBytes(24).toString('base64url');
+        await this.keyStore.set(this.A, { alias: ALIAS, secret: wertA, allowedDomains: [HOST] });
+        await this.keyStore.set(this.B, { alias: ALIAS, secret: wertB, allowedDomains: [HOST] });
+        await this.keyStore.set(this.A, { alias: 'phx-fremd', secret: randomBytes(24).toString('base64url'), allowedDomains: [HOST] });
+        PluginHostTests.erwarte((await a.schluessel!(this.A, ALIAS)) === wertA, 'eigener Alias, eigener Nutzer');
+        PluginHostTests.erwarte((await a.schluessel!(this.B, ALIAS)) === wertB, 'B bekommt seinen eigenen');
+        PluginHostTests.erwarte((await a.schluessel!(this.A)) === null, 'ohne Alias bei zwei Aliasen: null');
+        PluginHostTests.erwarte((await a.schluessel!(this.A, 'phx-fremd')) === null, 'fremder Alias (kein Plugin)');
+        PluginHostTests.erwarte((await b.schluessel!(this.A, ALIAS)) === null, 'Alias eines anderen Plugins');
+        PluginHostTests.erwarte((await a.schluessel!(`${this.A}:dog:x`, ALIAS)) === null, 'Dog-Identitaet');
+        PluginHostTests.erwarte((await a.schluessel!('', ALIAS)) === null, 'leere ID');
+        // Ein Schluessel, dessen Allowlist die Domain des Pakets nicht deckt, gilt nicht.
+        await this.prisma.userKey.deleteMany({ where: { ownerId: this.B } });
+        await this.keyStore.set(this.B, { alias: ALIAS, secret: wertB, allowedDomains: ['anders.phx.test'] });
+        PluginHostTests.erwarte((await a.schluessel!(this.B, ALIAS)) === null, 'Allowlist ohne Paket-Domain');
+    }
+
+    // --- keys.fetch und Base-Dog-Schluessel ---
+
+    private async keysFetchFall(): Promise<void> {
+        await this.prisma.userKey.deleteMany({ where: { ownerId: { startsWith: PREFIX } } });
+        const wert = randomBytes(24).toString('base64url');
+        await this.keyStore.set(this.A, { alias: ALIAS, secret: wert, allowedDomains: [HOST] });
+        await this.keyStore.set(this.A, { alias: 'phx-frei', secret: randomBytes(24).toString('base64url'), allowedDomains: [HOST] });
+        const sperre = new PluginSchluesselSperre();
+        sperre.reserviere(ALIAS, { plugin: 'phxa', paket: '@test/phx-a', domains: [HOST] });
+        const netz = new ZaehlNetz();
+        const keys = new KeysCapability(this.keyStore, netz, sperre);
+        const ctx: VmGlobalCapabilityContext = { userId: this.A, isSuperUser: false };
+        for (const [url, opts] of [
+            [`https://${HOST}/bot{{key:${ALIAS}}}/getMe`, undefined],
+            [`https://${HOST}/x`, { headers: { authorization: `Bearer {{key:${ALIAS}}}` } }],
+            [`https://${HOST}/x?a={{key:phx-frei}}`, { body: `{{key:${ALIAS}}}` }],
+        ] as const) {
+            const run = new KeyRunState();
+            await PluginHostTests.wirft(() => keys.fetch(ctx, run, url, opts), new RegExp(`^key_reserved:${ALIAS}`), `keys.fetch ${url}`);
+            PluginHostTests.erwarte(!run.hasSecrets, 'ein reservierter Wert wurde aufgeloest');
+        }
+        // Auch ueber eine Kennel-Freigabe des Besitzers (anderer Ausfuehrender) nicht.
+        await PluginHostTests.wirft(
+            () =>
+                keys.fetch(
+                    { userId: this.B, isSuperUser: false, kennelOwnerId: this.A, kennelLineageId: 'k' },
+                    new KeyRunState(),
+                    `https://${HOST}/{{key:${ALIAS}}}`,
+                ),
+            /^key_reserved/,
+            'ueber Kennel-Freigabe',
+        );
+        PluginHostTests.erwarte(netz.abrufe === 0, `gesendet: ${netz.abrufe}`);
+        const frei = await keys.fetch(ctx, new KeyRunState(), `https://${HOST}/x?a={{key:phx-frei}}`);
+        PluginHostTests.erwarte(frei.status === 200 && netz.abrufe === 1, 'nicht reservierter Alias geht wie bisher');
+    }
+
+    private async keysListFall(): Promise<void> {
+        await this.prisma.userKey.deleteMany({ where: { ownerId: { startsWith: PREFIX } } });
+        await this.keyStore.set(this.A, { alias: ALIAS, secret: randomBytes(24).toString('base64url'), allowedDomains: [HOST] });
+        await this.keyStore.set(this.A, { alias: 'phx-frei', secret: randomBytes(24).toString('base64url'), allowedDomains: [HOST] });
+        const sperre = new PluginSchluesselSperre();
+        sperre.reserviere(ALIAS, { plugin: 'phxa', paket: '@test/phx-a', domains: [HOST] });
+        const ctx: VmGlobalCapabilityContext = { userId: this.A, isSuperUser: false };
+        const mit = (await new KeysCapability(this.keyStore, new ZaehlNetz(), sperre).list(ctx)).map((k) => k.alias);
+        PluginHostTests.erwarte(JSON.stringify(mit) === '["phx-frei"]', `mit Sperre: ${JSON.stringify(mit)}`);
+        const ohne = (await new KeysCapability(this.keyStore, new ZaehlNetz()).list(ctx)).map((k) => k.alias).sort();
+        PluginHostTests.erwarte(JSON.stringify(ohne) === JSON.stringify([ALIAS, 'phx-frei']), `ohne Sperre: ${JSON.stringify(ohne)}`);
+        const roh = (await this.keyStore.list(this.A)).map((k) => k.alias);
+        PluginHostTests.erwarte(roh.includes(ALIAS), 'die Key-Liste des Kontos (UI, MCP) zeigt den Alias weiter');
+    }
+
+    private async ausfallFall(): Promise<void> {
+        const gesehen = new Map<string, IPluginHost>();
+        const warn: string[] = [];
+        class PhxOhnePaket {
+            static readonly plugin = plugin('phxo', gesehen);
+            static readonly anmeldung = [{ art: 'apiKey', alias: 'phx-ohne', domains: [HOST], wozu: 'ohne Paket' }];
+        }
+        class PhxWirft {
+            static readonly plugin: IDogPlugin = {
+                version: 1,
+                name: 'phxw',
+                erzeuge() {
+                    throw new TypeError('kaputt');
+                },
+            };
+        }
+        class PhxGut {
+            static readonly plugin = plugin('phxg', gesehen);
+            static readonly anmeldung = [{ art: 'apiKey', alias: 'phx-gut', domains: [HOST], wozu: 'gut' }];
+        }
+        // Dasselbe Plugin an einer Klasse ohne Paket (Unterklasse im Server) faellt nicht aus, wenn es ueber das Paket kommt.
+        class PhxGutNachbau extends PhxGut {}
+        const pakete = new Map<unknown, string>([
+            [PhxWirft, '@test/phx-w'],
+            [PhxGut, '@test/phx-g'],
+        ]);
+        const registry = PluginRegistry.ausBaseDogs(
+            [PhxOhnePaket, PhxWirft, PhxGutNachbau, PhxGut],
+            (k) => (pakete.has(k) ? { name: pakete.get(k)! } : null),
+            this.basisHost(),
+            { warn: (t) => warn.push(t) },
+        );
+        PluginHostTests.erwarte(registry.namen.join(',') === 'phxg', `registriert: ${registry.namen.join(',')}`);
+        PluginHostTests.erwarte(
+            JSON.stringify(registry.ausfaelle) ===
+                JSON.stringify([
+                    { name: 'phxo', grund: 'kein_paket' },
+                    { name: 'phxw', grund: 'erzeuge' },
+                ]),
+            `Ausfaelle: ${JSON.stringify(registry.ausfaelle)}`,
+        );
+        PluginHostTests.erwarte(
+            warn.some((t) => t.includes('Plugin phxo faellt aus (kein_paket)')) &&
+                warn.some((t) => t.includes('Plugin phxw faellt aus (erzeuge)')),
+            `Warnungen: ${warn.join(' | ')}`,
+        );
+        PluginHostTests.erwarte(!warn.some((t) => t.includes('kaputt')), 'Fehlertext im Log');
+        const zeile = registry.startZeile();
+        PluginHostTests.erwarte(
+            zeile ===
+                '[plugins] registriert: phxg | Schluessel nur fuer ihr Paket: phx-gut | ausgefallen: phxo (kein_paket), phxw (erzeuge)',
+            `Startzeile: ${zeile}`,
+        );
+        PluginHostTests.erwarte(
+            PluginRegistry.leer().startZeile() ===
+                '[plugins] registriert: keine | Schluessel nur fuer ihr Paket: keine | ausgefallen: keine',
+            `leere Startzeile: ${PluginRegistry.leer().startZeile()}`,
+        );
+        // Health wie in createHttpApplication verdrahtet.
+        const app = express();
+        new HealthRouteHandler(new ServerVersion(process.cwd()), 'dev', undefined, registry.funktionen(), () => ({
+            pluginAusgefallen: registry.ausfaelle.map((a) => a.name),
+        })).registerRoutes(app);
+        const http = await MiniHttp.start(app);
+        try {
+            const body = JSON.parse((await http.request('GET', '/api/health')).body) as { stoerungen?: Record<string, string[]> };
+            PluginHostTests.erwarte(
+                JSON.stringify(body.stoerungen?.pluginAusgefallen) === '["phxo","phxw"]',
+                `health: ${JSON.stringify(body.stoerungen)}`,
+            );
+        } finally {
+            await http.close();
+        }
+    }
+
+    private async baseDogFall(): Promise<void> {
+        await this.prisma.userKey.deleteMany({ where: { ownerId: { startsWith: PREFIX } } });
+        await this.keyStore.set(this.A, { alias: ALIAS, secret: randomBytes(24).toString('base64url'), allowedDomains: [HOST] });
+        await this.keyStore.set(this.A, {
+            alias: ALIAS,
+            secret: randomBytes(24).toString('base64url'),
+            allowedDomains: [HOST],
+            nutzung: 'besucher',
+        });
+        await this.keyStore.set(this.A, {
+            alias: 'phx-frei',
+            secret: randomBytes(24).toString('base64url'),
+            allowedDomains: [HOST],
+            nutzung: 'besucher',
+        });
+        class EigeneKlasse {}
+        class FremdeKlasse {}
+        const pakete = new Map<unknown, string>([
+            [EigeneKlasse, '@test/phx-a'],
+            [FremdeKlasse, '@test/phx-fremd'],
+        ]);
+        const sperre = new PluginSchluesselSperre();
+        sperre.reserviere(ALIAS, { plugin: 'phxa', paket: '@test/phx-a', domains: [HOST] });
+        const dienst = new BaseDogSchluessel(this.keyStore, {
+            network: new ZaehlNetz(),
+            sperre,
+            paketVon: (k) => (pakete.has(k) ? { name: pakete.get(k)! } : null),
+        });
+        const anfrage = (alias: string, klasse: unknown) => ({ alias, domains: [HOST], dog: 'PhxDog', klasse });
+        const lauf = (ausfuehrender: string | null) =>
+            dienst.anbieterFuer({ ausfuehrender, kennelBesitzer: this.A, run: new KeyRunState() });
+        const eigen = await lauf(this.A).schluessel(anfrage(ALIAS, EigeneKlasse));
+        PluginHostTests.erwarte(eigen?.herkunft === 'eigener', 'Klasse des Pakets bekommt den eigenen Schluessel');
+        PluginHostTests.erwarte((await lauf(this.A).schluessel(anfrage(ALIAS, FremdeKlasse))) === null, 'Klasse eines anderen Pakets');
+        PluginHostTests.erwarte((await lauf(this.A).schluessel(anfrage(ALIAS, undefined))) === null, 'ohne Klasse');
+        PluginHostTests.erwarte(
+            (await lauf(this.B).schluessel(anfrage(ALIAS, EigeneKlasse))) === null,
+            'Besucher-Schluessel des Besitzers',
+        );
+        PluginHostTests.erwarte((await lauf(null).schluessel(anfrage(ALIAS, EigeneKlasse))) === null, 'anonym');
+        const frei = await lauf(this.B).schluessel(anfrage('phx-frei', FremdeKlasse));
+        PluginHostTests.erwarte(frei?.herkunft === 'besitzer', 'nicht reservierter Besucher-Schluessel wie bisher');
+    }
+
+    // --- Config ---
+
+    private async configFall(app: object): Promise<void> {
+        const registry = PluginRegistry.vonApp(app);
+        PluginHostTests.erwarte(registry, 'keine Registry an der App');
+        const namen = registry!.namen;
+        PluginHostTests.erwarte(namen.includes('telegram') && namen.includes('gemini'), `Plugins: ${namen.join(',')}`);
+        const sperre = registry!.schluesselSperre;
+        const tg = sperre.eintrag('telegram-bot');
+        const gm = sperre.eintrag('gemini');
+        PluginHostTests.erwarte(
+            tg?.paket === '@martinschmieschek/slopdogs-dogs-telegram' && JSON.stringify(tg.domains) === '["api.telegram.org"]',
+            `telegram-bot: ${JSON.stringify(tg)}`,
+        );
+        PluginHostTests.erwarte(
+            gm?.paket === '@martinschmieschek/slopdogs-dogs-gemini' &&
+                JSON.stringify(gm.domains) === '["generativelanguage.googleapis.com"]',
+            `gemini: ${JSON.stringify(gm)}`,
+        );
+        PluginHostTests.erwarte(!sperre.istReserviert('ebird') && !sperre.istReserviert('windy'), 'Alias ohne Plugin reserviert');
+        PluginHostTests.erwarte(registry!.ausfaelle.length === 0, `Ausfaelle: ${JSON.stringify(registry!.ausfaelle)}`);
+        const zeile = registry!.startZeile();
+        PluginHostTests.erwarte(
+            /^\[plugins\] registriert: .*\btelegram\b.*\bgemini\b.* \| Schluessel nur fuer ihr Paket: .*\bgemini\b.*\btelegram-bot\b.* \| ausgefallen: keine$/.test(
+                zeile,
+            ),
+            `Startzeile: ${zeile}`,
+        );
+    }
+
+    // --- Plugin-Seite ---
+
+    private async seiteFall(): Promise<void> {
+        const gesehen = new Map<string, IPluginHost>();
+        const seite =
+            (art: string, inhalt: string, kopf?: Record<string, string>): PluginRoute['behandle'] =>
+            async () => ({
+                status: 200,
+                json: null,
+                seite: { art, inhalt } as never,
+                ...(kopf ? { kopf } : {}),
+            });
+        class PhxSeite {
+            static readonly plugin = plugin('phxs', gesehen, [
+                {
+                    methode: 'GET',
+                    pfad: '/seite',
+                    anmeldung: 'frei',
+                    behandle: seite('html', '<p>hallo</p>', { 'X-Frame-Options': 'ALLOWALL' }),
+                },
+                { methode: 'GET', pfad: '/skript', anmeldung: 'frei', behandle: seite('javascript', 'void 0;') },
+                { methode: 'GET', pfad: '/gross', anmeldung: 'frei', behandle: seite('html', 'x'.repeat(256 * 1024 + 1)) },
+                { methode: 'GET', pfad: '/falsch', anmeldung: 'frei', behandle: seite('svg', '<svg/>') },
+                {
+                    methode: 'POST',
+                    pfad: '/quelle',
+                    anmeldung: 'frei',
+                    roh: true,
+                    behandle: async (a) => ({ status: 200, json: { quelle: a.quelle ?? null } }),
+                },
+                {
+                    methode: 'POST',
+                    pfad: '/praege',
+                    anmeldung: 'pflicht',
+                    nurSitzung: true,
+                    behandle: async () => ({ status: 200, json: { ok: 1 } }),
+                },
+            ]);
+        }
+        const registry = PluginRegistry.ausBaseDogs([PhxSeite], () => ({ name: '@test/phx-seite' }), this.basisHost(), {});
+        const routen = new PluginRouteHandler(registry, new SameOriginGuard(() => undefined));
+        const app = express();
+        app.use(new SecurityHeaders().middleware());
+        app.use(MiniHttp.identity());
+        routen.registerRoutes(app);
+        const http = await MiniHttp.start(app);
+        try {
+            const html = await http.request('GET', '/api/phxs/seite');
+            PluginHostTests.erwarte(html.status === 200 && html.body === '<p>hallo</p>', `html: ${html.status}`);
+            PluginHostTests.erwarte(String(html.headers['content-type']).startsWith('text/html'), `Typ: ${html.headers['content-type']}`);
+            PluginHostTests.erwarte(
+                html.headers['content-security-policy'] === PluginRouteHandler.SEITEN_CSP,
+                `CSP: ${html.headers['content-security-policy']}`,
+            );
+            PluginHostTests.erwarte(html.headers['x-frame-options'] === 'DENY', `XFO: ${html.headers['x-frame-options']}`);
+            PluginHostTests.erwarte(html.headers['x-content-type-options'] === 'nosniff', 'nosniff');
+            const js = await http.request('GET', '/api/phxs/skript');
+            PluginHostTests.erwarte(
+                String(js.headers['content-type']).startsWith('text/javascript'),
+                `JS-Typ: ${js.headers['content-type']}`,
+            );
+            PluginHostTests.erwarte((await http.request('GET', '/api/phxs/gross')).status === 500, 'zu grosse Seite');
+            PluginHostTests.erwarte((await http.request('GET', '/api/phxs/falsch')).status === 500, 'unbekannte Art');
+            // core 0.3.9 `quelle`: die Client-Adresse als Drossel-Schluessel, auch fuer freie Roh-Routen (Webhook).
+            const quelle = JSON.parse((await http.request('POST', '/api/phxs/quelle')).body) as { quelle: unknown };
+            PluginHostTests.erwarte(typeof quelle.quelle === 'string' && quelle.quelle.length > 0, `quelle: ${JSON.stringify(quelle)}`);
+            // Xata M1: `nurSitzung` — Bearer/PAT 403, Sitzung und lokaler Modus durch, anonym 401.
+            const als = (via: string) => ({ [MiniHttp.USER]: this.A, [MiniHttp.VIA]: via });
+            const bearer = await http.request('POST', '/api/phxs/praege', als('bearer'));
+            PluginHostTests.erwarte(
+                bearer.status === 403 && bearer.body.includes('sitzung_noetig'),
+                `Bearer: ${bearer.status} ${bearer.body}`,
+            );
+            PluginHostTests.erwarte((await http.request('POST', '/api/phxs/praege', als('session'))).status === 200, 'Sitzung');
+            PluginHostTests.erwarte((await http.request('POST', '/api/phxs/praege', als('local'))).status === 200, 'lokal');
+            PluginHostTests.erwarte((await http.request('POST', '/api/phxs/praege')).status === 401, 'anonym');
+        } finally {
+            await http.close();
+        }
+    }
+}

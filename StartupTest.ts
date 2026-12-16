@@ -68,6 +68,7 @@ import { SchluesselTests } from './test/startup/schluesselTests';
 import { SchreibenTests } from './test/startup/schreibenTests';
 import { EigeneHandTests } from './test/startup/eigeneHandTests';
 import { LueckeTests } from './test/startup/lueckeTests';
+import { PluginHostTests } from './test/startup/pluginHostTests';
 import { KennelOrdnerTests } from './test/startup/kennelOrdnerTests';
 import { GrenzenTests } from './test/startup/grenzenTests';
 import { DateiAusgabeTests } from './test/startup/dateiAusgabeTests';
@@ -330,6 +331,10 @@ export class StartupTest {
                 kennelsController: kennelsController as KennelController,
                 baseDogsMap,
             }).run();
+
+            // core 0.3.9: Plugin-Speicher, jsonStore-Sperre, eigener Host je Plugin, host.schluessel, Policy-Fix keys.fetch und
+            // Base-Dog-Schluessel, Plugin-Seiten mit Server-CSP.
+            await new PluginHostTests((name, passed, error) => this.addResult(name, passed, error), app).run();
 
             // Teil 5 + Teil 8 Punkt 4: Kennel-Ordner-Verbindung fuer die Haende, Zaehlen gegen den Besitzer, /k/datei.
             await new KennelOrdnerTests((name, passed, error) => this.addResult(name, passed, error), {

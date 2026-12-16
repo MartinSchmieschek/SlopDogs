@@ -456,7 +456,12 @@ export class DateienTests {
             fetch: this.welt.oeffentlichFetch as unknown as typeof fetch,
             now: () => this.jetzt,
         });
-        const registry = PluginRegistry.ausBaseDogs(this.deps.baseDogsMap.values(), this.paketVon, host, {
+        // Nur der Drive-Dog: andere Plugins der Config (dogs-telegram haelt seinen Zugang prozessweit) bekaemen sonst den
+        // Test-Host und blieben nach der Suite daran haengen (Xata-Review N2).
+        const nurDrive = [...this.deps.baseDogsMap.values()].filter(
+            (d) => this.paketVon(d)?.name === '@martinschmieschek/slopdogs-dogs-drive',
+        );
+        const registry = PluginRegistry.ausBaseDogs(nurDrive, this.paketVon, host, {
             baseDogNamen: new Set(this.deps.baseDogsMap.keys()),
         });
         const eintrag = registry.eintraege.find((e) => e.name === 'dateien');

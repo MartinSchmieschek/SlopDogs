@@ -7,11 +7,17 @@
 //     - JSON-Koerper vom Parser der App; `roh`: der Parser laesst die Anfrage aus (`ohneRoh`), das Plugin liest den Strom.
 //       Antwortet es, bevor der Koerper gelesen ist (413, 429, 404), wird der Rest zuerst verworfen (hoechstens 1 MB oder
 //       2 s Stille) — sonst verliert der Client die Antwort durch einen Reset; ist danach noch etwas offen, Verbindung zu.
+//     - core 0.3.9 `quelle`: die Client-Adresse (`req.ip` hinter TRUST_PROXY_HOPS, IPv6 als /56 wie RunSource) als
+//       Schluessel fuer Drosseln des Plugins (z. B. vor der Secret-Pruefung eines Webhooks).
 //     - Antwort: Status, JSON, Kopfzeilen des Plugins (ohne Set-Cookie und Rahmen-Kopfzeilen); Standard `no-store`.
+//     - core 0.3.9 `seite` (html, javascript, css): statt JSON eine Seite des Plugins. Typ und CSP setzt der Server, nie das
+//       Plugin: nur Skripte, Styles, Bilder und Verbindungen vom eigenen Origin, keine Inline-Skripte, kein Einbetten,
+//       keine Formular-Ziele. Hoechstens 256 KB.
 //   Wirft das Schreiben der Antwort (eine Kopfzeile mit ungueltigem Zeichen, JSON mit BigInt oder einem Zyklus), antwortet
 //   der Handler 500 — sind die Kopfzeilen schon hinaus, wird die Verbindung geschlossen. Keine Anfrage bleibt haengen (N6).
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { Readable } from 'stream';
+import { ipKeyGenerator } from 'express-rate-limit';
 import type { PluginAnfrage, PluginAntwort, PluginRoute } from '@martinschmieschek/slopdogs-core';
 import type { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import type { PluginRegistry, RegistriertesPlugin } from '../../services/plugins/PluginRegistry';
@@ -43,6 +49,17 @@ export class PluginRouteHandler {
         'access-control-allow-credentials',
     ]);
     private static readonly KOPF_NAME_RX = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
+    /** core 0.3.9: groesste Seite eines Plugins. */
+    static readonly SEITE_MAX_BYTES = 256 * 1024;
+    /** core 0.3.9: die CSP jeder Plugin-Seite — fremde Inhalte und Inline-Code laufen nicht. */
+    static readonly SEITEN_CSP =
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    private static readonly SEITEN_TYPEN: Readonly<Record<string, string>> = {
+        html: 'text/html; charset=utf-8',
+        javascript: 'text/javascript; charset=utf-8',
+        css: 'text/css; charset=utf-8',
+    };
 
     private readonly montiert: Montiert[];
 
@@ -128,6 +145,16 @@ export class PluginRouteHandler {
             this.beende(req, res, () => sendLoginRequired(req, res, 'Login required.'));
             return;
         }
+        // core 0.3.9 `nurSitzung`: ein Bearer- oder Personal-Token (MCP-Client, Agent) bindet keinen Chat und praegt nichts.
+        if (m.route.anmeldung === 'pflicht' && m.route.nurSitzung === true && !PluginRouteHandler.ausSitzung(req)) {
+            this.beende(req, res, () =>
+                res.status(403).json({
+                    error: 'sitzung_noetig',
+                    error_description: 'This route needs the browser session of a SlopDogs page, not a token.',
+                }),
+            );
+            return;
+        }
         const ende = new AbortController();
         const weg = (): void => {
             if (!res.writableFinished) ende.abort();
@@ -152,8 +179,30 @@ export class PluginRouteHandler {
             if (typeof wert !== 'string' || /[\r\n\0]/.test(wert)) continue;
             res.setHeader(name, wert);
         }
+        const seite = antwort?.seite;
+        if (seite !== undefined) {
+            this.beende(req, res, () => PluginRouteHandler.sendeSeite(res, status, seite));
+            return;
+        }
         const json = antwort?.json === undefined ? null : antwort.json;
         this.beende(req, res, () => res.status(status).json(json));
+    }
+
+    /** core 0.3.9: eine Seite des Plugins mit Typ und CSP des Servers; eine ungueltige Seite wird 500. */
+    private static sendeSeite(res: Response, status: number, seite: unknown): void {
+        const s = seite as { art?: unknown; inhalt?: unknown } | null;
+        const typ = typeof s?.art === 'string' ? PluginRouteHandler.SEITEN_TYPEN[s.art] : undefined;
+        const inhalt = typeof s?.inhalt === 'string' ? s.inhalt : null;
+        if (!typ || inhalt === null || Buffer.byteLength(inhalt, 'utf8') > PluginRouteHandler.SEITE_MAX_BYTES) {
+            res.status(500).json({ error: 'plugin_fehler', error_description: 'The request could not be completed.' });
+            return;
+        }
+        res.setHeader('Content-Security-Policy', PluginRouteHandler.SEITEN_CSP);
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+        res.setHeader('Content-Type', typ);
+        res.status(status).send(inhalt);
     }
 
     private anfrage(m: Montiert, req: Request, nutzerId: string | null, signal: AbortSignal): PluginAnfrage {
@@ -176,7 +225,14 @@ export class PluginRouteHandler {
                 return typeof v === 'string' ? v : Array.isArray(v) ? v.join(', ') : undefined;
             },
             signal,
+            ...(req.ip ? { quelle: ipKeyGenerator(req.ip) } : {}),
         });
+    }
+
+    /** Browser-Sitzung oder lokaler Modus — kein Bearer-/Personal-Token. */
+    private static ausSitzung(req: Request): boolean {
+        const via = req.ctx?.via;
+        return via === 'session' || via === 'local';
     }
 
     /** Ein echter Nutzer (Sitzung, OAuth, Token) — nicht der Super-User ohne Nutzer, keine Dog-Identitaet. */

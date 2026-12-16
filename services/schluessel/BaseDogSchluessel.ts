@@ -15,6 +15,9 @@
 // Adresse, keine Umleitung) und gibt eine Antwort ohne den Wert zurueck. Der Wert steht ab der Aufloesung im Scrub des
 // Laufs (KeyRunState): Ergebnis, Fehler, Log und Snapshot tragen ihn nicht. Nach dem Lauf wirft jedes Objekt.
 //
+// Policy-Fix (core 0.3.9): einen Alias, den ein Plugin-Paket deklariert (PluginSchluesselSperre), bekommt nur eine Klasse
+// aus genau diesem Paket, und nur als eigenen Schluessel des Ausfuehrenden — Schritt 2 (Besucher) entfaellt dafuer.
+//
 // Kein Rueckgriff auf fremde Kennels: ein freigegebener Schluessel des Besitzers gilt nur, wenn ihm der laufende Kennel
 // gehoert — auch wenn seine Dogs in einem fremden Kennel stecken. Ein Schluessel macht den Lauf nicht persoenlich.
 import type { ISchluessel, SchluesselAnfrage, SchluesselHerkunft } from '@martinschmieschek/slopdogs-core';
@@ -51,8 +54,18 @@ export interface LaufSchluesselAnbieter extends ISchluesselAnbieter {
     schliesse(): void;
 }
 
+/** Die Sperre der Plugin-Aliase (0.3.9) samt Paket einer Dog-Klasse. */
+export interface BaseDogSchluesselSperre {
+    istReserviert(alias: string): boolean;
+    erlaubtFuerPaket(alias: string, paket: string | null): boolean;
+}
+
 export interface BaseDogSchluesselOptionen {
     network?: KeysNetwork;
+    /** 0.3.9: Plugin-Aliase nur fuer Klassen ihres Pakets, nie fuer Besucher. Ohne: nichts reserviert. */
+    sperre?: BaseDogSchluesselSperre;
+    /** 0.3.9: das npm-Paket einer Dog-Klasse (BaseDogPacks.packageOf); ohne: keins — reservierte Aliase dann fuer niemanden. */
+    paketVon?: (klasse: unknown) => { readonly name: string } | null;
     now?: () => Date;
     /** Frist je Abruf (ms). */
     timeoutMs?: number;
@@ -63,6 +76,8 @@ export class BaseDogSchluessel {
     private readonly network: KeysNetwork;
     private readonly now: () => Date;
     private readonly timeoutMs: number;
+    private readonly sperre: BaseDogSchluesselSperre | null;
+    private readonly paketVon: (klasse: unknown) => { readonly name: string } | null;
 
     constructor(
         private readonly store: KeyStoreService,
@@ -71,6 +86,8 @@ export class BaseDogSchluessel {
         this.network = optionen.network ?? nodeKeysNetwork;
         this.now = optionen.now ?? (() => new Date());
         this.timeoutMs = optionen.timeoutMs ?? BaseDogSchluessel.TIMEOUT_MS;
+        this.sperre = optionen.sperre ?? null;
+        this.paketVon = optionen.paketVon ?? (() => null);
     }
 
     /**
@@ -118,12 +135,15 @@ export class BaseDogSchluessel {
         const alias = anfrage.alias;
         const domains = [...(anfrage.domains ?? [])];
         if (typeof alias !== 'string' || !KEY_ALIAS_RX.test(alias) || domains.length === 0) return null;
+        const reserviert = this.sperre?.istReserviert(alias) === true;
+        if (reserviert && !this.sperre!.erlaubtFuerPaket(alias, this.paketVon(anfrage.klasse)?.name ?? null)) return null;
 
         const { ausfuehrender } = lauf;
         if (ausfuehrender) {
             const eigener = await this.store.eigenerFuerDog(ausfuehrender, alias, domains);
             if (eigener) return this.baue(lauf, eigener, 'eigener', domains, offen);
         }
+        if (reserviert) return null;
         const kennelBesitzer = await besitzerFuerBesucher();
         if (!offen()) return null;
         if (kennelBesitzer && kennelBesitzer !== ausfuehrender) {

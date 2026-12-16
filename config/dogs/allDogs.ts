@@ -85,6 +85,8 @@ import {
     DriveAblageRetriever,
     DriveAblagePact,
 } from '@martinschmieschek/slopdogs-dogs-drive';
+import { TelegramNachricht, TelegramEingang, TelegramNachrichtPact, TelegramEingangPact } from '@martinschmieschek/slopdogs-dogs-telegram';
+import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import { ThunderstormRetriever, ThunderstormQueryPact } from '@martinschmieschek/slopdogs-dogs-storm';
 import { ChargingStationRetriever, ChargingQueryPact } from '@martinschmieschek/slopdogs-dogs-charging';
 import { CurrencyRetriever, CurrencyQueryPact } from '@martinschmieschek/slopdogs-dogs-currency';
@@ -241,6 +243,9 @@ export const allBaseDogClasses = [
     DriveDateienRetriever,
     DriveDateiAusgabeRetriever,
     DriveAblageRetriever,
+    TelegramNachricht,
+    TelegramEingang,
+    GeminiStatus,
     ThunderstormRetriever,
     ChargingStationRetriever,
     NoiseRetriever,
@@ -349,6 +354,8 @@ export const allPacts = [
     RainRadarQueryPact,
     DriveDateienQueryPact,
     DriveAblagePact,
+    TelegramNachrichtPact,
+    TelegramEingangPact,
     ThunderstormQueryPact,
     ChargingQueryPact,
     NoiseQueryPact,
