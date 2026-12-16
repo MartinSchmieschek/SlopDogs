@@ -17,6 +17,7 @@ import { canRead, applyCreateDefaults, normalizeVisibility, landingRefusesCreate
 import { LandingKennels } from '../../mcp/auth/landingKennels';
 import { DogAclIndex } from '../../services/dogAccess';
 import { ResultCacheTtl } from '../../services/kennelCache/ResultCacheTtl';
+import { ShellFaehigkeiten } from '../../services/shell/ShellFaehigkeiten';
 
 /**
  * Export-Scan (P4c, L10): rohe Schluessel-Muster in Dog-Code und Kennel-Defaults. Eine Obermenge von
@@ -185,6 +186,8 @@ export class KennelBundleHandler {
                     edges: config.edges,
                     // Ergebnis-Cache (P2): nur, wenn er an ist — Bundles ungecachter Kennels bleiben, wie sie waren.
                     ...KennelBundleHandler.ttlField(config),
+                    // Shell-Faehigkeiten reisen mit (nur wenn angemeldet).
+                    ...(ShellFaehigkeiten.vonKennel(config).length > 0 ? { shellFaehigkeiten: ShellFaehigkeiten.vonKennel(config) } : {}),
                 },
                 dogs: dogs.map((d: any) => (d.config ? { ...d, config: scan.redact(d.config) } : d)),
                 ...(scan.hits > 0
@@ -389,6 +392,23 @@ export class KennelBundleHandler {
                       toId: remap(e.toId),
                   }))
                 : undefined;
+            let shellFaehigkeiten: string[] = [];
+            if (bundle.kennel.shellFaehigkeiten !== undefined) {
+                const geprueft = ShellFaehigkeiten.pruefe(bundle.kennel.shellFaehigkeiten);
+                if (geprueft.ok) {
+                    shellFaehigkeiten = geprueft.wert;
+                    // Aus einem fremden Bundle: der Importeur wird Besitzer und soll sehen, was die Seite ueber die Shell anfragen darf.
+                    const heikel = shellFaehigkeiten.filter((f) => ['microphone', 'camera', 'screen', 'token:gemini'].includes(f));
+                    if (heikel.length > 0) {
+                        hinweise.push(
+                            `shellFaehigkeiten imported (${heikel.join(', ')}): check what this page may ask the browser for` +
+                                (heikel.includes('token:gemini')
+                                    ? '; token:gemini is paid from your visitor key once visitor keys are confirmed for this kennel'
+                                    : ''),
+                        );
+                    }
+                } else hinweise.push(`shellFaehigkeiten not imported: ${geprueft.error}`);
+            }
             const kennelInput: ICreateKennelInput = {
                 id: kennelId,
                 name: kennelName,
@@ -396,6 +416,7 @@ export class KennelBundleHandler {
                 emoji: bundle.kennel.emoji,
                 dogIds: remappedDogIds,
                 task: bundle.kennel.task,
+                shellFaehigkeiten,
                 nodes: remappedNodes,
                 edges: remappedEdges,
                 visibility: kennelAcl.visibility,

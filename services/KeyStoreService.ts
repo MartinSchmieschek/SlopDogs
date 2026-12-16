@@ -463,6 +463,32 @@ export class KeyStoreService {
     }
 
     /**
+     * Wie viel Besucher-Nutzung heute noch frei ist (Anzeige, z. B. Knopf der Shell): null = der Besitzer hat unter dem Alias keinen
+     * Besucher-Schluessel fuer diese Domains; 'erreicht' = Tageslimit heute aufgebraucht; sonst { rest: null } (unbegrenzt) oder
+     * die Zahl der verbleibenden Nutzungen. Zaehlt nichts.
+     */
+    async besucherRest(
+        ownerId: string,
+        alias: string,
+        domains: readonly string[],
+        now: Date = new Date(),
+        /** Ein zusaetzlicher Tagesdeckel des Aufrufers (z. B. die Shell): gilt auch bei "unbegrenzt" und gegen die Summe des Tages. */
+        deckel?: number,
+    ): Promise<{ rest: number | null } | 'erreicht' | null> {
+        const heute = besucherTagVon(now);
+        const rows = (await this.findRows(ownerId, alias)).filter((r) => r.nutzung === 'besucher' && KeyStoreService.decktAlle(r, domains));
+        if (rows.length === 0) return null;
+        const benutzt = (r: Pick<UserKeyRow, 'besucherTag' | 'besucherHeute'>): number => (r.besucherTag === heute ? r.besucherHeute : 0);
+        const frei = rows.find((r) => KeyStoreService.besucherFrei(r, heute) && (deckel === undefined || benutzt(r) < deckel));
+        if (!frei) return 'erreicht';
+        const limit = frei.tageslimitBesucher;
+        const ausLimit = limit === null || limit === undefined || limit === BESUCHER_UNBEGRENZT ? null : Math.max(0, limit - benutzt(frei));
+        const ausDeckel = deckel === undefined ? null : Math.max(0, deckel - benutzt(frei));
+        if (ausLimit === null) return { rest: ausDeckel };
+        return { rest: ausDeckel === null ? ausLimit : Math.min(ausLimit, ausDeckel) };
+    }
+
+    /**
      * Ein Aufruf durch einen Besucher (Teil 6), atomar in der Datenbank: am selben Tag (Europe/Berlin) nur hoch, solange
      * das Limit nicht erreicht ist; an einem neuen Tag zaehlt der Aufruf als erster. Nur solange die Zeile noch auf
      * `besucher` steht — nimmt der Besitzer die Freigabe mitten im Lauf zurueck, gilt der Schluessel nicht mehr.
@@ -470,8 +496,11 @@ export class KeyStoreService {
      * in der Datenbank (Feldvergleich), nicht aus dem Stand beim Aufloesen: setzt oder senkt der Besitzer es mitten in
      * einem Lauf, gilt es ab dem naechsten Aufruf.
      */
-    async zaehleBesucher(row: Pick<UserKeyRow, 'id'>, now: Date = new Date()): Promise<boolean> {
+    async zaehleBesucher(row: Pick<UserKeyRow, 'id'>, now: Date = new Date(), deckel?: number): Promise<boolean> {
         const heute = besucherTagVon(now);
+        // N8: ein Deckel des Aufrufers (z. B. die Shell) steckt in derselben atomaren Bedingung wie das Limit — gilt auch bei "unbegrenzt".
+        const unterDeckel = deckel === undefined ? [] : [{ besucherHeute: { lt: deckel } }];
+        if (deckel !== undefined && deckel < 1) return false;
         // 0 = ausdruecklich unbegrenzt; ohne Limit (null) zaehlt nichts (fail-closed, eine besucher-Zeile hat immer eines).
         const unterLimit = [
             { tageslimitBesucher: BESUCHER_UNBEGRENZT },
@@ -480,7 +509,7 @@ export class KeyStoreService {
         // Zwei Durchlaeufe: setzt ein gleichzeitiger erster Aufruf des Tages gerade den Tag, zaehlt der zweite hoch.
         for (let versuch = 0; versuch < 2; versuch++) {
             const gleicherTag = await this.prisma.userKey.updateMany({
-                where: { id: row.id, nutzung: 'besucher', besucherTag: heute, OR: unterLimit },
+                where: { id: row.id, nutzung: 'besucher', besucherTag: heute, OR: unterLimit, AND: unterDeckel },
                 data: { besucherHeute: { increment: 1 } },
             });
             if (gleicherTag.count > 0) return true;

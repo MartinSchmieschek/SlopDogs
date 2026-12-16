@@ -26,7 +26,7 @@ export function visibleAccountTabs(signedIn: boolean, betaAdmin: boolean, localM
  * (`//evil.example`, `https://…`). Everything else goes to the kennels.
  */
 export function safeReturnTo(raw: string | null | undefined): string {
-  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return '/kennels';
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\') || /[\\\u0000-\u001f\u007f]/.test(raw)) return '/kennels';
   if (raw === '/login' || raw.startsWith('/login?') || raw.startsWith('/login/')) return '/kennels';
   return raw;
 }

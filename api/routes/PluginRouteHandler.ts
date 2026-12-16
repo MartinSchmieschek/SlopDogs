@@ -22,6 +22,7 @@ import type { PluginAnfrage, PluginAntwort, PluginRoute } from '@martinschmiesch
 import type { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import type { PluginRegistry, RegistriertesPlugin } from '../../services/plugins/PluginRegistry';
 import { sendLoginRequired } from './ConfigRouteHandler';
+import { SecurityHeaders } from '../../server-app/SecurityHeaders';
 
 /** Eine montierte Route: Express-Pfad und das Muster fuer die Parser-Ausnahme. */
 interface Montiert {
@@ -51,6 +52,8 @@ export class PluginRouteHandler {
     private static readonly KOPF_NAME_RX = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
     /** core 0.3.9: groesste Seite eines Plugins. */
     static readonly SEITE_MAX_BYTES = 256 * 1024;
+    /** Eine Seite mit Kennel-Inhalt (Shell): das HTML des Kennels steht maskiert darin (bis ~6x so gross), darum weiter. */
+    static readonly KENNEL_INHALT_MAX_BYTES = 24 * 1024 * 1024;
     /** core 0.3.9: die CSP jeder Plugin-Seite — fremde Inhalte und Inline-Code laufen nicht. */
     static readonly SEITEN_CSP =
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
@@ -95,17 +98,67 @@ export class PluginRouteHandler {
         return (req: Request, res: Response, next: NextFunction) => (this.istRoh(req) ? next() : parser(req, res, next));
     }
 
+    /** Routen unter `/intern/` (Plugin-Pfad) sind Seiten, die der Server an anderer Stelle selbst ausliefert. */
+    static istIntern(pfad: string): boolean {
+        return pfad === '/intern' || pfad.startsWith('/intern/');
+    }
+
+    /**
+     * Die interne Seiten-Route eines Plugins im Auftrag des Servers ausliefern (z. B. die Shell unter `/k/<id>`): ruft die Route
+     * `pfad` (Muster, z. B. `/intern/seite/:kennelId`) mit `params` und schreibt ihre Seite mit der strengen Seiten-CSP.
+     * Gibt `false`, ohne etwas zu schreiben, wenn es die Route nicht gibt oder sie keine Seite mit Status 200 liefert —
+     * dann antwortet der Aufrufer wie sonst. Die Antwort ist `no-store`; die Sandbox von `/k/` setzt der Aufrufer ab
+     * (`SecurityHeaders.trustKennelPage`).
+     */
+    async liefereSeite(
+        pluginName: string,
+        pfad: string,
+        params: Readonly<Record<string, string>>,
+        req: Request,
+        res: Response,
+        body?: unknown,
+    ): Promise<boolean> {
+        const m = this.montiert.find(
+            (x) => x.plugin.name === pluginName && x.route.pfad === pfad && PluginRouteHandler.istIntern(x.route.pfad),
+        );
+        if (!m) return false;
+        let antwort: PluginAntwort;
+        try {
+            antwort = await m.route.behandle(
+                this.anfrage(m, req, PluginRouteHandler.nutzerVon(req), new AbortController().signal, params, body),
+            );
+        } catch {
+            return false;
+        }
+        if (res.headersSent || antwort?.status !== 200 || antwort.seite === undefined) return false;
+        // Zu gross fuer eine Seite: keine Shell, der Aufrufer liefert den Kennel wie ohne sie.
+        if (typeof antwort.seite.inhalt === 'string' && antwort.seite.inhalt.length > PluginRouteHandler.KENNEL_INHALT_MAX_BYTES / 4)
+            return false;
+        res.setHeader('Cache-Control', 'no-store');
+        for (const [name, wert] of Object.entries(antwort.kopf ?? {})) {
+            if (!PluginRouteHandler.KOPF_NAME_RX.test(name) || PluginRouteHandler.GESPERRTE_KOEPFE.has(name.toLowerCase())) continue;
+            if (typeof wert !== 'string' || /[\r\n\0]/.test(wert)) continue;
+            res.setHeader(name, wert);
+        }
+        const seite = antwort.seite;
+        this.beende(req, res, () => PluginRouteHandler.sendeSeite(req, res, 200, seite));
+        return true;
+    }
+
     registerRoutes(app: Application): void {
         const guard = (req: Request, res: Response, next: NextFunction): void => {
             if (this.sameOrigin.allows(req)) return next();
             res.setHeader('Cache-Control', 'no-store');
             this.beende(req, res, () =>
-                res
-                    .status(403)
-                    .json({ error: 'cross_origin_refused', error_description: 'This endpoint accepts requests from SlopDogs pages only.' }),
+                res.status(403).json({
+                    error: 'cross_origin_refused',
+                    error_description: 'This endpoint accepts requests from SlopDogs pages only.',
+                }),
             );
         };
         for (const m of this.montiert) {
+            // `/intern/…`: nur fuer den Server selbst (liefereSeite), nie als HTTP-Route unter /api/<plugin>.
+            if (PluginRouteHandler.istIntern(m.route.pfad)) continue;
             const kette: RequestHandler[] = [];
             if (!(m.route.anmeldung === 'frei' && m.route.roh === true)) kette.push(guard);
             kette.push((req, res) => {
@@ -181,7 +234,7 @@ export class PluginRouteHandler {
         }
         const seite = antwort?.seite;
         if (seite !== undefined) {
-            this.beende(req, res, () => PluginRouteHandler.sendeSeite(res, status, seite));
+            this.beende(req, res, () => PluginRouteHandler.sendeSeite(req, res, status, seite));
             return;
         }
         const json = antwort?.json === undefined ? null : antwort.json;
@@ -189,25 +242,84 @@ export class PluginRouteHandler {
     }
 
     /** core 0.3.9: eine Seite des Plugins mit Typ und CSP des Servers; eine ungueltige Seite wird 500. */
-    private static sendeSeite(res: Response, status: number, seite: unknown): void {
+    private static sendeSeite(req: Request, res: Response, status: number, seite: unknown): void {
         const s = seite as { art?: unknown; inhalt?: unknown } | null;
         const typ = typeof s?.art === 'string' ? PluginRouteHandler.SEITEN_TYPEN[s.art] : undefined;
         const inhalt = typeof s?.inhalt === 'string' ? s.inhalt : null;
-        if (!typ || inhalt === null || Buffer.byteLength(inhalt, 'utf8') > PluginRouteHandler.SEITE_MAX_BYTES) {
+        const mitKennel = (seite as { kennelInhalt?: unknown } | null)?.kennelInhalt === true;
+        const grenze = mitKennel ? PluginRouteHandler.KENNEL_INHALT_MAX_BYTES : PluginRouteHandler.SEITE_MAX_BYTES;
+        if (!typ || inhalt === null || Buffer.byteLength(inhalt, 'utf8') > grenze) {
             res.status(500).json({ error: 'plugin_fehler', error_description: 'The request could not be completed.' });
             return;
         }
-        res.setHeader('Content-Security-Policy', PluginRouteHandler.SEITEN_CSP);
+        // `kennelInhalt: true` (die Shell): die Seite traegt das HTML eines Kennels in einem sandboxed Rahmen (srcdoc, Origin null). Ein
+        // srcdoc-Dokument erbt die CSP der Seite — jede Einschraenkung (script-src, frame-src, ...) wuerde den Kennel enger fassen als
+        // unter /k/ heute (dort gilt nur `sandbox`). Darum nur `frame-ancestors 'none'`; die Seite selbst ist fester Code, der Kennel-
+        // Inhalt steht nur als maskiertes Attributwert darin. Jede andere Seite behaelt die strenge Seiten-CSP.
+        const kennelInhalt = s?.art === 'html' && (seite as { kennelInhalt?: unknown }).kennelInhalt === true;
+        res.setHeader('Content-Security-Policy', kennelInhalt ? PluginRouteHandler.KENNEL_INHALT_CSP : PluginRouteHandler.SEITEN_CSP);
         res.setHeader('X-Frame-Options', 'DENY');
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+        // COOP: `same-origin` kappt jedes Popup aus dem Kennel-Rahmen vom Opener (window.open lieferte null, OAuth-Popups braechen).
+        // `same-origin-allow-popups` behaelt den Opener fuer Popups ohne eigene COOP — wie unter /k/ heute (dort gibt es keine COOP).
+        res.setHeader('Cross-Origin-Opener-Policy', kennelInhalt ? 'same-origin-allow-popups' : 'same-origin');
         res.setHeader('Content-Type', typ);
-        res.status(status).send(inhalt);
+        if (!kennelInhalt) {
+            res.status(status).send(inhalt);
+            return;
+        }
+        // Die Seite mit Kennel-Inhalt laeuft auf dem echten Origin (die Sandbox steckt im Rahmen darin): die Vertrauensmarke wird erst
+        // hier gesetzt, unmittelbar vor dem Schreiben. Die Kopfzeilen werden beim Schreiben ausgewertet (writeHead) — bei gepackten
+        // Antworten erst nach dem Rueckkehr von send() (der Packer schreibt asynchron) —, darum bleibt die Marke nach einem
+        // erfolgreichen send() stehen (die Antwort ist damit vergeben, es folgt kein rohes HTML mehr). Wirft das Schreiben, wird der
+        // vorige Wert wiederhergestellt: fail-closed, der Aufrufer liefert den Kennel dann mit der Sandbox.
+        const locals = (res.locals ??= {}) as Record<string, unknown>;
+        const vorher = locals.kennelPageTrusted;
+        SecurityHeaders.trustKennelPage(res);
+        try {
+            res.status(status).send(inhalt);
+        } catch (err) {
+            if (vorher === undefined) delete locals.kennelPageTrusted;
+            else locals.kennelPageTrusted = vorher;
+            throw err;
+        }
     }
 
-    private anfrage(m: Montiert, req: Request, nutzerId: string | null, signal: AbortSignal): PluginAnfrage {
+    /** CSP einer Seite mit Kennel-Inhalt (Shell): nur das Einbetten wird verboten, alles andere erbt der Rahmen wie unter /k/. */
+    static readonly KENNEL_INHALT_CSP = "frame-ancestors 'none'";
+
+    /**
+     * Der Origin der Kennel-Seiten (N9; fuer das `<base>` im Rahmen der Shell): die oeffentliche Basis aus der Konfiguration (`MCP_BASE_URL`) — ein
+     * Proxy, der den Host umschreibt, aendert sie nicht —, sonst Protokoll und Host der Anfrage (Name, IPv4 oder [IPv6], Port).
+     * Ist beides unbrauchbar: `null`.
+     */
+    static kennelOrigin(req: Request): string | null {
+        const basis = process.env.MCP_BASE_URL?.trim();
+        if (basis) {
+            try {
+                const u = new URL(basis);
+                if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin;
+            } catch {
+                /* unbrauchbar: weiter mit dem Host */
+            }
+        }
+        const host = req.get('host') ?? '';
+        if (/^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$/.test(host) && (req.protocol === 'http' || req.protocol === 'https')) {
+            return `${req.protocol}://${host}`;
+        }
+        return null;
+    }
+
+    private anfrage(
+        m: Montiert,
+        req: Request,
+        nutzerId: string | null,
+        signal: AbortSignal,
+        paramsStattReq?: Readonly<Record<string, string>>,
+        koerper?: unknown,
+    ): PluginAnfrage {
         const params: Record<string, string> = Object.create(null) as Record<string, string>;
-        for (const [k, v] of Object.entries(req.params ?? {})) if (typeof v === 'string') params[k] = v;
+        for (const [k, v] of Object.entries(paramsStattReq ?? req.params ?? {})) if (typeof v === 'string') params[k] = v;
         const query: Record<string, string> = Object.create(null) as Record<string, string>;
         for (const [k, v] of Object.entries((req.query ?? {}) as Record<string, unknown>)) {
             const wert = Array.isArray(v) ? v.find((x) => typeof x === 'string') : v;
@@ -217,7 +329,7 @@ export class PluginRouteHandler {
         return Object.freeze({
             params: Object.freeze(params),
             query: Object.freeze(query),
-            body: m.route.roh === true ? null : (req.body ?? null),
+            body: koerper !== undefined ? koerper : m.route.roh === true ? null : (req.body ?? null),
             nutzerId,
             roh,
             kopf: (name: string) => {

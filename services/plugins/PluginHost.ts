@@ -24,6 +24,7 @@ import { GoogleOAuthKlient, VerbindungsFehler } from '../verbindungen/GoogleOAut
 import type { GoogleVerbindungen } from '../verbindungen/GoogleVerbindungen';
 import type { DateiGrenzen } from '../dateien/DateiGrenzen';
 import type { KeyStoreService } from '../KeyStoreService';
+import type { ShellKennelAuskunft, ShellKennelAuskunftDaten, ShellSchluesselErgebnis } from '../shell/ShellKennelAuskunft';
 import { PluginSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
 
 /** Was `host.schluessel` vom Key-Store braucht. */
@@ -54,6 +55,8 @@ export interface PluginHostOptionen {
     schluesselQuelle?: PluginSchluesselQuelle;
     /** core 0.3.9: der Host gehoert genau diesem Plugin (gesetzt von `fuerPlugin`). */
     plugin?: PluginIdentitaet;
+    /** Kennel-Shell-Prototyp: Auskunft ueber Faehigkeiten, Besitz und Gemini-Key eines Kennels (nur fuer die Plugins `shell` und `gemini`). */
+    shellAuskunft?: ShellKennelAuskunft;
 }
 
 export class ServerPluginHost implements IPluginHost {
@@ -74,6 +77,10 @@ export class ServerPluginHost implements IPluginHost {
     readonly speicherGlobal?: () => IPluginSpeicher;
     /** core 0.3.9: der Klartext eines eigenen Aliases dieses Plugins fuer diesen Nutzer. */
     readonly schluessel?: (nutzerId: string, alias?: string) => Promise<string | null>;
+    /** Nur am Host des Plugins `shell`: was die Shell-Seite ueber einen Kennel und den Besucher wissen darf. */
+    readonly shellKennel?: (kennelId: string, nutzerId: string | null) => Promise<ShellKennelAuskunftDaten | null>;
+    /** Nur am Host des Plugins `gemini`: der Key fuer ein Token in einem Kennel (eigener des Besuchers, sonst freigegebener des Besitzers). */
+    readonly schluesselFuerKennel?: (kennelId: string, nutzerId: string | null) => Promise<ShellSchluesselErgebnis>;
     private readonly optionen: PluginHostOptionen;
 
     constructor(optionen: PluginHostOptionen) {
@@ -105,6 +112,10 @@ export class ServerPluginHost implements IPluginHost {
             this.speicher = (nutzerId) => PluginSpeicher.fuerNutzer(ablage, plugin.name, ServerPluginHost.echterNutzer(nutzerId) ?? '');
             this.speicherGlobal = () => PluginSpeicher.global(ablage, plugin.name);
         }
+        const auskunft = optionen.shellAuskunft;
+        if (auskunft && plugin?.name === 'shell') this.shellKennel = (kennelId, nutzerId) => auskunft.kennel(kennelId, nutzerId);
+        if (auskunft && plugin?.name === 'gemini')
+            this.schluesselFuerKennel = (kennelId, nutzerId) => auskunft.geminiSchluessel(kennelId, nutzerId);
         const quelle = optionen.schluesselQuelle;
         if (plugin && quelle) this.schluessel = (nutzerId, alias) => ServerPluginHost.eigenerSchluessel(quelle, plugin, nutzerId, alias);
     }

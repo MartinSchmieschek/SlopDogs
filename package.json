@@ -1,6 +1,6 @@
 {
   "name": "slopdogs",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "SlopDogs — dogs hunt data: Kennels, Waves, Serialized TypeScript in the void. Express, Angular, Prisma.",
   "main": "main.ts",
   "repository": {
@@ -74,7 +74,7 @@
     "@martinschmieschek/slopdogs-dogs-dictionary": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-dictionary%400.3.0/martinschmieschek-slopdogs-dogs-dictionary-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-drive": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-drive%400.4.0/martinschmieschek-slopdogs-dogs-drive-0.4.0.tgz",
     "@martinschmieschek/slopdogs-dogs-gaming": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-gaming%400.3.0/martinschmieschek-slopdogs-dogs-gaming-0.3.0.tgz",
-    "@martinschmieschek/slopdogs-dogs-gemini": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-gemini%400.1.0/martinschmieschek-slopdogs-dogs-gemini-0.1.0.tgz",
+    "@martinschmieschek/slopdogs-dogs-gemini": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-gemini%400.2.0/martinschmieschek-slopdogs-dogs-gemini-0.2.0.tgz",
     "@martinschmieschek/slopdogs-dogs-geo": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-geo%400.4.0/martinschmieschek-slopdogs-dogs-geo-0.4.0.tgz",
     "@martinschmieschek/slopdogs-dogs-geocoding": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-geocoding%400.3.0/martinschmieschek-slopdogs-dogs-geocoding-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-github-trending": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-github-trending%400.3.0/martinschmieschek-slopdogs-dogs-github-trending-0.3.0.tgz",
@@ -99,6 +99,7 @@
     "@martinschmieschek/slopdogs-dogs-regional-news": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-regional-news%400.3.0/martinschmieschek-slopdogs-dogs-regional-news-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-religion": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-religion%400.3.0/martinschmieschek-slopdogs-dogs-religion-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-season": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-season%400.3.0/martinschmieschek-slopdogs-dogs-season-0.3.0.tgz",
+    "@martinschmieschek/slopdogs-dogs-shell": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-shell%400.1.0/martinschmieschek-slopdogs-dogs-shell-0.1.0.tgz",
     "@martinschmieschek/slopdogs-dogs-snow": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-snow%400.4.0/martinschmieschek-slopdogs-dogs-snow-0.4.0.tgz",
     "@martinschmieschek/slopdogs-dogs-social": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-social%400.3.0/martinschmieschek-slopdogs-dogs-social-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-soil": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-soil%400.4.0/martinschmieschek-slopdogs-dogs-soil-0.4.0.tgz",

@@ -684,7 +684,12 @@ export class ConfigRouteHandler {
                 }
             }
 
-            const result = await controller.save({ ...body, id });
+            const result = await controller.save({
+                ...body,
+                id,
+                // N1: wer speichert, setzt nie der Rumpf (Pruefung zentral im KennelController, gegen den Kopf der Lineage).
+                ...(subpath === 'kennels' ? { speichernderId: selbstB1 } : {}),
+            });
             if (result.ok) {
                 const eigeneDogs = await this.eigeneDogsMitBestaetigen(subpath, besitzSchalterIn === true, result.data, selbstB1);
                 res.status(200).json({ ok: true, id: result.id, data: result.data, ...(eigeneDogs ? { eigeneDogs } : {}) });

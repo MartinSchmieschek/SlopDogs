@@ -50,6 +50,15 @@ import type { BaseDogSchluessel, LaufSchluesselAnbieter } from '../../services/s
 import { DateiAuslieferung } from '../../services/dateiAusgabe/DateiAuslieferung';
 import { ablageRegelLuecke } from '../../services/schreiben/KennelAblageTor';
 
+/** Die Shell (Plugin `shell`), die der Server um das HTML eines Kennels wickelt (createHttpApplication verbindet sie mit dem Plugin). */
+export interface ShellSeiten {
+    /**
+     * Schreibt die Shell-Seite mit dem HTML des Kennels als srcdoc des Rahmens (eine Antwort, kein zweiter Abruf). false = nichts
+     * geschrieben (kein Plugin, keine Faehigkeiten mehr, zu gross): der Aufrufer liefert das HTML wie ohne Shell.
+     */
+    wickle(kennelId: string, req: Request, res: Response, html: string): Promise<boolean>;
+}
+
 /** Lead-Yield mit { snapshot, live } — Lobby-Konvention fuer den Socket-Dog. */
 function isLobbyLeadShape(v: any): boolean {
     return !!v && typeof v === 'object' && typeof v.live === 'string' && typeof v.snapshot === 'object' && v.snapshot !== null;
@@ -69,6 +78,7 @@ import { generateVersionId, generateLineageId } from '../utils/versioning';
 import { memSnapshot, logKennelRun } from '../utils/memoryLog';
 import { Watchpost } from '../../services/Watchpost';
 import { dogVersionsOf } from '../../services/dogVersions';
+import { ShellFaehigkeiten } from '../../services/shell/ShellFaehigkeiten';
 import { TrustedKennels } from '../../mcp/auth/trustedKennels';
 import { SecurityHeaders } from '../../server-app/SecurityHeaders';
 
@@ -248,6 +258,32 @@ export class KennelRunHandler {
     constructor(deps: IKennelRunDeps) {
         this.deps = deps;
         this.cacheClasses = KennelCacheClassifier.over(deps.nodesStore, deps.baseDogsMap);
+    }
+
+    /**
+     * Die Shell (Plugin `shell`): liefert der Lauf von `/k/<id>` HTML und hat der Kopf des Kennels Browser-Faehigkeiten angemeldet
+     * (`shellFaehigkeiten`), wird die Antwort zur Shell-Seite, die das HTML als srcdoc traegt. Ohne: alles wie bisher.
+     */
+    useShellSeiten(seiten: ShellSeiten | undefined): void {
+        this.shellSeiten = seiten;
+    }
+
+    private shellSeiten: ShellSeiten | undefined;
+
+    /**
+     * Die Shell statt des HTML: hat handlePublicGet den Kennel zum Einwickeln vorgemerkt, wird das HTML (das der Lauf geliefert hat)
+     * von der Shell als srcdoc getragen. true = die Antwort ist geschrieben; false = der Aufrufer liefert das HTML wie sonst.
+     */
+    private async shellStattHtml(req: Request, res: Response, html: string): Promise<boolean> {
+        const w = res.locals?.shellEinwickeln as { kennelId: string } | undefined;
+        if (!w || !this.shellSeiten) return false;
+        res.locals.shellEinwickeln = undefined; // hoechstens einmal je Antwort
+        try {
+            return await this.shellSeiten.wickle(w.kennelId, req, res, html);
+        } catch (err) {
+            console.warn('[KennelRunHandler] Shell nicht geliefert:', (err as Error)?.name ?? 'Fehler');
+            return false;
+        }
     }
 
     /** Der Ergebnis-Cache haengt am Klassifizierer dieses Handlers — darum erst nach dem Konstruktor (createHttpApplication). */
@@ -1054,7 +1090,7 @@ export class KennelRunHandler {
             this.recordCacheHit(plan.config, plan.source);
             res.setHeader('X-SlopDogs-Cache', 'hit');
             res.setHeader('Age', String(lookup.ageSec));
-            this.sendCached(req, res, lookup.entry);
+            await this.sendCached(req, res, lookup.entry);
             return;
         }
         const ticket = lookup.state === 'off' ? null : lookup.ticket;
@@ -1101,7 +1137,7 @@ export class KennelRunHandler {
                 await this.sendDatei(req, res, waves, datei, plan);
                 return;
             }
-            this.sendLeadOutcome(req, res, waves, leadRef!, plan.access);
+            await this.sendLeadOutcome(req, res, waves, leadRef!, plan.access);
             if (ticket) await ticket.settle(waves, leadRef);
         } finally {
             platz?.();
@@ -1183,7 +1219,7 @@ export class KennelRunHandler {
     }
 
     /** Ein Treffer als Antwort — derselbe Weg wie ein Lauf (Art, Lobby-Form, Sandbox), ohne KennelRun und Worker. */
-    private sendCached(req: Request, res: Response, entry: KennelResultEntry): void {
+    private sendCached(req: Request, res: Response, entry: KennelResultEntry): void | Promise<void> {
         const cached = KennelResultCache.valueOf(entry);
         if (cached.status === 'empty') {
             SecurityHeaders.markKennelOutput(res);
@@ -1191,7 +1227,7 @@ export class KennelRunHandler {
             res.status(200).send('null');
             return;
         }
-        this.sendResult(res, cached.result, req, null);
+        return this.sendResult(res, cached.result, req, null);
     }
 
     /**
@@ -1405,7 +1441,7 @@ export class KennelRunHandler {
      * Waves sind schon bereinigt, das hier ist die letzte Tuer vor dem Draht (Defense-in-Depth).
      */
     /** Ohne Waves (Treffer des Ergebnis-Caches): der Wert ist schon bereinigt abgelegt, es gibt nichts zu scrubben. */
-    private sendResult(res: any, rawResult: any, req: any, waves: Waves | null) {
+    private async sendResult(res: any, rawResult: any, req: any, waves: Waves | null): Promise<void> {
         const result = KeyRunState.forResult(waves).scrubValue(rawResult);
         // Kennel-Ausgabe ist Inhalt des Kennel-Besitzers: Sandbox, wo immer sie ausgeliefert wird (SecurityHeaders).
         SecurityHeaders.markKennelOutput(res);
@@ -1417,11 +1453,13 @@ export class KennelRunHandler {
                 res.status(200).json((result as any).snapshot);
                 return;
             }
+            if (await this.shellStattHtml(req, res, (result as { live: string }).live)) return;
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.status(200).send((result as any).live);
             return;
         }
         if (typeof result === 'string' && isHtmlResultString(result)) {
+            if (await this.shellStattHtml(req, res, result)) return;
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.status(200).send(result);
         } else if (typeof result === 'string' && isMarkdownResultString(result)) {
@@ -1556,11 +1594,10 @@ export class KennelRunHandler {
      *   failed / not_run           -> 502 `lead_failed`.
      * Fehlerdetails (Dog-id, Fehlertext) nur fuer READ-Leser (W13) — RUN-Leser und Anonyme sehen keine Interna.
      */
-    public sendLeadOutcome(req: any, res: any, waves: Waves, leadRef: string, access: Access): void {
+    public sendLeadOutcome(req: any, res: any, waves: Waves, leadRef: string, access: Access): void | Promise<void> {
         const outcome = LeadOutcome.of(waves, leadRef);
         if (outcome.status === 'ok') {
-            this.sendResult(res, outcome.result, req, waves);
-            return;
+            return this.sendResult(res, outcome.result, req, waves);
         }
         if (outcome.status === 'empty') {
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -1625,9 +1662,13 @@ export class KennelRunHandler {
      * die Kopfversion ihrer Lineage ist — gleich, ob per lineageId, per Versions-GUID im Pfad oder per `?version=`
      * adressiert. Jede aeltere Version laeuft mit Sandbox.
      */
-    private async trustIfTrustedKennel(res: Parameters<typeof SecurityHeaders.trustKennelPage>[0], config: IKennelConfig): Promise<void> {
+    private async trustIfTrustedKennel(
+        res: Parameters<typeof SecurityHeaders.trustKennelPage>[0],
+        config: IKennelConfig,
+        istKopf: () => Promise<boolean> = () => this.deps.kennelsController.isHeadVersion(config),
+    ): Promise<void> {
         if (!TrustedKennels.isTrusted(config)) return;
-        if (await this.deps.kennelsController.isHeadVersion(config)) SecurityHeaders.trustKennelPage(res);
+        if (await istKopf()) SecurityHeaders.trustKennelPage(res);
     }
 
     /** Ein unbekannter oder unlesbarer Kennel sieht von aussen gleich aus: 404 JSON. */
@@ -1715,7 +1756,24 @@ export class KennelRunHandler {
                 KennelRunHandler.sendeSystemKennelGesperrt(res);
                 return;
             }
-            await this.trustIfTrustedKennel(res, config);
+            // Ist die Kopfversion schon bekannt? Ohne `?version=` und mit einer Pfad-ID, die nicht die der Version selbst ist, hat der Zugriff
+            // ueber die Lineage den Kopf geliefert (dieselbe Wahl wie isHeadVersion) — dann entfaellt die zweite Abfrage der Lineage.
+            const kopfBekannt = (req.query.version === undefined || req.query.version === '') && config.id !== kennelId;
+            let kopf: boolean | undefined;
+            const istKopf = async (): Promise<boolean> =>
+                (kopf ??= kopfBekannt || (await this.deps.kennelsController.isHeadVersion(config)));
+            // Die Shell: entscheidet die AUSGABE (sendResult: der Lauf liefert HTML), nicht die Art des Aufrufs. Vorgemerkt wird sie nur
+            // fuer GET an der Kopfversion unter ihrer Lineage-ID, wenn der Kopf Faehigkeiten angemeldet hat. JSON, Dateien, Fehler,
+            // POST und HEAD bleiben unberuehrt.
+            if (this.shellSeiten !== undefined && req.method === 'GET' && req.query.version === undefined) {
+                if (ShellFaehigkeiten.vonKennel(config).length > 0) {
+                    const lineage = (config as { lineageId?: string }).lineageId || config.id;
+                    if (lineage === kennelId && (await istKopf())) {
+                        (res.locals ??= {}).shellEinwickeln = { kennelId };
+                    }
+                }
+            }
+            await this.trustIfTrustedKennel(res, config, istKopf);
 
             const dogIds = config.dogIds || [];
             if (dogIds.length === 0) {

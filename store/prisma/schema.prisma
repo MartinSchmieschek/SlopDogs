@@ -26,6 +26,7 @@ model Dog {
   defaultBody          String?  // JSON-String
   emoji                String?  // Kennel-Icon (ein Emoji), optional
   task                 String?  // Kennel-Aufgaben-/Briefing-Text (markdown-fähig)
+  shellFaehigkeiten    String?  // JSON-Array: Browser-Faehigkeiten, die die Kennel-Seite ueber die Shell anfragen darf
   nodes                String?  // JSON-String: [{ id, x?, y?, comment? }]
   edges                String?  // JSON-String: [{ fromId, toId, comment? }]
   visibility           String?  // "public" | "run-only" | "private"   (P3.5: run-only neu)

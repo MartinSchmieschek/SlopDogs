@@ -83,6 +83,23 @@ export function buildWerkzeugkasten(baseDogsList: BaseDogInfo[]): string {
         '',
     );
     lines.push(
+        '### Browser-Faehigkeiten: die Shell',
+        '- Eine Kennel-Seite laeuft im Sandbox-Rahmen und kann dort kein Mikrofon, keine Kamera, keinen Bildschirm und keine ' +
+            'Zwischenablage selbst holen. Braucht die Seite eine davon, melde sie am Kennel an (`shellFaehigkeiten`, z. B. ' +
+            '["microphone"]); die Shell wickelt sich dann unter `/k/<kennelId>` selbst um das HTML, das die Seite liefert (JSON und Dateien ' +
+            'nicht). Die Shell fragt den Nutzer je Faehigkeit per Klick und reicht das Ergebnis per postMessage in die Seite. Melde nur an, ' +
+            'was die Seite wirklich nutzt; ohne Anmeldung kommt `shell:abgelehnt`. Die Seite laeuft in der Shell als sandboxed srcdoc: relative ' +
+            'Adressen und POST auf `/k/<kennelId>` gehen wie sonst (der Server setzt `<base>`), aber `location` ist dort `about:srcdoc` — ' +
+            'lies `window.slopdogs = { kennel, pfad, query }`. Bleibt `shell:hallo` ohne Antwort, ist keine Shell da: ' +
+            'nach etwa 1,5 s "keine Shell" anzeigen statt zu warten. Grenzen im Rahmen: jede Navigation des Rahmens (Link ohne target, ' +
+            '`location`, Formular ohne action) beendet die Shell, ein Formular-POST landet unverpackt im Rahmen — ein Kennel mit ' +
+            'Faehigkeiten bleibt eine Seite und arbeitet mit fetch. `window.open` und target="_blank" gehen weiter. Ein HEAD auf den ' +
+            'Kennel sieht keine Shell (er fuehrt nichts aus) und liefert die Kopfzeilen des Kennels selbst (CSP mit sandbox); ein GET mit HTML ' +
+            'liefert die der Shell-Seite (CSP nur frame-ancestors, Permissions-Policy je Faehigkeit, COOP, no-store) — die Kopfzeilen von HEAD ' +
+            'und GET unterscheiden sich also.',
+        '',
+    );
+    lines.push(
         'Alles Weitere: `list_nodes` fragen — dort steht zu jedem Eintrag die `description`, ' +
             'der Vertrag `parentsRequired`/`parentsOptional` (blanke Klassennamen, genau die Syntax von `build_kennel`) ' +
             'und bei Pacts (`isPact: true`) die geforderte Form. Suche dort nach Stichworten statt zu raten; ' +
