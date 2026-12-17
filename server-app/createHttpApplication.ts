@@ -1,7 +1,13 @@
 import express, { type Application } from 'express';
 import cookieParser from 'cookie-parser';
 import { anmeldungenOf, type ICacheHandler } from '@martinschmieschek/slopdogs-core';
-import { ISerializedDogConfig, SerializedDog, MimicDog, BASE_DOG_PREFIX } from '@martinschmieschek/slopdogs-core/runtime';
+import {
+    ISerializedDogConfig,
+    SerializedDog,
+    MimicDog,
+    BASE_DOG_PREFIX,
+    type IKennelConfig,
+} from '@martinschmieschek/slopdogs-core/runtime';
 import { IStore } from '../store/IStore';
 import { Controller } from '../api/Controller';
 import { KennelController } from '../api/KennelController';
@@ -330,6 +336,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Teil 8 (Punkt 4): die Datei-Grenzen je Besitzer (groesste Datei, Besucher-Abrufe am Tag) — Upload, Ablage,
     // Auslieferung, Kennel-Ordner-Verbindung, REST, MCP und UI lesen sie hier.
     const dateiGrenzen = new DateiGrenzen(authPrisma as unknown as DateiGrenzenPrisma);
+    // B7: die Regel der eigenen Hand (DogRunPolicy) rechnet der Lauf-Handler; er entsteht erst weiter unten und wird dort eingehaengt.
+    let eigeneHandLuecke: KennelRunHandler['eigeneHandLuecke'] | null = null;
     // Kennel-Shell-Prototyp: Auskunft fuer die Plugins shell (Leiste, Besitz) und gemini (Key je Kennel).
     const shellAuskunft = new ShellKennelAuskunft({
         kennel: async (kennelId) => {
@@ -337,7 +345,14 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             return antwort.ok && antwort.data ? (antwort.data as unknown as ShellKennelAnsicht) : null;
         },
         keys: keyStore,
+        // Favorit im Shell-Menue (`bewertbar`): dieselbe Ablage wie KennelFavoriteService (gespeichert auf die Lineage).
+        favorit: async (lineageId, nutzerId) => (await input.statsStore.readKennelFavoriteIds(nutzerId)).includes(lineageId),
         merkeMs: 3000,
+        // A1/C1: Erlaubnis-Schluessel und Konto-Marke als HMAC mit einem aus SESSION_SECRET abgeleiteten Schluessel (eigener Kontext,
+        // ShellMarken). SESSION_SECRET ist in jedem Modus Pflicht (startupEnvCheck); fehlt es doch, merkt die Shell nichts.
+        geheimnis: process.env.SESSION_SECRET,
+        eigeneHand: async (kennel, nutzerId) =>
+            eigeneHandLuecke !== null && (await eigeneHandLuecke(kennel as unknown as IKennelConfig, nutzerId)) === null,
     });
     const pluginHost = new ServerPluginHost({
         shellAuskunft,
@@ -598,6 +613,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         // Teil 8/5: Besucher-Abrufe zaehlen, groesste Datei des Besitzers.
         grenzen: dateiGrenzen,
     });
+    eigeneHandLuecke = (config, nutzerId) => kennelRunHandler.eigeneHandLuecke(config, nutzerId);
     // Teil 7: die Freigabe-Tabelle im Lauf — nur fuer Dog-Klassen aus einem Paket, das ein registriertes Plugin stellt.
     // Teil 7.9: Schreiben im Lauf — die Ablage des (ersten) Plugins, das eine stellt. Stufe, Freigabe am Kennel,
     // Tageslimit und Log prueft das Tor; schreiben duerfen nur Dog-Klassen aus dem Paket dieses Plugins.
@@ -795,7 +811,10 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Sterne (P4): /api/kennels/:id/rating — anderes Literal als /versions und /run, keine Kollision.
     new KennelRatingHandler(kennelsController, kennelStats).registerRoutes(app);
     // Favoriten (Spur U): /api/kennels/:id/favorite — eigenes Literal, keine Kollision.
-    new KennelFavoriteHandler(kennelsController, kennelFavorites).registerRoutes(app);
+    // C8: nach PUT/DELETE zeigt das Shell-Menue den Favoriten sofort (die gemerkte Auskunft des Nutzers faellt weg).
+    new KennelFavoriteHandler(kennelsController, kennelFavorites, (lineageId, nutzerId) =>
+        shellAuskunft.vergiss(lineageId, nutzerId),
+    ).registerRoutes(app);
     // Ergebnis-Cache (P4): /api/kennels/:id/result-cache — eigenes Literal, keine Kollision.
     new KennelResultCacheHandler(kennelsController, kennelRunHandler, kennelStats).registerRoutes(app);
 

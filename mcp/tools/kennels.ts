@@ -105,20 +105,32 @@ const RESULT_CACHE_TTL_FIELD = {
 };
 
 /**
- * Shell-Faehigkeiten: was die Kennel-Seite im Browser des Besuchers ueber die Shell (unter /k/<kennelId>) anfragen darf.
- * Die Seite selbst kann im Sandbox-Rahmen kein Mikrofon, keine Kamera, keinen Bildschirm, keine Zwischenablage. Die Shell gibt
- * nur frei, was hier angemeldet ist, und fragt den Nutzer je Faehigkeit per Klick.
+ * Shell-Faehigkeiten: was die Kennel-Seite im Browser des Besuchers ueber die Shell (unter /k/<kennelId>) anfragen darf, dazu die
+ * Menue-Faehigkeiten `bewertbar` und `anmeldung`. Die Seite selbst kann im Sandbox-Rahmen kein Mikrofon, keine Kamera, keinen Bildschirm,
+ * keine Zwischenablage. Die Shell gibt nur frei, was hier angemeldet ist, und fragt den Nutzer je Faehigkeit per Klick. Jeder Eintrag
+ * macht aus der HTML-Antwort unter /k/<kennelId> die Shell-Seite (srcdoc, nicht einbettbar).
  */
 const SHELL_FAEHIGKEITEN_FIELD = {
     shellFaehigkeiten: {
         type: 'array',
         items: { type: 'string', enum: [...SHELL_FAEHIGKEITEN] },
         description:
-            'Browser capabilities the kennel page may request through the shell (the shell wraps the kennel HTML under its normal address /k/<kennelId>; JSON and files are not wrapped; the page runs there as a sandboxed srcdoc, relative addresses and POST work as before, read window.slopdogs instead of location): ' +
+            'Capabilities of the kennel page in the shell: ' +
             SHELL_FAEHIGKEITEN.join(', ') +
-            '. Register ONLY what the page really uses: the shell shows buttons and grants permissions just for these, the user clicks each one, and anything else is answered with shell:abgelehnt (nicht_angemeldet). ' +
+            '. ANY entry (also only bewertbar or anmeldung) turns the HTML answer of GET /k/<kennelId> into the shell page: the kennel page then runs ' +
+            'full-size as a sandboxed srcdoc inside it, the page can no longer be embedded (frame-ancestors none) and code that fetches the HTML gets the ' +
+            'shell page. JSON and files are not wrapped. Empty array or omitted = no shell, the kennel is served raw (default). ' +
+            'IN THE SHELL location is about:srcdoc: read path and query from window.slopdogs = { kennel, pfad, query } (query with "?"), never from ' +
+            'location (invite links too); history.pushState/replaceState and localStorage do not work; relative addresses, fetch and POST work as before; ' +
+            'a clicked link navigates the browser tab. ' +
+            'Browser capabilities (microphone, camera, screen, datei, zwischenablage, benachrichtigung, wachhalten, vollbild, standort, token:gemini): the page ' +
+            'requests them with shell:anfrage, the user allows each in a card. Register ONLY what the page really uses; anything else is answered with ' +
+            'shell:abgelehnt (nicht_angemeldet = not registered). ' +
             'token:gemini lets the page mint a short-lived Gemini Live token (the visitor own gemini key first, else the owner key if the owner shared it with visitors; costs money). Only the kennel owner may add token:gemini; an editor may keep or remove it. ' +
-            'Empty array or omitted = no shell needed (default). On update_kennel, the array replaces the stored one; [] clears it.',
+            'Menu capabilities: bewertbar = the shell menu shows the average stars to everybody, stars (not on an own kennel) and favourite to signed-in visitors. ' +
+            'anmeldung = the menu shows sign-in or account; the page may ask { typ: "shell:anmeldung" } -> { angemeldet: true|false } (never who) and ' +
+            'open a sign-in card with shell:anfrage { faehigkeit: "anmeldung" }. Neither unlocks a browser function. See the KennelShell base dog guidance for the protocol. ' +
+            'On update_kennel, the array replaces the stored one; [] clears it.',
     },
 };
 

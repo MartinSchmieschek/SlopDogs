@@ -1,8 +1,16 @@
 // SlopDogs kennel list · script: api. The same-origin fetch wrapper (session cookie, JSON, the error shape
 // {status, error, error_description}) and K.API: me, list, favorite, create, remove, export, import. The list
 // call retries like the landing while the server wakes: 2/5/10/15 s on 5xx or network errors, up to 150 s.
+// A GET the head script already started (SlopdogsKennelsHeadStart, same path) is taken once instead of a new fetch.
 function kennelsApi(K) {
     var CFG = K.CFG;
+    function fetchOnce(path, init) {
+        var early = window.__kennelsEarly,
+            started = init.method === 'GET' && early && early[path];
+        if (!started) return fetch(path, init);
+        delete early[path];
+        return started;
+    }
     function call(path, opts) {
         var o = opts || {};
         var init = { method: o.method || 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } };
@@ -10,7 +18,7 @@ function kennelsApi(K) {
             init.headers['Content-Type'] = 'application/json';
             init.body = JSON.stringify(o.body);
         }
-        return fetch(path, init).then(
+        return fetchOnce(path, init).then(
             function (r) {
                 return r
                     .json()

@@ -3,6 +3,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import type { IAuthState, IUser } from '../models/user.model';
 import { apiAbsoluteUrl } from '../config/api-base';
+import { forgetDeviceMemory } from '../utils/device-memory';
 
 /**
  * Tracks the current user via /auth/me. With sign-in, that is the Google user of the cookie session
@@ -60,6 +61,10 @@ export class AuthService {
         } catch {
             // ignore — even if the request fails, drop the local state
         }
+        // The common sign-out routine (shell permissions and kennel list storage), so nobody signing in next inherits an "always" or
+        // the list of the one before. Only our own prefixes — no Clear-Site-Data, which would wipe other storage too and does not
+        // apply over plain http.
+        forgetDeviceMemory();
         this._user.set(null);
     }
 }

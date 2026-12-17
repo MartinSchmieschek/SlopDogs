@@ -1,8 +1,9 @@
 // Was die Shell (Plugin `shell`) ueber einen Kennel wissen darf und wessen Gemini-Key ein Token bezahlt.
 //
-// Die Shell-Route fragt: welche Faehigkeiten hat der Kennel angemeldet (`shellFaehigkeiten`), gehoert er dem Besucher, wie
-// heisst der Besitzer, und wer bezahlt das Gemini-Token? Nur wer den Kennel ausfuehren darf (canRun, wie bei /k/), bekommt
-// eine Auskunft — sonst null, damit die Shell nichts ueber private Kennels verraet.
+// Die Shell-Route fragt: welche Faehigkeiten hat der Kennel angemeldet (`shellFaehigkeiten`), wie heisst er, gehoert er dem
+// Besucher, darf er ihn bewerten, hat er ihn gemerkt, und wer bezahlt das Gemini-Token? Nur wer den Kennel ausfuehren darf
+// (canRun, wie bei /k/), bekommt eine Auskunft — sonst null, damit die Shell nichts ueber private Kennels verraet. Der Name des
+// Besitzers bleibt draussen.
 //
 // Gemini-Key (Reihenfolge, Entscheidung nur hier im Server, nie im Client):
 //   1. der eigene Key des angemeldeten Besuchers (Alias `gemini`), gleich welche Nutzung — er geht immer vor,
@@ -13,7 +14,12 @@
 //      jeder Versuch, der den Key holt) zaehlt als eine Besucher-Nutzung. Ist das Limit aufgebraucht: `besucher_limit_erreicht`.
 //   3. sonst keiner (`kein_key`).
 // Der Besitzer selbst nutzt nur seinen eigenen Key (Schritt 1). Dog-Code kommt an keinen dieser Schluessel (keys.fetch bleibt gesperrt).
-import { canRun, type AclEntity } from '../../mcp/auth/visibility';
+//
+// Eigen und sicher (Nira 5, B7): Gemini mit dem eigenen Key im eigenen Kennel startet in der Shell ohne Karte und bekommt die lange
+// Token-Laufzeit nur, wenn der Kennel samt seinen Dogs aus der eigenen, bestaetigten Hand des Besuchers stammt — dieselbe Regel wie
+// fuer die Google-Verbindung im Lauf (DogRunPolicy.verbindungsLueckeGrund). Die Regel rechnet der Aufrufer (`eigeneHand`).
+import { createHmac } from 'node:crypto';
+import { canRun, parseList, type AclEntity } from '../../mcp/auth/visibility';
 import { besucherTagVon, type KeyStoreService, type UserKeyRow } from '../KeyStoreService';
 import { ShellFaehigkeiten, type ShellFaehigkeit } from './ShellFaehigkeiten';
 
@@ -21,29 +27,82 @@ export const SHELL_GEMINI_ALIAS = 'gemini';
 /**
  * Harter Tagesdeckel fuer Gemini-Tokens aus einem Besitzer-Key, in der Summe des Tages (zaehlt auch Aufrufe der Dog-Laeufe mit): er gilt
  * auch dann, wenn der Besitzer "unbegrenzt" (0) oder mehr eingestellt hat. Die Zaehler stehen in der Datenbank, nicht im Prozess.
+ *
+ * Die Datenbank zaehlt je Token, nicht je Minute: ein Token aus dem Besitzer-Key lebt seit dogs-gemini 0.2.1 10 statt 5 Minuten.
+ * 100 × 10 min = 1000 min am Tag — dasselbe Budget wie vorher 200 × 5 min.
  */
-export const SHELL_GEMINI_TAGESDECKEL = 200;
+export const SHELL_GEMINI_TAGESDECKEL = 100;
 export const SHELL_GEMINI_DOMAINS: readonly string[] = ['generativelanguage.googleapis.com'];
+/** Laengster Anzeigename eines Kennels in der Shell-Leiste. */
+export const SHELL_NAME_MAX = 120;
+/** Ableitungskontext: aus dem Server-Geheimnis entsteht damit ein eigener Schluessel nur fuer die Marken der Shell. */
+export const SHELL_MARKEN_KONTEXT = 'slopdogs:shell-erlaubnis:v2';
+/** Versionsmarke im Erlaubnis-Schluessel: aendert sich die Bildung, fragt die Shell ueberall neu. */
+export const SHELL_ERLAUBNIS_VERSION = 'slopdogs-shell-erlaubnis-v2';
+/** Versionsmarke der Konto-Marke. */
+export const SHELL_KONTO_VERSION = 'slopdogs-shell-konto-v2';
+/** Der Besucher ohne Anmeldung in den Marken: ein eigener Bereich, den keine Nutzer-ID trifft. */
+const SHELL_ANONYM = '\u0001anonym';
 
 /** Die Teile eines Kennels, die die Auskunft liest. */
 export interface ShellKennelAnsicht extends AclEntity {
     id?: string;
     lineageId?: string;
+    /** Anzeigename des Kennels (Kopf). */
+    name?: unknown;
     shellFaehigkeiten?: unknown;
     besucherSchluesselVon?: string | null;
 }
+
+/** Darf der Besucher den Kennel bewerten? `anmelden` = anonym; `nein` = Besitzer oder Editor (wie KennelStatsService.raterOf). */
+export type ShellBewerten = 'ja' | 'anmelden' | 'nein';
 
 /** Wer das Gemini-Token bezahlt: du, der Besitzer (Besucher-Key), niemand (kein Key), oder erst nach Anmeldung. `limit` = Besitzer-Key heute aufgebraucht. */
 export type ShellGeminiZahlt = 'du' | 'besitzer' | 'keiner' | 'anmelden' | 'limit';
 
 export interface ShellKennelAuskunftDaten {
     readonly faehigkeiten: ShellFaehigkeit[];
+    /** Anzeigename des Kennels (getrimmt, gekappt); fehlt, wenn der Kennel keinen hat. */
+    readonly name?: string;
+    /**
+     * Opaker Schluessel, unter dem die Shell gemerkte Erlaubnisse im Browser ablegt (siehe ShellMarken.erlaubnis): er wechselt mit
+     * Lineage, Besitzer, angemeldeten Faehigkeiten, Editoren und Besucher. Fehlt ohne Server-Geheimnis — dann merkt die Shell nichts.
+     */
+    readonly erlaubnisSchluessel?: string;
+    /**
+     * Opake Marke des Besuchers, gleich fuer alle Kennels (anonym: eine eigene). Weicht sie von der gemerkten ab, raeumt die Shell
+     * alles Gemerkte weg (Kontowechsel, auch an- und abmelden). Fehlt ohne Server-Geheimnis.
+     */
+    readonly kontoMarke?: string;
     readonly besitz: 'eigen' | 'fremd';
     readonly angemeldet: boolean;
+    readonly bewerten: ShellBewerten;
+    /** Hat der angemeldete Besucher den Kennel gemerkt? Fehlt fuer anonyme Besucher und ohne Favoriten-Quelle. */
+    readonly favorit?: boolean;
     readonly geminiZahlt: ShellGeminiZahlt;
     /** Verbleibende Besucher-Nutzungen des Besitzer-Keys heute; null = unbegrenzt. Nur dem Besitzer selbst gezeigt, sonst fehlt es. */
     readonly geminiRest?: number | null;
+    /**
+     * B7: Gemini mit eigenem Key im eigenen Kennel, der samt Dogs aus der eigenen, bestaetigten Hand stammt (siehe Kopf). Nur dann
+     * startet die Shell Gemini ohne Karte; sonst (und bei jedem Fehler) false.
+     */
+    readonly eigenSicher: boolean;
 }
+
+/**
+ * Nira 6 (B-neu-2, C-neu-1): was die Shell-Seite bei einem Start ohne Karte und bei jeder Gemini-Token-Anfrage zeigt — die Konto-Marke
+ * und den Erlaubnis-Schluessel, mit denen sie geladen wurde (beide nur in ihrer Form, sonst fehlen sie), ob ohne Karte gestartet wird,
+ * und welche Faehigkeit.
+ */
+export interface ShellStartPruefung {
+    readonly konto?: string;
+    readonly erlaubnis?: string;
+    readonly ohneKarte: boolean;
+    readonly faehigkeit: string;
+}
+
+/** `konto_gewechselt`: die Marke passt nicht zur Sitzung. `karte_noetig`: ohne Karte nicht mehr gedeckt. */
+export type ShellStartUrteil = 'ok' | 'konto_gewechselt' | 'karte_noetig';
 
 export interface ShellSchluesselOk {
     readonly wert: string;
@@ -62,18 +121,105 @@ export interface ShellKennelAuskunftOptionen {
     kennel: (kennelId: string) => Promise<ShellKennelAnsicht | null>;
     keys?: ShellKeyQuelle;
     now?: () => Date;
+    /** Hat dieser Nutzer die Lineage gemerkt (Favorit)? Ohne (oder ohne `bewertbar`): kein `favorit` in der Auskunft. Ein Fehler zaehlt als false. */
+    favorit?: (lineageId: string, nutzerId: string) => Promise<boolean>;
     /** N4: so lange (ms) bleibt eine Auskunft je Kennel und Besucher im Speicher; 0 (Standard) = nie. Haelt Link-Wiederholer von der Datenbank fern. */
     merkeMs?: number;
+    /**
+     * Server-Geheimnis fuer die Marken (Erlaubnis-Schluessel, Konto-Marke). Es wird nur im Konstruktor zu einem eigenen Schluessel
+     * abgeleitet und nicht aufbewahrt. Ohne (oder leer): keine Marken, die Shell merkt nichts.
+     */
+    geheimnis?: string;
+    /**
+     * B7: stammt der Kennel samt seinen Dogs aus der eigenen, bestaetigten Hand dieses Nutzers (DogRunPolicy.verbindungsLueckeGrund
+     * === null mit ihm als Ausfuehrendem)? Ohne, bei Fehler oder anderem als true: nein.
+     */
+    eigeneHand?: (kennel: ShellKennelAnsicht, nutzerId: string) => Promise<boolean>;
+}
+
+/** Was in einen Erlaubnis-Schluessel eingeht. */
+export interface ShellErlaubnisTeile {
+    readonly lineage: string;
+    readonly besitzerId: string | null;
+    readonly faehigkeiten: readonly string[];
+    readonly editoren: readonly string[];
+    /** Nutzer-ID, null = anonym. */
+    readonly besucher: string | null;
+}
+
+/**
+ * Die Marken der Shell im Browser: HMAC-SHA256 mit einem Schluessel, der aus dem Server-Geheimnis abgeleitet ist (C1). Ohne das
+ * Geheimnis laesst sich aus einem Namen im localStorage weder Kennel noch Konto zurueckrechnen; ungesalzene Hashes oeffentlicher
+ * Werte (Lineage, ownerId) liessen sich dagegen offline durchprobieren. Die Trennung mit NUL haelt die Teile eindeutig.
+ */
+export class ShellMarken {
+    private readonly schluessel: Buffer;
+
+    private constructor(geheimnis: string) {
+        this.schluessel = createHmac('sha256', geheimnis).update(SHELL_MARKEN_KONTEXT).digest();
+    }
+
+    /** Die Marken zu diesem Geheimnis; null ohne oder mit leerem Geheimnis (ein leerer HMAC-Schluessel waere oeffentlich). */
+    static aus(geheimnis: string | undefined): ShellMarken | null {
+        return typeof geheimnis === 'string' && geheimnis.length > 0 ? new ShellMarken(geheimnis) : null;
+    }
+
+    /**
+     * Der Schluessel fuer gemerkte Erlaubnisse eines Kennels. Er bindet an:
+     *   - Besucher (A1): ein "Immer" gilt nur fuer das Konto, das es gegeben hat; anonym ist ein eigener Bereich.
+     *   - Lineage, Besitzer und angemeldete Faehigkeiten: ein anderer Kennel, ein neuer Besitzer oder eine neue Faehigkeit fragt neu.
+     *   - die Editor-Menge (C2, sortiert, ohne Doppelte): eine neue Hand im Kennel ist eine neue Frage — sie kann neuen Code
+     *     ausliefern, dem der Besucher nie zugestimmt hat.
+     * Eigene Code-Aenderungen des Besitzers fragen nicht neu (sonst fragte die Shell nach jedem Speichern): der Besucher hat dem
+     * Besitzer zugestimmt, die Verantwortung fuer dessen Code bleibt bei ihm. Als Rest bleiben Dogs fremder Autoren im Kennel, die
+     * ihren Code aendern koennen; fuer Gemini mit eigenem Key deckt das `eigenSicher` ab (fremde Dogs = Karte).
+     */
+    erlaubnis(t: ShellErlaubnisTeile): string {
+        const editoren = [...new Set(t.editoren)].sort();
+        return this.mac([
+            SHELL_ERLAUBNIS_VERSION,
+            t.lineage,
+            t.besitzerId ?? '',
+            t.faehigkeiten.join(','),
+            editoren.join(','),
+            t.besucher ?? SHELL_ANONYM,
+        ]);
+    }
+
+    /** Die Konto-Marke: je Besucher, gleich fuer alle Kennels (nur fuer den Kontowechsel im Browser), anonym eine eigene. */
+    konto(besucher: string | null): string {
+        return this.mac([SHELL_KONTO_VERSION, besucher ?? SHELL_ANONYM]);
+    }
+
+    private mac(teile: readonly string[]): string {
+        return createHmac('sha256', this.schluessel).update(teile.join('\u0000')).digest('base64url').slice(0, 32);
+    }
 }
 
 export class ShellKennelAuskunft {
     private static readonly MERKE_MAX = 200;
     private readonly gemerkt = new Map<string, { bis: number; antwort: Promise<ShellKennelAuskunftDaten | null> }>();
+    private readonly o: Omit<ShellKennelAuskunftOptionen, 'geheimnis'>;
+    private readonly marken: ShellMarken | null;
 
-    constructor(private readonly o: ShellKennelAuskunftOptionen) {}
+    constructor(optionen: ShellKennelAuskunftOptionen) {
+        // Das Geheimnis bleibt nicht in der Instanz: jeder Plugin-Host traegt die Auskunft, nur der abgeleitete Schluessel bleibt.
+        const { geheimnis, ...rest } = optionen;
+        this.o = rest;
+        this.marken = ShellMarken.aus(geheimnis);
+    }
 
     private static echterNutzer(id: string | null | undefined): string | null {
         return typeof id === 'string' && id.length > 0 && !id.includes(':') ? id : null;
+    }
+
+    private static besitzerVon(k: ShellKennelAnsicht): string | null {
+        return typeof k.ownerId === 'string' && k.ownerId ? k.ownerId : null;
+    }
+
+    /** Der Schluessel des Merk-Speichers — eine Bildung fuer `kennel` und `vergiss`. */
+    private static merkSchluessel(kennelId: string, nutzerIdRoh: string | null): string {
+        return JSON.stringify([kennelId, ShellKennelAuskunft.echterNutzer(nutzerIdRoh)]);
     }
 
     private jetzt(): Date {
@@ -94,7 +240,7 @@ export class ShellKennelAuskunft {
         const ms = this.o.merkeMs ?? 0;
         if (ms <= 0) return this.kennelOhneMerken(kennelId, nutzerIdRoh);
         const jetzt = this.jetzt().getTime();
-        const schluessel = JSON.stringify([kennelId, ShellKennelAuskunft.echterNutzer(nutzerIdRoh)]);
+        const schluessel = ShellKennelAuskunft.merkSchluessel(kennelId, nutzerIdRoh);
         const alt = this.gemerkt.get(schluessel);
         if (alt && alt.bis > jetzt) return alt.antwort;
         for (const [k, e] of this.gemerkt) if (e.bis <= jetzt) this.gemerkt.delete(k);
@@ -105,9 +251,16 @@ export class ShellKennelAuskunft {
         }
         const antwort = this.kennelOhneMerken(kennelId, nutzerIdRoh);
         this.gemerkt.set(schluessel, { bis: jetzt + ms, antwort });
-        // Ein Fehler wird nicht gemerkt.
-        antwort.catch(() => this.gemerkt.delete(schluessel));
+        // Ein Fehler wird nicht gemerkt (nur dieser Eintrag: ein neuerer unter demselben Schluessel bleibt).
+        antwort.catch(() => {
+            if (this.gemerkt.get(schluessel)?.antwort === antwort) this.gemerkt.delete(schluessel);
+        });
         return antwort;
+    }
+
+    /** C8: der Besucher hat etwas geaendert, das die Auskunft zeigt (Favorit) — seine gemerkte Auskunft fuer diese Lineage faellt weg. */
+    vergiss(lineageId: string, nutzerIdRoh: string | null): void {
+        this.gemerkt.delete(ShellKennelAuskunft.merkSchluessel(lineageId, nutzerIdRoh));
     }
 
     private async kennelOhneMerken(kennelId: string, nutzerIdRoh: string | null): Promise<ShellKennelAuskunftDaten | null> {
@@ -115,31 +268,95 @@ export class ShellKennelAuskunft {
         const k = await this.lies(kennelId, nutzerId);
         if (!k) return null;
         const faehigkeiten = ShellFaehigkeiten.vonKennel(k);
-        const besitzerId = typeof k.ownerId === 'string' && k.ownerId ? k.ownerId : null;
+        const besitzerId = ShellKennelAuskunft.besitzerVon(k);
         const eigen = nutzerId !== null && nutzerId === besitzerId;
+        const lineage = k.lineageId ?? k.id ?? kennelId;
         const gemini = faehigkeiten.includes('token:gemini') ? await this.geminiAnzeige(k, nutzerId, eigen) : { zahlt: 'keiner' as const };
+        const name = ShellKennelAuskunft.anzeigename(k.name);
+        // Favorit nur, wo das Menue ihn zeigt (`bewertbar`): sonst keine Abfrage.
+        const favorit = nutzerId !== null && faehigkeiten.includes('bewertbar') ? await this.istFavorit(lineage, nutzerId) : undefined;
+        const marken = this.marken
+            ? {
+                  erlaubnisSchluessel: this.marken.erlaubnis({
+                      lineage,
+                      besitzerId,
+                      faehigkeiten,
+                      editoren: parseList(k.editors),
+                      besucher: nutzerId,
+                  }),
+                  kontoMarke: this.marken.konto(nutzerId),
+              }
+            : {};
         return {
             faehigkeiten,
+            ...(name !== undefined ? { name } : {}),
+            ...marken,
             besitz: eigen ? 'eigen' : 'fremd',
             angemeldet: nutzerId !== null,
+            bewerten: ShellKennelAuskunft.bewerten(k, nutzerId, besitzerId),
+            ...(favorit !== undefined ? { favorit } : {}),
             geminiZahlt: gemini.zahlt,
             ...('rest' in gemini ? { geminiRest: gemini.rest } : {}),
+            eigenSicher: 'eigenSicher' in gemini && gemini.eigenSicher === true,
         };
+    }
+
+    /** Der Anzeigename: getrimmt, auf SHELL_NAME_MAX Zeichen gekappt (ohne halbes Ersatzpaar am Ende); leer = keiner. */
+    private static anzeigename(roh: unknown): string | undefined {
+        if (typeof roh !== 'string') return undefined;
+        // Steuer- und Richtungszeichen (Bidi) fallen weg: sie liessen den Namen in Karte und Menue anders aussehen, als er ist.
+        let name = roh
+            .replace(/[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/g, '')
+            .trim()
+            .slice(0, SHELL_NAME_MAX);
+        if (/[\uD800-\uDBFF]$/.test(name)) name = name.slice(0, -1);
+        name = name.trimEnd();
+        return name.length > 0 ? name : undefined;
+    }
+
+    /** Wie KennelStatsService.raterOf: anonym erst anmelden; Besitzer und Editoren bewerten ihren Kennel nie. */
+    private static bewerten(k: ShellKennelAnsicht, nutzerId: string | null, besitzerId: string | null): ShellBewerten {
+        if (nutzerId === null) return 'anmelden';
+        if (nutzerId === besitzerId || parseList(k.editors).includes(nutzerId)) return 'nein';
+        return 'ja';
+    }
+
+    private async istFavorit(lineage: string, nutzerId: string): Promise<boolean | undefined> {
+        if (!this.o.favorit) return undefined;
+        try {
+            return (await this.o.favorit(lineage, nutzerId)) === true;
+        } catch {
+            return false;
+        }
+    }
+
+    /** B7: die Regel der eigenen Hand (Option `eigeneHand`); ohne Option, bei Fehler oder anderem als true: false. */
+    private async ausEigenerHand(k: ShellKennelAnsicht, nutzerId: string): Promise<boolean> {
+        const eigeneHand = this.o.eigeneHand;
+        if (!eigeneHand) return false;
+        try {
+            return (await eigeneHand(k, nutzerId)) === true;
+        } catch {
+            return false;
+        }
     }
 
     private async geminiAnzeige(
         k: ShellKennelAnsicht,
         nutzerId: string | null,
         eigen: boolean,
-    ): Promise<{ zahlt: ShellGeminiZahlt; rest?: number | null }> {
+    ): Promise<{ zahlt: ShellGeminiZahlt; rest?: number | null; eigenSicher?: boolean }> {
         const keys = this.o.keys;
         if (!keys?.enabled) return { zahlt: 'keiner' };
         if (nutzerId && (await keys.eigenerFuerDog(nutzerId, SHELL_GEMINI_ALIAS, SHELL_GEMINI_DOMAINS))) {
-            // Der Besitzer sieht, wie viel seines Besucher-Keys heute noch frei ist; fremde Besucher nie.
-            const stand = eigen
-                ? await keys.besucherRest(nutzerId, SHELL_GEMINI_ALIAS, SHELL_GEMINI_DOMAINS, this.jetzt(), SHELL_GEMINI_TAGESDECKEL)
-                : null;
-            return stand && stand !== 'erreicht' ? { zahlt: 'du', rest: stand.rest } : { zahlt: 'du' };
+            if (!eigen) return { zahlt: 'du' };
+            // Der Besitzer sieht, wie viel seines Besucher-Keys heute noch frei ist; fremde Besucher nie. Eigen und sicher (B7) nur hier:
+            // angemeldet, eigener Key, eigener Kennel.
+            const [stand, eigenSicher] = await Promise.all([
+                keys.besucherRest(nutzerId, SHELL_GEMINI_ALIAS, SHELL_GEMINI_DOMAINS, this.jetzt(), SHELL_GEMINI_TAGESDECKEL),
+                this.ausEigenerHand(k, nutzerId),
+            ]);
+            return stand && stand !== 'erreicht' ? { zahlt: 'du', rest: stand.rest, eigenSicher } : { zahlt: 'du', eigenSicher };
         }
         const besitzer = this.besitzerFuerBesucher(k, nutzerId);
         const stand = besitzer
@@ -150,9 +367,66 @@ export class ShellKennelAuskunft {
         return { zahlt: nutzerId ? 'keiner' : 'anmelden' };
     }
 
+    /**
+     * B7 fuer das Plugin `gemini` (lange Token-Laufzeit mit eigenem Key): ist der Kennel (Kopf unter seiner Lineage-ID, mit
+     * `token:gemini`) der eigene des Nutzers und stammt er samt Dogs aus seiner eigenen, bestaetigten Hand? Immer frisch gerechnet,
+     * nie aus dem Merk-Speicher. Anonym, fremd, unbekannt oder bei jedem Fehler: false.
+     */
+    async geminiEigenSicher(kennelId: string, nutzerIdRoh: string | null): Promise<boolean> {
+        const nutzerId = ShellKennelAuskunft.echterNutzer(nutzerIdRoh);
+        if (!nutzerId) return false;
+        let k: ShellKennelAnsicht | null;
+        try {
+            k = await this.lies(kennelId, nutzerId);
+        } catch {
+            return false;
+        }
+        if (!k || !ShellFaehigkeiten.vonKennel(k).includes('token:gemini')) return false;
+        if (ShellKennelAuskunft.besitzerVon(k) !== nutzerId) return false;
+        return this.ausEigenerHand(k, nutzerId);
+    }
+
+    /**
+     * Nira 6: deckt der Server, was die Shell-Seite beim Laden erfuhr, noch? Immer frisch, nie aus dem Merk-Speicher.
+     *   - Konto (B-neu-2): eine gesendete Marke muss die des Nutzers dieser Sitzung sein (anonym die anonyme). Ein offener Tab nach
+     *     Abmelden, Sitzungsablauf oder Anmeldung eines anderen Kontos bekommt `konto_gewechselt` und baut ab.
+     *   - Ohne Karte (C-neu-1): der gesendete Erlaubnis-Schluessel muss der jetzige sein (Lineage, Besitzer, Faehigkeiten, Editoren,
+     *     Besucher). Gemini mit eigenem Key braucht dazu den eigenen Kennel aus eigener, bestaetigter Hand (wie `eigenSicher`). Ohne
+     *     Marken (kein Server-Geheimnis) gibt es nichts Gemerktes: nur Gemini mit eigenem Key im eigenen, sicheren Kennel.
+     * Wirft, wenn der Kopf nicht lesbar ist; die Plugins werten das als `karte_noetig`.
+     */
+    async startPruefen(kennelId: string, nutzerIdRoh: string | null, p: ShellStartPruefung): Promise<ShellStartUrteil> {
+        const nutzerId = ShellKennelAuskunft.echterNutzer(nutzerIdRoh);
+        if (this.marken && p.konto !== undefined && p.konto !== this.marken.konto(nutzerId)) return 'konto_gewechselt';
+        if (!p.ohneKarte) return 'ok';
+        const k = await this.lies(kennelId, nutzerId);
+        if (!k) return 'karte_noetig';
+        const faehigkeiten = ShellFaehigkeiten.vonKennel(k);
+        if (!faehigkeiten.some((f) => f === p.faehigkeit)) return 'karte_noetig';
+        const besitzerId = ShellKennelAuskunft.besitzerVon(k);
+        const jetzt = this.marken?.erlaubnis({
+            lineage: k.lineageId ?? k.id ?? kennelId,
+            besitzerId,
+            faehigkeiten,
+            editoren: parseList(k.editors),
+            besucher: nutzerId,
+        });
+        const schluesselGilt = jetzt !== undefined && p.erlaubnis === jetzt;
+        if (p.faehigkeit === 'token:gemini' && nutzerId && (await this.hatEigenenGeminiKey(nutzerId))) {
+            if (this.marken && !schluesselGilt) return 'karte_noetig';
+            return besitzerId === nutzerId && (await this.ausEigenerHand(k, nutzerId)) ? 'ok' : 'karte_noetig';
+        }
+        return schluesselGilt ? 'ok' : 'karte_noetig';
+    }
+
+    private async hatEigenenGeminiKey(nutzerId: string): Promise<boolean> {
+        const keys = this.o.keys;
+        return !!keys?.enabled && !!(await keys.eigenerFuerDog(nutzerId, SHELL_GEMINI_ALIAS, SHELL_GEMINI_DOMAINS));
+    }
+
     /** Der Besitzer, dessen Besucher-Key hier gelten darf (Kennel bestaetigt, Besucher ist nicht er selbst), sonst null. */
     private besitzerFuerBesucher(k: ShellKennelAnsicht, nutzerId: string | null): string | null {
-        const besitzer = typeof k.ownerId === 'string' && k.ownerId ? k.ownerId : null;
+        const besitzer = ShellKennelAuskunft.besitzerVon(k);
         return besitzer && besitzer !== nutzerId && k.besucherSchluesselVon === besitzer ? besitzer : null;
     }
 

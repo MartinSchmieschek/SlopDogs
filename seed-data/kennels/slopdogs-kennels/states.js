@@ -1,6 +1,14 @@
 // SlopDogs kennel list · states. HTML of the sign-in hint, the error banner (its text opens the void cinema, as
 // sd-banner does), and the stage: the list, the skeleton slot, the veil with the tape deck (the left hub is the
 // iris), the empty slot, the sentinel for paging, the status line and the version line (SlopdogsKennelsScriptVersion).
+// The skeleton is in the HTML from the start (SlopdogsKennelsRowTemplate's skeleton row, eight times), so a first
+// visit shows it before the script runs.
+var skel = '';
+for (var i = 0; i < 8; i++)
+    skel +=
+        '<div class="skel-row"><span></span><span><i class="sd-skel a" style="width:' +
+        (30 + ((i * 17) % 35)) +
+        '%"></i><i class="sd-skel b"></i></span></div>';
 var deck =
     '<svg viewBox="0 0 96 56" width="96" height="56" aria-hidden="true">' +
     '<rect x="1" y="1" width="94" height="54" fill="var(--paper-2)" stroke="var(--ink)" stroke-width="2"/>' +
@@ -23,7 +31,7 @@ return [
     '<span class="a"><button type="button" class="sd-btn sd-btn--sm" data-act="retry">Retry</button></span></div>',
     '<div class="stage" id="stage">',
     '<div class="list" id="list" role="list" aria-label="Kennels" aria-busy="false"></div>',
-    '<div id="skeleton" aria-hidden="true" hidden></div>',
+    '<div id="skeleton" aria-hidden="true">' + skel + '</div>',
     '<div class="veil" id="veil" role="status" aria-live="polite" hidden>',
     '<div class="deck">' + deck + iris + '</div>',
     '<p class="head"><span class="lbl">Waking the kennel</span><span class="timer" id="veil-clock">0:03</span></p>',
