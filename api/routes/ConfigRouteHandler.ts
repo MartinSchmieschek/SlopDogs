@@ -45,6 +45,7 @@ import { BesucherSchreibenSchalter } from '../../services/schreiben/BesucherSchr
 import { KennelOrdnerSchalter } from '../../services/schreiben/KennelOrdnerSchalter';
 import { API_ROUTE } from './routeTable';
 import { KennelAusgabe } from '../../services/KennelAusgabe';
+import type { KennelListIch } from '../../server-app/KennelListIch';
 
 /**
  * Returns true when the request has a logged-in user OR is in super-user dev mode.
@@ -120,6 +121,8 @@ export class ConfigRouteHandler {
     /** Kennel-Liste per Datenbank: GET /api/kennels fragt SQL (Rechte, Filter, Seite, Anzahl), nicht den ganzen Bestand. */
     private kennelListe?: KennelListe;
 
+    private kennelListIch?: KennelListIch;
+
     /** Spur K: Seed-Kennels loeschen samt ihrer unbenutzten Dogs, mit Vorschau. Ohne: wie jeder Kennel. */
     private seededDelete?: SeededKennelDelete;
 
@@ -137,6 +140,11 @@ export class ConfigRouteHandler {
         this.dogStats = dogStats;
         this.kennelFavorites = kennelFavorites;
         this.kennelListe = kennelListe;
+    }
+
+    /** Wer fragt, und seine eigene Liste: `ich` und `ichListe` im Umschlag von GET /api/kennels (KennelListIch). */
+    useKennelListIch(ich: KennelListIch): void {
+        this.kennelListIch = ich;
     }
 
     /** Spur K: nach dem Montieren der Seiten (createHttpApplication) — Loeschen der Seed-Kennels mit Nutzungspruefung. */
@@ -278,7 +286,11 @@ export class ConfigRouteHandler {
             // Kennels: Rechte, Suche, Filter, Sortierung, Seite und total in SQL (services/KennelListe.ts). Der Umschlag
             // bleibt der von ListQuery; die Eintraege sind schlank (ohne task, nodes, edges, defaultBody).
             if (subpath === 'kennels' && this.kennelListe) {
-                res.status(200).json(await this.kennelListe.rest(ListQuery.from(req.query), req.ctx));
+                const [envelope, ich] = await Promise.all([
+                    this.kennelListe.rest(ListQuery.from(req.query), req.ctx),
+                    this.kennelListIch ? this.kennelListIch.of(req.ctx) : null,
+                ]);
+                res.status(200).json(ich ? { ...envelope, ...ich } : envelope);
                 return;
             }
 

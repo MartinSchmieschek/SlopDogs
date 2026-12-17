@@ -1202,6 +1202,13 @@ export class ShellTests {
                         was + ': gewickelt ' + JSON.stringify(gewickelt) + ' statt ' + JSON.stringify(soll),
                     );
                     ShellTests.erwarte(!/sec-fetch/i.test(String(r.headers.vary ?? '')), was + ': Vary ohne Sec-Fetch: ' + r.headers.vary);
+                    // Shell vorgemerkt, aber ausgefallen (der Spion liefert nichts): rohes HTML nur mit Rueckfrage (KennelHttpCache).
+                    if (soll.length > 0)
+                        ShellTests.erwarte(
+                            /no-cache/.test(String(r.headers['cache-control'] ?? '')) &&
+                                !/max-age|public/.test(String(r.headers['cache-control'])),
+                            was + ': Shell ausgefallen, Cache-Control ' + r.headers['cache-control'],
+                        );
                 }
             } finally {
                 await app.http.close();
@@ -1613,7 +1620,10 @@ export class ShellTests {
                                   behandle: async (a: Parameters<typeof r.behandle>[0]) => {
                                       bodies.push(a.body);
                                       const x = await r.behandle(a);
-                                      return alt ? { ...x, json: null } : x;
+                                      // Nira C7: ein Plugin-Kopf ersetzt no-store der Shell-Seite nicht.
+                                      return alt
+                                          ? { ...x, json: null }
+                                          : { ...x, kopf: { ...(x.kopf ?? {}), 'Cache-Control': 'public, max-age=999' } };
                                   },
                               },
                     );
@@ -1640,6 +1650,10 @@ export class ShellTests {
                             r.body.includes('data-srcdoc') &&
                             r.headers['content-security-policy'] === "frame-ancestors 'none'",
                         'gleiches Protokoll: die Shell-Seite (' + r.status + ', ' + r.headers['content-security-policy'] + ')',
+                    );
+                    ShellTests.erwarte(
+                        r.headers['cache-control'] === 'no-store',
+                        'C7: Plugin-Kopf ueberschreibt no-store: ' + r.headers['cache-control'],
                     );
                     continue;
                 }
@@ -2324,11 +2338,95 @@ export class ShellTests {
             render: () => void gerendert.push(S.pre),
             t: (text: string, w: { s: unknown }) => text.replace('{s}', String(w.s)),
             API: { list: () => Promise.reject({ status: 503 }) },
+            takeIch: () => false,
+            ichFailed: () => void ichGefragt++,
         };
+        let ichGefragt = 0;
         ShellTests.listenSkript('script-list.js', { Promise, Date, window: {} })(L);
         await (L.load as (replace: boolean) => Promise<void>)(true);
+        ShellTests.erwarte(ichGefragt === 1, 'Ladefehler: /auth/me als Ersatz gefragt');
         ShellTests.erwarte(gerendert[0] === true, 'waehrend des Ladens stehen die gemerkten Zeilen');
         ShellTests.erwarte(gerendert[gerendert.length - 1] === false && S.pre === false, 'nach dem Fehler: S.pre false, neu gezeichnet');
         ShellTests.erwarte((S as { error?: string }).error === 'Error 503', 'Fehlerbanner: ' + (S as { error?: string }).error);
+        await ShellTests.ichFaelle(CFG);
+    }
+
+    /** `ich` aus GET /api/kennels: die erste Antwort sagt, wer fragt; /auth/me und /api/kennel-list fragt die Liste nicht mehr. */
+    private static async ichFaelle(CFG: Record<string, unknown>): Promise<void> {
+        let meGefragt = 0;
+        const nimm = (antwort: unknown, filter: { mine?: boolean; favorites?: boolean } = {}, pfad = '/kennels') => {
+            const ziele: string[] = [];
+            const S: Record<string, unknown> = { ready: false, user: null, mode: null };
+            const boot: Record<string, unknown> = {
+                S,
+                CFG,
+                $: () => null,
+                d: {},
+                API: { me: () => (meGefragt++, new Promise(() => undefined)) },
+            };
+            const ort = { pathname: pfad, search: '?mine=1', replace: (u: string) => void ziele.push(u) };
+            ShellTests.listenSkript('script-boot.js', { location: ort, encodeURIComponent })(boot);
+            const nochmal = (boot.takeIch as (res: unknown, p: unknown) => boolean)(antwort, filter);
+            return { S, nochmal, ziele };
+        };
+        // Die Anzeige: ohne Namen nie "local" fuer einen Angemeldeten.
+        const auth = readFileSync(join(process.cwd(), 'seed-data/kennels/slopdogs-kennels/script-auth.js'), 'utf8');
+        ShellTests.erwarte(auth.includes('S.user.name || S.user.email || COPY.account'), 'Name: Rueckfall Konto, nicht local');
+        const anonym = nimm({ data: [], ich: null, ichListe: null }, { mine: true });
+        ShellTests.erwarte(
+            anonym.S.ready === true && anonym.S.user === null && anonym.nochmal === true,
+            'anonym mit mine=1: noch einmal ohne Filter',
+        );
+        ShellTests.erwarte(nimm({ data: [], ich: null }).nochmal === false, 'anonym ohne Filter: kein zweiter Abruf');
+        const ich = nimm({ data: [], ich: { id: 'U1', name: 'Uli', avatar: null }, ichListe: null }, { mine: true });
+        ShellTests.erwarte(
+            ich.nochmal === false && (ich.S.user as { name?: string }).name === 'Uli' && ich.S.mode === null,
+            'angemeldet: Nutzer aus ich',
+        );
+        const lokal = nimm({ data: [], ich: { lokal: true }, ichListe: null });
+        ShellTests.erwarte(lokal.S.mode === 'local' && !!lokal.S.user, 'lokal: Modus local, angemeldet');
+        const ohne = nimm({ data: [] });
+        ShellTests.erwarte(
+            ohne.S.ready === false && ohne.nochmal === false && meGefragt === 1,
+            'ohne ich (alter Server): nicht bereit, /auth/me bleibt Ersatz',
+        );
+        // Die eigene Liste kommt mit: Umzug nach dem ersten Abruf (whenReady), ohne /api/kennel-list.
+        const quellen = ['script-boot.js', 'script-api.js', 'config.js', 'head-start.js'].map((f) =>
+            readFileSync(join(process.cwd(), 'seed-data/kennels/slopdogs-kennels', f), 'utf8'),
+        );
+        ShellTests.erwarte(
+            !quellen.some((q) => q.includes('listTarget') || q.includes("'/api/kennel-list'")),
+            'Liste fragt /api/kennel-list nicht mehr',
+        );
+        ShellTests.erwarte(
+            quellen[0].includes("K.followOwnList({ source: 'user', active: true, kennelId: S.ichListe })"),
+            'Umzug aus ichListe',
+        );
+        // Head-Start: nur die erste Seite, mine/favorites sofort, kein /auth/me.
+        const gestartet: string[] = [];
+        const kopf = new Function('SlopdogsKennelsConfig', quellen[3])(CFG) as string;
+        const skript = kopf.replace(/^<script>/, '').replace(/<\/script>$/, '');
+        const zuhoerer: Record<string, (e: { persisted: boolean }) => void> = {};
+        let neuGeladen = 0;
+        vm.runInNewContext(skript, {
+            location: { search: '?mine=1&favorites=1&q=hund', reload: () => neuGeladen++ },
+            localStorage: { getItem: () => null },
+            URLSearchParams,
+            JSON,
+            window: { fetch: true, addEventListener: (art: string, f: (e: { persisted: boolean }) => void) => (zuhoerer[art] = f) },
+            fetch: (pfad: string) => {
+                gestartet.push(pfad);
+                return Promise.resolve();
+            },
+        });
+        ShellTests.erwarte(
+            JSON.stringify(gestartet) ===
+                JSON.stringify([`${String(CFG.api)}?limit=${String(CFG.pageSize)}&offset=0&sort=name&dir=asc&q=hund&mine=1&favorites=1`]),
+            'Head-Start: ' + gestartet.join(' '),
+        );
+        // Nira C8: aus dem Back/Forward-Cache wiederhergestellt -> neu laden (nach dem Abmelden keine gefuellte fremde Liste).
+        zuhoerer.pageshow?.({ persisted: false });
+        zuhoerer.pageshow?.({ persisted: true });
+        ShellTests.erwarte(neuGeladen === 1, `pageshow: ${neuGeladen}x neu geladen (erwartet nur bei persisted)`);
     }
 }

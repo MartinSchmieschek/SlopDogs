@@ -1,6 +1,6 @@
 // SlopDogs kennel list · shell. Top bar (emblem, sides, search, auth slot), chapter band, tool row with the sort
 // and filter groups, banners. Phone rules live in SlopdogsKennelsStyleShellPhone. The sign-in hint floats at the bottom
-// (fixed, fades and rises in) and never pushes the list: it shows only after /auth/me, when rows may already stand;
+// (fixed, fades and rises in) and never pushes the list: it shows only once the first list answer says who asks, when rows may already stand;
 // while it shows, the page gets room below its last row (html.hint-on), so it covers no row you have to tap.
 return [
     '.bar{position:sticky;top:0;z-index:calc(var(--z-sticky) + 2);display:flex;align-items:center;gap:var(--s3);',

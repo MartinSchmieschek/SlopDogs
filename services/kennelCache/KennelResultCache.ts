@@ -11,7 +11,7 @@ import { createHash } from 'crypto';
 import type { IKennelConfig } from '@martinschmieschek/slopdogs-core/runtime';
 import { isRuntimeLogVerbose } from '@martinschmieschek/slopdogs-core/runtime';
 import type { AuthCtx } from '../../mcp/auth/middleware';
-import { canRead, effectiveVisibility, type AclEntity } from '../../mcp/auth/visibility';
+import { accessOf, canRead, effectiveVisibility, type AclEntity } from '../../mcp/auth/visibility';
 import { positiveIntFromEnv } from '../../server-app/runAdmission';
 import { KeyRunState } from '../keysCapability';
 import { LeadOutcome } from '../LeadOutcome';
@@ -21,14 +21,16 @@ import type { KennelFingerprint, KennelFingerprints } from './KennelFingerprint'
 import { KennelRunTrace } from './KennelRunTrace';
 import type { CachedContentKind, IKennelResultStore, KennelResultEntry } from './KennelResultStore';
 import type { ResultCacheTtl } from './ResultCacheTtl';
+import type { KennelHttpCacheBasis } from './KennelHttpCache';
 
 /** Der Scope eines Eintrags (D2): `anon` geteilt, `user:<id>` je Nutzer, `super` der Dev-Super-User, `landing` die Startseiten. */
 export type ResultCacheScope = string;
 
+/** `http`: was die HTTP-Regel (KennelHttpCache) braucht; fehlt es (Cache aus oder Fehler), gilt die Ausgabe als privat. */
 export type CacheLookup =
-    | { state: 'off'; reason: string }
-    | { state: 'hit'; entry: KennelResultEntry; ageSec: number }
-    | { state: 'miss' | 'bypass'; ticket: CacheTicket };
+    | { state: 'off'; reason: string; http?: KennelHttpCacheBasis }
+    | { state: 'hit'; entry: KennelResultEntry; ageSec: number; http?: KennelHttpCacheBasis }
+    | { state: 'miss' | 'bypass'; ticket: CacheTicket; http?: KennelHttpCacheBasis };
 
 export interface CacheLookupInput {
     config: IKennelConfig;
@@ -134,28 +136,34 @@ export class KennelResultCache {
     async lookup(input: CacheLookupInput): Promise<CacheLookup> {
         const fingerprint = await this.fingerprints.of(input.config);
         const landing = input.landing ?? null;
+        const scope = landing ? KennelResultCache.LANDING_SCOPE : KennelResultCache.scopeFor(input.config, fingerprint, input.ctx);
+        // Geteilt fuer HTTP nur, was auch ein Anonymer sehen darf (sonst haengt schon der Zugang am Nutzer).
+        const shared =
+            (scope === 'anon' || scope === KennelResultCache.LANDING_SCOPE) &&
+            accessOf(input.config as unknown as AclEntity, { user: null, isSuperUser: false }) !== 'none';
         if (!landing) {
             const off = KennelResultCache.offReason(fingerprint);
-            if (off) return { state: 'off', reason: off };
+            if (off)
+                return { state: 'off', reason: off, http: { ttl: fingerprint.ttl, klasse: fingerprint.classification.klasse, shared } };
         }
-        const scope = landing ? KennelResultCache.LANDING_SCOPE : KennelResultCache.scopeFor(input.config, fingerprint, input.ctx);
         if (!scope) return { state: 'off', reason: 'no shared or personal scope for this caller' };
         const key = KennelResultCache.keyOf(input.config, fingerprint, scope, input.query, input.body);
         const lineageId = KennelResultCache.lineageOf(input.config);
         const policy: CachePolicy = landing
             ? { ttl: KennelResultCache.landingTtlOf(fingerprint, landing.fallbackTtl), relaxed: true }
             : { ttl: fingerprint.ttl, relaxed: false };
+        const http: KennelHttpCacheBasis = { ttl: policy.ttl, klasse: fingerprint.classification.klasse, shared };
 
-        if (input.bypass) return { state: 'bypass', ticket: this.lead(key, lineageId, scope, fingerprint, policy) };
+        if (input.bypass) return { state: 'bypass', ticket: this.lead(key, lineageId, scope, fingerprint, policy), http };
 
         const stored = await this.readValid(key);
-        if (stored) return this.hit(stored);
+        if (stored) return { ...this.hit(stored), http };
         const running = this.inflight.get(key);
         if (running) {
-            const shared = await running;
-            if (shared) return this.hit(shared);
+            const result = await running;
+            if (result) return { ...this.hit(result), http };
         }
-        return { state: 'miss', ticket: this.lead(key, lineageId, scope, fingerprint, policy) };
+        return { state: 'miss', ticket: this.lead(key, lineageId, scope, fingerprint, policy), http };
     }
 
     /** Ein Kennel ist geloescht: seine Eintraege gehen mit. */
@@ -287,6 +295,15 @@ export class KennelResultCache {
     }
 
     /** Das Tor (D4, Plan 2.3): null = ablegen, sonst der Grund (und ob er eine Herabstufung ist). */
+    /**
+     * Ein Lauf, den der Cache nie ablegen wuerde, weil er nicht der gewoehnliche ist (ohne Spur, ein Dog nicht ok, z. B. der
+     * Speicher-Waechter, Mimics gespeichert): auch der Browser haelt ihn nicht ohne Rueckfrage (KennelHttpCache).
+     */
+    static unsteadyRun(waves: Waves): boolean {
+        const trace = KennelRunTrace.of(waves);
+        return !trace || !trace.allDogsOk || trace.mimicsChanged;
+    }
+
     private gateRefusal(ticket: CacheTicket, waves: Waves, leadRef: string | undefined): { reason: string; downgrade: boolean } | null {
         const trace = KennelRunTrace.of(waves);
         if (!trace) return { reason: 'run without trace', downgrade: false };
@@ -345,7 +362,10 @@ export class KennelResultCache {
             if (expiresAt !== null) entry.expiresAt = expiresAt;
             void this.store.touch(entry.key, now, expiresAt).catch(() => undefined);
         }
-        return { state: 'hit', entry, ageSec: Math.max(0, Math.floor((now - entry.createdAt) / 1000)) };
+        // Ohne gueltiges createdAt (Altbestand, kaputte Meta) ist das Alter unbekannt: NaN, der Browser fragt dann immer nach.
+        const ageSec =
+            Number.isFinite(entry.createdAt) && entry.createdAt > 0 ? Math.max(0, Math.floor((now - entry.createdAt) / 1000)) : Number.NaN;
+        return { state: 'hit', entry, ageSec };
     }
 
     private pruneIfDue(now: number): void {

@@ -26,6 +26,8 @@ import { KennelCallCounter, utcDay } from '../../services/KennelCallCounter';
 import type { IKennelStatsStore } from '../../store/IKennelStatsStore';
 import { KennelFingerprints } from '../../services/kennelCache/KennelFingerprint';
 import { KennelResultCache } from '../../services/kennelCache/KennelResultCache';
+import { KennelHttpCache } from '../../services/kennelCache/KennelHttpCache';
+import { ResultCacheTtl } from '../../services/kennelCache/ResultCacheTtl';
 import type { IKennelResultStore, KennelResultEntry } from '../../services/kennelCache/KennelResultStore';
 import type { IKennelConfig } from '@martinschmieschek/slopdogs-core/runtime';
 import { MiniHttp, type MiniReply } from './miniHttp';
@@ -132,6 +134,15 @@ export class KennelResultCacheTests {
     static readonly LANDING = 'startup-rc-landing';
     static readonly ADVICE = 'startup-rc-advice';
     static readonly HIDDEN_OWNED = 'startup-rc-hidden-owned';
+    static readonly HTTP_PURE = 'startup-rc-http-pure';
+    static readonly HTTP_INFINITE = 'startup-rc-http-infinite';
+    static readonly HTTP_NO_TTL = 'startup-rc-http-nottl';
+    static readonly HTTP_VOLATILE = 'startup-rc-http-volatile';
+    static readonly HTTP_PERSONAL = 'startup-rc-http-personal';
+    static readonly HTTP_PRIVATE = 'startup-rc-http-private';
+    static readonly HTTP_FOREIGN = 'startup-rc-http-foreign';
+    static readonly HTTP_HIDDEN = 'startup-rc-http-hidden';
+    static readonly HTTP_FAILING = 'startup-rc-http-failing';
     private static readonly ALL = [
         KennelResultCacheTests.PURE,
         KennelResultCacheTests.NO_TTL,
@@ -149,6 +160,15 @@ export class KennelResultCacheTests {
         KennelResultCacheTests.LANDING,
         KennelResultCacheTests.ADVICE,
         KennelResultCacheTests.HIDDEN_OWNED,
+        KennelResultCacheTests.HTTP_PURE,
+        KennelResultCacheTests.HTTP_INFINITE,
+        KennelResultCacheTests.HTTP_NO_TTL,
+        KennelResultCacheTests.HTTP_VOLATILE,
+        KennelResultCacheTests.HTTP_PERSONAL,
+        KennelResultCacheTests.HTTP_PRIVATE,
+        KennelResultCacheTests.HTTP_FOREIGN,
+        KennelResultCacheTests.HTTP_HIDDEN,
+        KennelResultCacheTests.HTTP_FAILING,
     ];
     private static readonly OWNER = 'URO';
 
@@ -195,6 +215,10 @@ export class KennelResultCacheTests {
                 'Ergebnis-Cache P4: Landing im Scope landing, Auskunft REST (READ, Besitzer-Hinweis), Herabstufung in get_kennel',
                 () => this.p4Cases(kennels),
             );
+            await this.check(
+                'HTTP-Cache (KennelHttpCache): Cache-Control je Klasse, TTL, Scope, Eingabe und Lauf; /kennels auf demselben Weg',
+                () => this.httpCases(kennels),
+            );
         } finally {
             for (const id of KennelResultCacheTests.ALL) await this.store.deleteLineage(id).catch(() => 0);
             await kennels.cleanup();
@@ -236,7 +260,12 @@ export class KennelResultCacheTests {
             KennelResultCacheTests.expect(second, 200, 'hit', 'zweiter Aufruf');
             if (rig.ran() !== 1) throw new Error(`Treffer ist gelaufen (${rig.ran()})`);
             if (second.body !== first.body) throw new Error('Treffer liefert anderen Rumpf');
-            if (!/^\d+$/.test(String(second.headers.age ?? ''))) throw new Error(`Age fehlt: ${String(second.headers.age)}`);
+            // Das Alter eines Treffers: immer in X-SlopDogs-Cache-Age; `Age` nur ohne max-age (Nira C2).
+            if (!/^\d+$/.test(String(second.headers['x-slopdogs-cache-age'] ?? '')))
+                throw new Error(`X-SlopDogs-Cache-Age fehlt: ${String(second.headers['x-slopdogs-cache-age'])}`);
+            const mitFrische = /max-age/.test(String(second.headers['cache-control'] ?? ''));
+            if (mitFrische ? second.headers.age !== undefined : !/^\d+$/.test(String(second.headers.age ?? '')))
+                throw new Error(`Age ${String(second.headers.age)} bei ${String(second.headers['cache-control'])}`);
             if (!String(second.headers['content-type']).includes('text/html'))
                 throw new Error(`Art verloren: ${second.headers['content-type']}`);
 
@@ -643,6 +672,180 @@ export class KennelResultCacheTests {
             ...(gates ? { runGates: gates } : {}),
         });
         return new CacheRig(handler, this.store, counter);
+    }
+
+    // --- 8. HTTP-Cache (KennelHttpCache) ---
+
+    private async httpCases(kennels: TestKennels): Promise<void> {
+        const T = KennelResultCacheTests;
+        const rig = this.rig();
+        const owner = T.OWNER;
+        const pure = await kennels.codeDog('RcHttpPure', 'return "<p>rein</p>";');
+        await kennels.kennel({
+            id: T.HTTP_PURE,
+            dogIds: [pure.lineageId],
+            visibility: 'public',
+            ownerId: owner,
+            editors: ['URE'],
+            resultCacheTtl: 120,
+        });
+        const json = await kennels.codeDog('RcHttpJson', 'return { a: 1 };');
+        await kennels.kennel({
+            id: T.HTTP_INFINITE,
+            dogIds: [json.lineageId],
+            visibility: 'public',
+            ownerId: null,
+            resultCacheTtl: 'unendlich',
+        });
+        await kennels.kennel({ id: T.HTTP_NO_TTL, dogIds: [pure.lineageId], visibility: 'public', ownerId: null });
+        const clock = await kennels.codeDog('RcHttpClock', 'return "<p>" + Date.now() + "</p>";');
+        await kennels.kennel({ id: T.HTTP_VOLATILE, dogIds: [clock.lineageId], visibility: 'public', ownerId: null, resultCacheTtl: 60 });
+        const personal = await kennels.codeDog('RcHttpPersonal', 'return (await jsonStore.get("rc-http")) ?? "leer";');
+        await kennels.kennel({
+            id: T.HTTP_PERSONAL,
+            dogIds: [personal.lineageId],
+            visibility: 'public',
+            ownerId: owner,
+            resultCacheTtl: 60,
+        });
+        await kennels.kennel({ id: T.HTTP_PRIVATE, dogIds: [pure.lineageId], visibility: 'private', ownerId: owner, resultCacheTtl: 60 });
+        const secret = await kennels.codeDog('RcHttpForeign', 'return "<p>y</p>";', { visibility: 'private', ownerId: owner });
+        await kennels.kennel({ id: T.HTTP_FOREIGN, dogIds: [secret.lineageId], visibility: 'public', ownerId: owner, resultCacheTtl: 60 });
+        const hidden = await kennels.codeDog(
+            'RcHttpHidden',
+            'const s = globalThis["json" + "Store"]; return String(await s.has("rc-http"));',
+        );
+        await kennels.kennel({ id: T.HTTP_HIDDEN, dogIds: [hidden.lineageId], visibility: 'public', ownerId: null, resultCacheTtl: 600 });
+
+        const okLead = await kennels.codeDog('RcHttpOkLead', 'return "<p>ok</p>";');
+        const broken = await kennels.codeDog('RcHttpBroken', 'throw new Error("kaputt");');
+        await kennels.kennel({
+            id: T.HTTP_FAILING,
+            dogIds: [okLead.lineageId, broken.lineageId],
+            visibility: 'public',
+            ownerId: null,
+            resultCacheTtl: 600,
+        });
+        const REVALIDATE = KennelHttpCache.REVALIDATE;
+        const NO_STORE = KennelHttpCache.NO_STORE;
+        const as = (userId?: string, more: Record<string, string> = {}): Record<string, string> =>
+            userId ? { [MiniHttp.USER]: userId, ...more } : more;
+        const server = await MiniHttp.start(rig.app);
+        try {
+            const expectCc = async (
+                label: string,
+                method: string,
+                path: string,
+                want: string | null,
+                headers: Record<string, string> = {},
+                body?: unknown,
+            ) => {
+                const reply = await server.request(method, path, headers, body);
+                const got = reply.headers['cache-control'];
+                if (want === null ? got !== undefined && /\b(public|max-age)\b/.test(String(got)) : got !== want)
+                    throw new Error(`${label}: ${reply.status} Cache-Control=${String(got)} (erwartet ${want ?? 'nichts Cachebares'})`);
+                if (/\bpublic\b/.test(String(got ?? ''))) throw new Error(`${label}: public (Nira C1: nur der Browser haelt)`);
+                if (got !== undefined && !/\b(private|no-store)\b/.test(String(got)))
+                    throw new Error(`${label}: ohne private (Nira C1): ${String(got)}`);
+                // Nira C2: mit max-age nie `Age` (der Browser zoege es ab); das Alter eines Treffers steht in X-SlopDogs-Cache-Age.
+                if (/max-age/.test(String(got ?? '')) && reply.headers.age !== undefined)
+                    throw new Error(`${label}: Age ${String(reply.headers.age)} neben max-age`);
+                if (want !== null && !/cookie/i.test(String(reply.headers.vary ?? '')))
+                    throw new Error(`${label}: Vary=${String(reply.headers.vary)}`);
+                return reply;
+            };
+            const pureCc = 'private, max-age=120, stale-while-revalidate=120';
+            // rein, TTL n: Lauf und Treffer gleich; ein Angemeldeter ohne fremde Dogs teilt den Scope, also auch public.
+            await expectCc('rein 120 s, Lauf', 'GET', `/k/${T.HTTP_PURE}`, pureCc);
+            await expectCc('rein 120 s, Treffer', 'GET', `/k/${T.HTTP_PURE}`, pureCc);
+            await expectCc(
+                'rein 120 s, ?version=',
+                'GET',
+                `/k/${T.HTTP_PURE}?version=${encodeURIComponent((await this.config(rig, T.HTTP_PURE)).id)}`,
+                pureCc,
+            );
+            await expectCc('rein 120 s, angemeldet', 'GET', `/k/${T.HTTP_PURE}`, pureCc, as('URQ'));
+            // Besitzer und Editor: immer mit Rueckfrage (nach dem Speichern sofort der neue Stand); no-cache des Besitzers laeuft frisch.
+            await expectCc('Besitzer', 'GET', `/k/${T.HTTP_PURE}`, REVALIDATE, as(owner));
+            await expectCc('Editor', 'GET', `/k/${T.HTTP_PURE}`, REVALIDATE, as('URE'));
+            const fresh = await expectCc(
+                'Besitzer no-cache',
+                'GET',
+                `/k/${T.HTTP_PURE}`,
+                REVALIDATE,
+                as(owner, { 'cache-control': 'no-cache' }),
+            );
+            if (fresh.headers['x-slopdogs-cache'] !== 'bypass')
+                throw new Error(`Besitzer frisch: ${String(fresh.headers['x-slopdogs-cache'])}`);
+            // Eigene Eingabe: Query, POST — nur revalidieren.
+            await expectCc('eigene Query', 'GET', `/k/${T.HTTP_PURE}?x=1`, REVALIDATE);
+            await expectCc('POST', 'POST', `/k/${T.HTTP_PURE}`, REVALIDATE, {}, { a: 1 });
+            // unendlich = Obergrenze, Tag als stale-while-revalidate; JSON wie HTML.
+            await expectCc(
+                'rein unendlich (JSON)',
+                'GET',
+                `/k/${T.HTTP_INFINITE}`,
+                `private, max-age=${KennelHttpCache.MAX_AGE_CAP_SEC}, stale-while-revalidate=86400`,
+            );
+            await expectCc('TTL 0', 'GET', `/k/${T.HTTP_NO_TTL}`, REVALIDATE);
+            await expectCc('fluechtig', 'GET', `/k/${T.HTTP_VOLATILE}`, REVALIDATE);
+            await expectCc('fluechtig, Treffer', 'GET', `/k/${T.HTTP_VOLATILE}`, REVALIDATE);
+            // Nutzerabhaengige Laeufe: gar nicht speichern, wie die Dateien eines solchen Laufs (Nira B1).
+            await expectCc('persoenlich anonym', 'GET', `/k/${T.HTTP_PERSONAL}`, NO_STORE);
+            await expectCc('persoenlich angemeldet', 'GET', `/k/${T.HTTP_PERSONAL}`, NO_STORE, as('URA'));
+            await expectCc('privater Kennel, Besitzer', 'GET', `/k/${T.HTTP_PRIVATE}`, NO_STORE, as(owner));
+            await expectCc('fremder Dog, Fremder', 'GET', `/k/${T.HTTP_FOREIGN}`, NO_STORE, as('URZ'));
+            await expectCc('fremder Dog, anonym', 'GET', `/k/${T.HTTP_FOREIGN}`, 'private, max-age=60, stale-while-revalidate=60');
+            await expectCc('verdeckt jsonStore, Lauf', 'GET', `/k/${T.HTTP_HIDDEN}`, NO_STORE);
+            await expectCc('verdeckt jsonStore, zweiter Lauf', 'GET', `/k/${T.HTTP_HIDDEN}`, NO_STORE);
+            // Ein Dog gescheitert: der Cache legt nicht ab, der Browser haelt es nicht ohne Rueckfrage.
+            await expectCc('ein Dog gescheitert', 'GET', `/k/${T.HTTP_FAILING}`, REVALIDATE);
+            // Unverändert: HEAD, Fehler, /execute.
+            await expectCc('HEAD', 'HEAD', `/k/${T.HTTP_PURE}`, null);
+            await expectCc('404', 'GET', '/k/startup-rc-http-gibt-es-nicht', null);
+            const execute = await server.request('GET', `/api/kennels/${T.HTTP_PURE}/execute`, { accept: 'application/json' });
+            if (execute.headers['cache-control'] !== undefined) throw new Error(`/execute: ${String(execute.headers['cache-control'])}`);
+        } finally {
+            await server.close();
+        }
+        // Nira C2: max-age = Restfrische, hart hoechstens 300 s, ohne Ausgleich ueber das Alter; unbekanntes Alter: revalidieren.
+        const shared = (ttl: ResultCacheTtl, ageSec: number) =>
+            KennelHttpCache.header({ basis: { ttl, klasse: 'rein', shared: true }, standard: true, personal: false, lobby: false, ageSec });
+        const pure120 = ResultCacheTtl.fromValue(120);
+        const basis = { ttl: pure120, klasse: 'rein' as const, shared: true };
+        const plain = { standard: true, personal: false, lobby: false };
+        for (const [label, got, want] of [
+            ['unendlich, Alter 2816', shared(ResultCacheTtl.INFINITE, 2816), 'private, max-age=300, stale-while-revalidate=86400'],
+            ['120 s, Alter 100', shared(pure120, 100), 'private, max-age=20, stale-while-revalidate=120'],
+            ['600 s, Alter 100', shared(ResultCacheTtl.fromValue(600), 100), 'private, max-age=300, stale-while-revalidate=300'],
+            ['600 s, Alter 599', shared(ResultCacheTtl.fromValue(600), 599), 'private, max-age=1, stale-while-revalidate=300'],
+            ['120 s, Alter 120', shared(pure120, 120), KennelHttpCache.REVALIDATE],
+            ['unendlich, Alter NaN', shared(ResultCacheTtl.INFINITE, Number.NaN), KennelHttpCache.REVALIDATE],
+            ['120 s, Alter NaN', shared(pure120, Number.NaN), KennelHttpCache.REVALIDATE],
+            // Nira B1: was am Nutzer haengt, wird nicht gespeichert; ohne Auskunft nur ein Anonymer mit Rueckfrage.
+            ['persoenlicher Lauf', KennelHttpCache.header({ basis, ...plain, personal: true }), KennelHttpCache.NO_STORE],
+            ['Scope je Nutzer', KennelHttpCache.header({ basis: { ...basis, shared: false }, ...plain }), KennelHttpCache.NO_STORE],
+            ['ohne Auskunft, anonym', KennelHttpCache.header({ basis: null, ...plain }), KennelHttpCache.REVALIDATE],
+            ['ohne Auskunft, angemeldet', KennelHttpCache.header({ basis: null, ...plain, signedIn: true }), KennelHttpCache.NO_STORE],
+            ['Editor, geteilt', KennelHttpCache.header({ basis, ...plain, editor: true }), KennelHttpCache.REVALIDATE],
+        ] as const) {
+            if (got !== want) throw new Error(`Regel ${label}: ${got} (erwartet ${want})`);
+        }
+        for (const cc of [KennelHttpCache.REVALIDATE, KennelHttpCache.NO_STORE])
+            if (!cc.startsWith('private')) throw new Error(`ohne private (Nira C1): ${cc}`);
+        // /kennels: dieselbe Funktion, dasselbe Ergebnis wie ein anonymer Standard-Aufruf unter /k/.
+        for (const [id, want] of [
+            [T.HTTP_PURE, 'private, max-age=120, stale-while-revalidate=120'],
+            [T.HTTP_INFINITE, `private, max-age=${KennelHttpCache.MAX_AGE_CAP_SEC}, stale-while-revalidate=86400`],
+            [T.HTTP_NO_TTL, KennelHttpCache.REVALIDATE],
+            [T.HTTP_VOLATILE, KennelHttpCache.REVALIDATE],
+            [T.HTTP_PERSONAL, KennelHttpCache.NO_STORE],
+        ] as const) {
+            const config = await this.config(rig, id);
+            const klasse = (await rig.handler.cacheClasses.classify(config)).klasse;
+            const page = KennelHttpCache.forAnonymousPage(ResultCacheTtl.ofKennel(config), klasse, true);
+            if (page !== want) throw new Error(`/kennels-Regel ${id}: ${page} (erwartet ${want})`);
+        }
     }
 
     private async config(rig: CacheRig, id: string): Promise<IKennelConfig> {

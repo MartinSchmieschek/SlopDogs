@@ -159,7 +159,7 @@ const DOGS: KennelListDogSource[] = [
         displayName: 'SlopdogsKennelsHeadStart',
         file: 'head-start.js',
         icon: '📜',
-        description: 'Head script: starts /auth/me and the first page before the body is parsed.',
+        description: 'Head script: starts the first page (it says who asks) before the body is parsed.',
         parents: ['SlopdogsKennelsConfig'],
     },
     { displayName: 'SlopdogsKennelsCreateSheet', file: 'create-sheet.js', icon: '🧩', description: 'Template of the New kennel sheet.' },

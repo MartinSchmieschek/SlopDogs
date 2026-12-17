@@ -138,12 +138,15 @@ export class PluginRouteHandler {
         if (typeof antwort.seite.inhalt === 'string' && antwort.seite.inhalt.length > PluginRouteHandler.KENNEL_INHALT_MAX_BYTES / 4)
             return false;
         if (pruefe && !PluginRouteHandler.angenommen(pruefe, antwort)) return false;
-        res.setHeader('Cache-Control', 'no-store');
         for (const [name, wert] of Object.entries(antwort.kopf ?? {})) {
             if (!PluginRouteHandler.KOPF_NAME_RX.test(name) || PluginRouteHandler.GESPERRTE_KOEPFE.has(name.toLowerCase())) continue;
             if (typeof wert !== 'string' || /[\r\n\0]/.test(wert)) continue;
             res.setHeader(name, wert);
         }
+        // Die Shell-Seite traegt die Kennel-Ausgabe, auch eine persoenliche: no-store gilt nach den Plugin-Koepfen, kein
+        // Plugin ersetzt es, und ein Alter aus dem Ergebnis-Cache faellt weg (Nira C7).
+        res.setHeader('Cache-Control', 'no-store');
+        res.removeHeader('Age');
         const seite = antwort.seite;
         this.beende(req, res, () => PluginRouteHandler.sendeSeite(req, res, 200, seite));
         return true;

@@ -66,6 +66,10 @@ import type { BaseDogInfo } from '../mcp/tools/types';
 import type { HttpFrontEndBinder, HttpFrontEndContext } from './httpFrontEndTypes';
 import { LandingPage } from './LandingPage';
 import { KennelListPage } from './KennelListPage';
+import { UserApiCache } from './UserApiCache';
+import { KennelListIch } from './KennelListIch';
+import { KennelHttpCache } from '../services/kennelCache/KennelHttpCache';
+import { ResultCacheTtl } from '../services/kennelCache/ResultCacheTtl';
 import { bindKennelListMemo, setLandingFontHeaders } from './httpFrontEnd.landing';
 import { MyPagesRedirect } from './MyPagesRedirect';
 import { ResponseCompression } from './ResponseCompression';
@@ -407,6 +411,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     bindKennelListMemo(app, frontCtx);
     app.use(createSessionMiddleware());
     app.use(createAuthContextMiddleware(authPrisma, { localUser }));
+    // Nutzerabhaengige Antworten der Kennel-Liste (Liste, Kennel, Favorit, Bewertung, Sitzung, eigene Liste): angemeldet nur
+    // im eigenen Browser, nie aus einem Cache einer anderen Sitzung (UserApiCache).
+    app.use(UserApiCache.middleware());
     // PAT-Ausgabe/-Widerruf, OAuth-Zustimmung und PUT /api/my-pages mit Session nur von eigenen Seiten — die Origin-Regel von CORS.
     const sameOriginGuard = new SameOriginGuard((req) => allowedOriginForRequest(req));
     // Verbinden eines Dienstes (/auth/verbinden/google), getrennt vom Login (vor dem Auth-Router montiert); lokal gibt es kein Google.
@@ -602,6 +609,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     );
 
     const routeHandler = new ConfigRouteHandler(registry, kennelsStore, kennelStats, dogStats, kennelFavorites, kennelListe);
+    // Die Kennel-Liste fragt nur noch /api/kennels: wer fragt (ich) und wohin seine eigene Liste fuehrt (ichListe).
+    routeHandler.useKennelListIch(new KennelListIch({ ownListOf: (ctx) => myPagesRedirect.ownListOf(ctx) }));
     routeHandler.registerRoutes(app, '/api');
     // Rechte v2 (P3.5): /api/:subpath/:id/acl, …/acl/transfer, …/freeze, …/unfreeze.
     const aclRouteHandler = new AclRouteHandler(kennelsController, nodesController, authPrisma);
@@ -681,10 +690,18 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
                 // Fehlt der Kennel oder ist er fuer Anonyme gesperrt (privat): Rueckfall, die gemerkte Seite faellt.
                 if (!head.ok || !head.data || accessOf(head.data as unknown as AclEntity, { user: null, isSuperUser: false }) === 'none')
                     return null;
+                // Cache-Control nach derselben Regel wie /k/<id> (KennelHttpCache): anonymer Lauf, geteilter Scope, Standard-Eingabe.
+                // Klasse aus demselben Klassifizierer wie der Ergebnis-Cache (cacheClasses: Urteil je Dog-Version gemerkt).
+                const [code, classification] = await Promise.all([
+                    resultCache.fingerprints.codeOf(head.data),
+                    kennelRunHandler.cacheClasses.classify(head.data),
+                ]);
+                const cacheControl = KennelHttpCache.forAnonymousPage(ResultCacheTtl.ofKennel(head.data), classification.klasse, true);
                 return {
                     kennelVersion: String(head.data.id),
                     server: (listServerStamp ??= KennelListPage.serverStampOf(serverVersion.block())),
-                    ...(await resultCache.fingerprints.codeOf(head.data)),
+                    ...code,
+                    cacheControl,
                 };
             },
         },

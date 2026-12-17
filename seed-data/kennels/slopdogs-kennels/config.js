@@ -8,7 +8,6 @@
 return {
     api: '/api/kennels',
     me: '/auth/me',
-    listStatus: '/api/kennel-list',
     logout: '/auth/logout',
     login: '/login?returnTo=',
     google: '/auth/google/login?returnTo=',

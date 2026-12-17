@@ -16,6 +16,11 @@ export interface ResolvedOwnDog {
     displayName: string | null;
     /** Fehlt, wenn der Kopf nicht gefunden wurde — dann gilt der Dog als fremd (fail-closed). */
     acl: AclEntity | undefined;
+    /**
+     * Weitere Schluessel derselben Lineage (Spalte statt Konfig): der Referenzindex meldet Aenderungen unter der Spalte
+     * (Controller), die Aufloesung nimmt die Konfig zuerst. /kennels hoert auf beide.
+     */
+    aliases?: readonly string[];
 }
 
 export class ResolvedKennelDogs {
@@ -60,6 +65,7 @@ export class KennelDogResolver {
             type: row.type,
             displayName: row.displayName,
             acl: heads.get(lineageId),
+            aliases: [...new Set([row.lineageId, row.cfgLineageId].filter((k): k is string => !!k && k !== lineageId))],
         }));
         const matched = new Set<string>();
         for (const row of [...serialized, ...mimics]) {
