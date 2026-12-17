@@ -10,12 +10,15 @@
  *   - Plugin-Seiten: Typ und CSP setzt der Server; jede Plugin-Anfrage traegt die Quelle (Drossel).
  *   - keys.list blendet reservierte Aliase aus (Nira C7).
  *   - Kein stilles Fehlen (Nira A3): Ausfaelle mit Grund, Warnung, Startzeile und Health.
+ *   - Gemini-Notbremse (dogs-gemini 0.3.0) ueber den echten Router: Einstellung im Plugin-Speicher, Schreiben nur Sitzung und eigener
+ *     Origin (auch ohne beide Koepfe 403), entriegeln nur den eigenen Eimer.
  *
  * Kein Netz: Abrufe gehen an eine Attrappe. Alles, was die Suite anlegt, raeumt sie wieder ab.
  */
 import { randomBytes } from 'crypto';
 import express from 'express';
 import type { IDogPlugin, IPluginHost, PluginRoute } from '@martinschmieschek/slopdogs-core';
+import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import type { VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
 import { HealthRouteHandler } from '../../api/routes/HealthRouteHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
@@ -125,6 +128,10 @@ export class PluginHostTests {
             await this.fall(
                 'Plugin-Host: Plugin-Seite — Typ und strenge CSP vom Server, Groesse begrenzt; nurSitzung weist Tokens ab; Quelle da',
                 () => this.seiteFall(),
+            );
+            await this.fall(
+                'Plugin-Host: Gemini-Notbremse — Stand, Einstellung im Plugin-Speicher, Schreiben nur Sitzung und eigener Origin, nur eigener Eimer',
+                () => this.notbremseFall(),
             );
         } finally {
             await this.aufraeumen().catch(() => undefined);
@@ -308,6 +315,90 @@ export class PluginHostTests {
             { schluesselSperre: sperre, hostFuer: (p) => host.fuerPlugin(p), warn: (t) => warn.push(t) },
         );
         return { registry, sperre };
+    }
+
+    /** dogs-gemini ueber den echten Router: die Notbremse-Routen mit Sitzung, Token, ohne und mit Herkunft. */
+    private async notbremseFall(): Promise<void> {
+        const warn: string[] = [];
+        const host = this.basisHost();
+        const registry = PluginRegistry.ausBaseDogs(
+            [GeminiStatus],
+            (k) => (k === GeminiStatus ? { name: '@martinschmieschek/slopdogs-dogs-gemini' } : null),
+            host,
+            { hostFuer: (p) => host.fuerPlugin(p), warn: (t) => warn.push(t) },
+        );
+        const gemini = registry.eintraege.find((e) => e.name === 'gemini');
+        PluginHostTests.erwarte(
+            warn.length === 0 && !!gemini && gemini.werkzeuge.map((w) => w.name).join() === 'gemini_notbremse',
+            'gemini mit Werkzeug gemini_notbremse, ohne Warnung: ' + warn.join(' | '),
+        );
+        const app = express();
+        app.use(express.json());
+        app.use(MiniHttp.identity());
+        new PluginRouteHandler(registry, new SameOriginGuard(() => undefined)).registerRoutes(app);
+        const http = await MiniHttp.start(app);
+        const pfad = '/api/gemini/notbremse';
+        const eigen = { origin: 'https://phx.test', 'sec-fetch-site': 'same-origin' };
+        const als = (nutzer: string, via = 'session'): Record<string, string> => ({ [MiniHttp.USER]: nutzer, [MiniHttp.VIA]: via });
+        const json = (body: string): Record<string, unknown> => JSON.parse(body) as Record<string, unknown>;
+        try {
+            const stand = await http.request('GET', pfad, als(this.A));
+            const s = json(stand.body);
+            PluginHostTests.erwarte(
+                stand.status === 200 &&
+                    JSON.stringify(s.einstellung) === '{"grenze":500,"entriegelnNachMinuten":60}' &&
+                    s.speicherbar === true,
+                'GET Standard: ' + stand.status + ' ' + stand.body,
+            );
+            PluginHostTests.erwarte(String(stand.headers['cache-control']).includes('no-store'), 'GET no-store');
+            const neu = { grenze: 30, entriegelnNachMinuten: 0 };
+            // Ohne beide Koepfe laesst der Same-Origin-Schutz des Servers durch; die Notbremse nicht.
+            const ohne = await http.request('PUT', pfad, als(this.A), neu);
+            PluginHostTests.erwarte(
+                ohne.status === 403 && json(ohne.body).fehler === 'herkunft_abgelehnt',
+                'PUT ohne Herkunft: ' + ohne.body,
+            );
+            const sandbox = await http.request('PUT', pfad, { ...als(this.A), origin: 'null', 'sec-fetch-site': 'cross-site' }, neu);
+            PluginHostTests.erwarte(sandbox.status === 403, 'PUT aus der Sandbox: ' + sandbox.status);
+            const fremd = await http.request('POST', pfad + '/entriegeln', {
+                ...als(this.A),
+                origin: 'https://evil.test',
+                'sec-fetch-site': 'cross-site',
+            });
+            PluginHostTests.erwarte(fremd.status === 403, 'Entriegeln von fremder Seite: ' + fremd.status);
+            const token = await http.request('PUT', pfad, { ...als(this.A, 'bearer'), ...eigen }, neu);
+            PluginHostTests.erwarte(
+                token.status === 403 && json(token.body).fehler !== 'herkunft_abgelehnt',
+                'PUT mit Token (nurSitzung): ' + token.body,
+            );
+            const anonym = await http.request('POST', pfad + '/entriegeln', eigen);
+            PluginHostTests.erwarte(anonym.status === 401, 'Entriegeln anonym: ' + anonym.status);
+            const ok = await http.request('PUT', pfad, { ...als(this.A), ...eigen }, neu);
+            PluginHostTests.erwarte(
+                ok.status === 200 && JSON.stringify(json(ok.body).einstellung) === JSON.stringify(neu),
+                'PUT eigen: ' + ok.body,
+            );
+            const gespeichert = (await PluginSpeicher.fuerNutzer(this.json, 'gemini', this.A).get('notbremse')) as
+                Record<string, unknown> | undefined;
+            PluginHostTests.erwarte(
+                gespeichert?.grenze === 30 && gespeichert?.entriegelnNachMinuten === 0,
+                'im Plugin-Speicher des Nutzers',
+            );
+            const b = json((await http.request('GET', pfad, als(this.B))).body);
+            PluginHostTests.erwarte(
+                JSON.stringify(b.einstellung) === '{"grenze":500,"entriegelnNachMinuten":60}',
+                'B sieht seinen eigenen Standard',
+            );
+            const los = await http.request('POST', pfad + '/entriegeln', { ...als(this.A), ...eigen });
+            PluginHostTests.erwarte(los.status === 200 && json(los.body).entriegelt === false, 'Entriegeln eigen: ' + los.body);
+            const falsch = await http.request('PUT', pfad, { ...als(this.A), ...eigen }, { grenze: 5001, entriegelnNachMinuten: 0 });
+            PluginHostTests.erwarte(
+                falsch.status === 400 && json(falsch.body).fehler === 'grenze_ungueltig',
+                'PUT ausserhalb: ' + falsch.body,
+            );
+        } finally {
+            await http.close();
+        }
     }
 
     private basisHost(): ServerPluginHost {

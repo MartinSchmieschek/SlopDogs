@@ -13,6 +13,18 @@
     <p class="status sd-small" role="status">{{ status() }}</p>
   }
 
+  @if (brake()?.gesperrt) {
+    <div class="brake-banner">
+      <sd-banner tone="warn"
+        [text]="'Gemini emergency brake (Notbremse) active ' + (brakeUntil() ? 'until ' + brakeUntil() : 'until you release it') + ': your daily limit of ' + brake()!.einstellung.grenze + ' units is reached, your pages get no Gemini tokens.' + (brake()!.erneutGezogen ? ' It engaged again within 24 hours of releasing itself, so it stays engaged — only you can release it, here in your settings under Keys.' : '')">
+        <button type="button" class="sd-btn sd-btn--sm sd-btn--primary" [disabled]="brakeBusy()" (click)="releaseBrake()">{{ brakeBusy() ? 'Releasing…' : 'Release brake' }}</button>
+      </sd-banner>
+      @if (tab() !== 'keys' && brakeNotice(); as n) {
+        <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
+      }
+    </div>
+  }
+
   @if (!auth.isReady() || !beta() || (!user() && tab() !== 'beta')) {
     <div class="pane"><span class="sd-skel"></span></div>
   } @else {
@@ -164,6 +176,56 @@
                   @if (r.art === 'apiKey') {
                     @if (r.beschreibung) { <p class="req__what sd-small">{{ r.beschreibung }}</p> }
                     @if (r.hinweis) { <p class="req__notice sd-small" role="note">{{ r.hinweis }}</p> }
+                  }
+                  @if (r.art === 'apiKey' && r.alias === 'gemini' && brake(); as b) {
+                    <fieldset class="req__write" id="gemini-notbremse">
+                      <legend class="sd-label">Emergency brake (Notbremse) · Gemini tokens per day</legend>
+                      <p class="req__what sd-small sd-muted">SlopDogs stops fetching Gemini tokens for you once your requests reach this many units in 24 hours —
+                        so a page of yours that starts again and again cannot run up your Google bill. It counts only your own kennels with your own key:
+                        1 unit = 5 minutes of token lifetime, a 30-minute token there costs 6 units. So N units are about N/6 conversation starts. Other
+                        people's kennels count in the normal per-user limit and cannot trip it.</p>
+                      <div class="req__limits">
+                        <label class="sd-small">Daily limit (units)
+                          <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'Daily limit in units, ' + brakeRange.limit.min + ' to ' + brakeRange.limit.max"
+                            [value]="brakeLimit()" [disabled]="brakeBusy() || brakeOff()" (input)="brakeLimit.set($any($event.target).value)" />
+                        </label>
+                        <label class="sd-small">Release after (minutes)
+                          <input class="sd-field sd-field--code" inputmode="numeric" [attr.aria-label]="'Release after minutes, 0 to ' + brakeRange.release.max + ', 0 is only by the button'"
+                            [value]="brakeRelease()" [disabled]="brakeBusy()" (input)="brakeRelease.set($any($event.target).value)" />
+                        </label>
+                        <label class="sd-small"><input type="checkbox" [checked]="brakeOff()" [disabled]="brakeBusy()" (change)="brakeOff.set($any($event.target).checked)" /> Off</label>
+                      </div>
+                      <p class="req__what sd-small sd-muted">
+                        @if (!brakeOff() && brakeStarts() !== null) { {{ brakeLimit() }} units ≈ {{ brakeStarts() }} conversation starts before it engages. }
+                        Daily limit {{ brakeRange.limit.min }} to {{ brakeRange.limit.max }} units (default {{ brakeRange.limitDefault }}). Release after
+                        0 to {{ brakeRange.release.max }} minutes (default {{ brakeRange.releaseDefault }}): once engaged, the brake releases itself after that
+                        time and counts again — but at most once in 24 hours: if it engages again within 24 hours of releasing itself, it stays engaged until
+                        you release it here, so a page that loops gets at most twice your limit. 0 = only by the button below. Saving also lifts it. Releasing
+                        empties the count. Only you can release it, only here — never a kennel page.</p>
+                      @if (brakeOff()) {
+                        <p class="req__notice req__notice--error sd-small" role="alert">Off: no daily limit from SlopDogs. Only the minute window (12 requests a minute)
+                          stops a page of yours that loops — that is up to about 17,000 tokens a day, each one billed to your Google key.</p>
+                      }
+                      <p class="req__what sd-small">Last 24 hours: {{ b.verbraucht }} {{ b.verbraucht === 1 ? 'unit' : 'units' }}@if (b.gesperrt) { · <strong>engaged</strong>
+                        @if (brakeUntil()) { until {{ brakeUntil() }} } @else { until you release it } }@if (b.erneutGezogen) { — engaged again within 24 hours of
+                        releasing itself, only the button releases it now }.</p>
+                      @if (!b.speicherbar) {
+                        <p class="req__notice req__notice--error sd-small" role="alert">This server cannot store the setting; the defaults hold.</p>
+                      }
+                      @if (brakeProblem(); as e) {
+                        <p class="req__notice req__notice--error sd-small" role="alert">{{ e }}</p>
+                      }
+                      @if (brakeNotice(); as n) {
+                        <p class="req__notice sd-small" [class.req__notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
+                      }
+                      <div class="req__actions">
+                        <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="brakeDirty()"
+                          [disabled]="!brakeDirty() || brakeBusy() || !!brakeProblem() || !b.speicherbar" [attr.aria-busy]="brakeBusy()"
+                          (click)="saveBrake()">{{ brakeBusy() ? 'Saving…' : 'Save' }}</button>
+                        <button type="button" class="sd-btn sd-btn--sm" [class.sd-btn--primary]="b.gesperrt" [disabled]="brakeBusy()"
+                          (click)="releaseBrake()">Release brake</button>
+                      </div>
+                    </fieldset>
                   }
 
                   @if (r.art === 'google') {
