@@ -13,7 +13,7 @@ export class CorsHeaders {
      * Antwort-Kopfzeilen, die fremder Browser-Code lesen darf (CORS gibt sonst nur die Safelist frei):
      * Retry-After bei 429/503 (#24, Punkt 18), X-SlopDogs-Cache und Age beim Ergebnis-Cache.
      */
-    static readonly EXPOSED = 'Retry-After, X-SlopDogs-Cache, Age';
+    static readonly EXPOSED = 'Retry-After, X-SlopDogs-Cache, Age, X-SlopDogs-Cache-Age';
     static readonly ALLOW_HEADERS = 'Content-Type, Authorization';
     /**
      * Unter `/k/` dazu die Kopfzeilen fuer Dateien aus Kennels (Teil 7): Bereiche (Medien, Fortsetzen) und bedingte Abrufe.

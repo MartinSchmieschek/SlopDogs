@@ -6,6 +6,7 @@ import { isHtmlResultString } from '../services/leadResultStringFormat';
 import { BetaKeys } from '../mcp/auth/betaKeys';
 import { LandingPage, type LandingRunner } from './LandingPage';
 import { MyPagesRedirect } from './MyPagesRedirect';
+import { KennelHttpCache } from '../services/kennelCache/KennelHttpCache';
 
 /**
  * Was den Lauf des Kennels bestimmt. `hash` kommt aus KennelFingerprints.codeOf (ohne Server-Stand); der Fingerabdruck der
@@ -22,6 +23,8 @@ export interface KennelListCode {
     server: string;
     /** Ein eigener Dog hat einen Besitzer (oder fehlt): kein Dauer-Eintrag, die Seite lebt nur im Memo des Prozesses. */
     foreign: boolean;
+    /** Cache-Control der Seite nach der einen Regel (KennelHttpCache) aus der Cache-Einstellung des Kennels. */
+    cacheControl: string;
 }
 
 /** Was die Seite vom Server liest, um zu merken, dass sich ihr Kennel geaendert hat. */
@@ -84,11 +87,6 @@ interface SavedOutput {
  */
 export class KennelListPage {
     static readonly KENNEL_ID = 'slopdogs-kennels';
-    /**
-     * Nur der Browser haelt die Huelle (private: kein CDN, kein Proxy), 60 s ohne Rueckfrage, danach mit ETag (304).
-     * stale-while-revalidate wirkt fuer Navigationen in Chrome nicht; es schadet nicht und gilt, wo ein Browser es kann.
-     */
-    static readonly CACHE_CONTROL = 'private, max-age=60, stale-while-revalidate=86400';
     /** Hochzaehlen verwirft jede dauerhaft gemerkte Ausgabe beim naechsten Deploy. */
     static readonly EPOCH = 1;
     /** Wie lange der Start hoechstens auf eine erste Ausgabe wartet (nur ohne gemerkte). */
@@ -122,6 +120,8 @@ export class KennelListPage {
     private changes = 0;
     /** Fehlschlaege des Fingerabdrucks in Folge. */
     private codeFailures = 0;
+    /** Cache-Control aus dem letzten Code (KennelHttpCache); vorher nur revalidieren. */
+    private httpCache: string | null = null;
     /** Das letzte Schreiben des Dauer-Eintrags (wirft nie). */
     private saving: Promise<void> | null = null;
 
@@ -176,8 +176,8 @@ export class KennelListPage {
     }
 
     /**
-     * Vom Referenzindex. Ein Dog dieses Kennels: die naechste Anfrage prueft im Hintergrund nach. Der Kennel selbst (neue
-     * Version, Rechte): sofort im Hintergrund neu bauen, die alte Seite gilt bis dahin. Ohne Angabe (Rebuild, Reseed): einmal
+     * Vom Referenzindex. Ein Dog dieses Kennels und der Kennel selbst (neue Version, Rechte): sofort im Hintergrund pruefen
+     * bzw. neu bauen, die alte Seite gilt bis dahin. Ohne Angabe (Rebuild, Reseed): einmal
      * pruefen.
      */
     markChanged(change?: KennelListChange): void {
@@ -193,7 +193,12 @@ export class KennelListPage {
             if (this.ready && this.memo) void this.revalidate();
             return;
         }
-        if (this.members.size === 0 || this.members.has(change.key)) this.dirty = true;
+        if (this.members.size > 0 && !this.members.has(change.key)) return;
+        // Ein Dog dieses Kennels (oder noch unbekannte Mitglieder): sofort im Hintergrund pruefen, nicht erst bei der
+        // naechsten Anfrage (Live-Befund 17.12.: MCP save_node, danach /kennels bis zum Takt alt). Der Fingerabdruck
+        // entscheidet, ob gelaufen wird; bis dahin gilt die alte Seite.
+        this.dirty = true;
+        if (this.ready && this.memo) void this.revalidate();
     }
 
     /**
@@ -267,7 +272,7 @@ export class KennelListPage {
             next();
             return;
         }
-        this.send(req, res, html, KennelListPage.CACHE_CONTROL);
+        this.send(req, res, html, this.cacheControl);
     }
 
     /** GET /kennels nach dem Glied der eigenen Seiten: wartet, wenn noetig, auf den ersten Lauf. */
@@ -283,7 +288,7 @@ export class KennelListPage {
             next();
             return;
         }
-        this.send(req, res, html, MyPagesRedirect.cacheControlFor(res, KennelListPage.CACHE_CONTROL));
+        this.send(req, res, html, MyPagesRedirect.cacheControlFor(res, this.cacheControl));
     }
 
     /** HEAD /kennels: nie ein Lauf — nur, was das Memo schon hat; sonst der Rueckfall. */
@@ -293,9 +298,17 @@ export class KennelListPage {
             return;
         }
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', MyPagesRedirect.cacheControlFor(res, KennelListPage.CACHE_CONTROL));
+        res.setHeader('Cache-Control', MyPagesRedirect.cacheControlFor(res, this.cacheControl));
         res.setHeader('X-Kennel-List', this.kennelId);
         res.status(200).end();
+    }
+
+    /**
+     * Cache-Control der Seite: dieselbe Regel wie jede Kennel-Ausgabe unter /k/ (KennelHttpCache), aus der Cache-Einstellung
+     * des Kennels. Die Huelle haengt nicht am Nutzer (anonymer Lauf); was nutzerabhaengig ist, liefert die API.
+     */
+    get cacheControl(): string {
+        return this.httpCache ?? KennelHttpCache.REVALIDATE;
     }
 
     private send(req: Request, res: Response, html: string, cacheControl: string): void {
@@ -319,8 +332,12 @@ export class KennelListPage {
      */
     private revalidate(known?: KennelListCode): Promise<KennelListMemo> {
         if (this.inFlight) return this.inFlight;
+        const seen = this.changes;
         const run = this.rebuild(known).finally(() => {
             if (this.inFlight === run) this.inFlight = null;
+            // Eine Aenderung waehrend des Laufs (13 Dogs hintereinander gespeichert): gleich noch einmal, nicht erst bei
+            // der naechsten Anfrage. Ohne neue Aenderung kein weiterer Lauf.
+            if (this.dirty && this.changes !== seen && this.ready && this.memo) void this.revalidate();
         });
         this.inFlight = run;
         return run;
@@ -352,7 +369,10 @@ export class KennelListPage {
             await this.dropSaved();
             return this.commit(epoch, this.emptyMemo(null, null));
         }
-        if (epoch === this.epoch) this.members = new Set(code.lineages);
+        if (epoch === this.epoch) {
+            this.members = new Set(code.lineages);
+            this.httpCache = code.cacheControl;
+        }
         const fingerprint = KennelListPage.fingerprintOf(code);
         if (code.foreign) await this.dropSaved();
         if (previous?.html && previous.fingerprint === fingerprint) return this.commit(epoch, { ...previous, at: this.now() });
@@ -404,6 +424,7 @@ export class KennelListPage {
         // Lauf im Hintergrund. Nicht mit fremden Dogs im Kennel — dann gilt nur das Memo des Prozesses.
         if (saved && !code.foreign && epoch === this.epoch) {
             this.members = new Set(code.lineages);
+            this.httpCache = code.cacheControl;
             const fresh = saved.fingerprint === KennelListPage.fingerprintOf(code);
             this.memo = { html: saved.html, at: this.now(), fingerprint: saved.fingerprint, kennelVersion: saved.kennelVersion };
             this.dirty = !fresh || this.changes !== seen;

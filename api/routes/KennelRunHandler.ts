@@ -26,7 +26,7 @@ import { FIXED_TOP_LEVEL } from './spaRouteConstants';
 import { API_ROUTE, LEGACY_ROUTE, PUBLIC_ROUTE } from './routeTable';
 import { IStore, type MimicHeadRow } from '../../store/IStore';
 import { KennelController } from '../KennelController';
-import { accessOf, aclOf, canManageAcl, withMyRights, type Access, type AclEntity } from '../../mcp/auth/visibility';
+import { accessOf, aclOf, canManageAcl, canMutate, withMyRights, type Access, type AclEntity } from '../../mcp/auth/visibility';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { convertSeasonToWaves, Waves } from '../../services/WavesConverter';
 import { REDACTED_TEXT, kennelRunView, redactWavesForCtx } from '../../services/wavesRedaction';
@@ -41,6 +41,7 @@ import type { KennelAusgabeMerker } from '../../services/KennelAusgabeMerker';
 import { KennelCacheClassifier, type CacheClassView } from '../../services/kennelCache/KennelCacheClassifier';
 import { KennelRunTrace } from '../../services/kennelCache/KennelRunTrace';
 import { KennelResultCache, type CacheLookup, type CacheLookupInput } from '../../services/kennelCache/KennelResultCache';
+import { KennelHttpCache, type KennelHttpCacheBasis } from '../../services/kennelCache/KennelHttpCache';
 import type { KennelResultEntry } from '../../services/kennelCache/KennelResultStore';
 import { HeavyRequestLimiter } from '../../server-app/heavyRequestLimiter';
 import { RunSource, positiveIntFromEnv, type RunGates } from '../../server-app/runAdmission';
@@ -289,12 +290,15 @@ export class KennelRunHandler {
         const w = res.locals?.shellEinwickeln as { kennelId: string } | undefined;
         if (!w || !this.shellSeiten) return false;
         res.locals.shellEinwickeln = undefined; // hoechstens einmal je Antwort
+        let geliefert = false;
         try {
-            return await this.shellSeiten.wickle(w.kennelId, req, res, html);
+            geliefert = await this.shellSeiten.wickle(w.kennelId, req, res, html);
         } catch (err) {
             console.warn('[KennelRunHandler] Shell nicht geliefert:', (err as Error)?.name ?? 'Fehler');
-            return false;
         }
+        // Rohes HTML statt der vorgemerkten Shell: nur mit Rueckfrage, damit es nicht im Browser haengt, wenn die Shell wiederkommt.
+        if (!geliefert) res.locals.shellAusgefallen = true;
+        return geliefert;
     }
 
     /**
@@ -1110,12 +1114,23 @@ export class KennelRunHandler {
             body: plan.body,
             bypass: KennelRunHandler.wantsFresh(req),
         });
+        // /k/ (GET und POST): Cache-Control der Ausgabe nach der einen Regel (KennelHttpCache, in sendResult je Art und Lauf).
+        if (plan.source === 'public')
+            (res.locals ??= {}).kennelHttpCache = {
+                basis: lookup.http ?? null,
+                ageSec: lookup.state === 'hit' ? lookup.ageSec : 0,
+                editor: KennelRunHandler.darfBearbeiten(plan.config, req.ctx),
+            };
         if (lookup.state === 'hit') {
             const gates = this.deps.runGates;
             if (gates && !HeavyRequestLimiter.admitCacheHit(req, res, gates.cacheHits)) return;
             this.recordCacheHit(plan.config, plan.source);
             res.setHeader('X-SlopDogs-Cache', 'hit');
-            res.setHeader('Age', String(lookup.ageSec));
+            // Age nur mit bekanntem Alter; geht die Antwort mit max-age hinaus, faellt es wieder weg (setzeHttpCache, Nira C2).
+            if (Number.isFinite(lookup.ageSec)) {
+                res.setHeader('Age', String(lookup.ageSec));
+                res.setHeader(KennelHttpCache.AGE_HEADER, String(lookup.ageSec));
+            }
             const art = await this.sendCached(req, res, lookup.entry);
             this.ausgabeBeobachten(plan.config, KennelAusgabe.httpAufruf(req), art);
             return;
@@ -1248,9 +1263,51 @@ export class KennelRunHandler {
     }
 
     /** Ein Treffer als Antwort — derselbe Weg wie ein Lauf (Art, Lobby-Form, Sandbox), ohne KennelRun und Worker. */
+    /**
+     * Cache-Control einer erfolgreichen Ausgabe unter /k/ (KennelHttpCache) — nur, wenn serveLead sie vorgemerkt hat (also nie
+     * fuer /execute, Dateien, Fehler oder HEAD) und nur, wenn der Server selbst ausliefert (nicht die Shell).
+     */
+    /** Besitzer oder Editor (angemeldet bzw. Dev-Super-User): fuer ihn gilt jede Ausgabe nur mit Rueckfrage (KennelHttpCache). */
+    private static darfBearbeiten(config: IKennelConfig, ctx: AuthCtx | undefined): boolean {
+        if (!ctx?.user && !ctx?.isSuperUser) return false;
+        return canMutate(config as unknown as AclEntity, ctx) || canManageAcl(config as unknown as AclEntity, ctx);
+    }
+
+    /** Ein Fehler nach gesetztem Kopf behaelt nie eine Frische (Nira C4): no-store, kein Alter. */
+    private static fehlerOhneCache(res: Response): void {
+        if (res.headersSent) return;
+        res.setHeader('Cache-Control', KennelHttpCache.NO_STORE);
+        res.removeHeader('Age');
+        res.removeHeader(KennelHttpCache.AGE_HEADER);
+    }
+
+    private static setzeHttpCache(req: Request, res: Response, art: KennelAusgabeArt, waves: Waves | null): void {
+        const vorgemerkt = res.locals?.kennelHttpCache as
+            { basis: KennelHttpCacheBasis | null; ageSec: number; editor: boolean } | undefined;
+        if (!vorgemerkt) return;
+        const cacheControl = KennelHttpCache.header({
+            basis: vorgemerkt.basis,
+            standard: KennelAusgabe.standardEingabe(KennelAusgabe.httpAufruf(req), art),
+            personal: waves ? KeyRunState.forResult(waves).personalUses.length > 0 : false,
+            lobby: art === 'lobby',
+            ageSec: vorgemerkt.ageSec,
+            unsteady: res.locals?.shellAusgefallen === true || (waves ? KennelResultCache.unsteadyRun(waves) : false),
+            editor: vorgemerkt.editor,
+            signedIn: !!(req.ctx?.user || req.ctx?.isSuperUser),
+        });
+        res.setHeader('Cache-Control', cacheControl);
+        // Der Browser zoege `Age` von max-age ab: ein alter Treffer kaeme schon abgelaufen an. Das Alter steht weiter in
+        // X-SlopDogs-Cache-Age.
+        if (KennelHttpCache.hasMaxAge(cacheControl)) res.removeHeader('Age');
+        // Ob der Lauf geteilt ist, haengt am Aufrufer (scopeFor: fremde Dogs fuer einen Angemeldeten): ein geteilter Cache
+        // haelt die anonyme Ausgabe nur fuer Anfragen ohne Sitzung und ohne Bearer.
+        KennelHttpCache.addVary(res);
+    }
+
     private async sendCached(req: Request, res: Response, entry: KennelResultEntry): Promise<KennelAusgabeArt | null> {
         const cached = KennelResultCache.valueOf(entry);
         if (cached.status === 'empty') {
+            KennelRunHandler.setzeHttpCache(req, res, 'json', null);
             SecurityHeaders.markKennelOutput(res);
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
             res.status(200).send('null');
@@ -1501,24 +1558,29 @@ export class KennelRunHandler {
             case 'lobby':
                 // Lobby-Shape { snapshot, live }: Browser bekommt das HTML, API-Clients den Snapshot.
                 if (clientWantsJson(req)) {
+                    KennelRunHandler.setzeHttpCache(req, res, art, waves);
                     res.setHeader('Content-Type', 'application/json; charset=utf-8');
                     res.status(200).json(result.snapshot);
                 } else if (!(await this.shellStattHtml(req, res, result.live))) {
+                    KennelRunHandler.setzeHttpCache(req, res, art, waves);
                     res.setHeader('Content-Type', 'text/html; charset=utf-8');
                     res.status(200).send(result.live);
                 }
                 break;
             case 'html':
                 if (!(await this.shellStattHtml(req, res, result))) {
+                    KennelRunHandler.setzeHttpCache(req, res, art, waves);
                     res.setHeader('Content-Type', 'text/html; charset=utf-8');
                     res.status(200).send(result);
                 }
                 break;
             case 'markdown':
+                KennelRunHandler.setzeHttpCache(req, res, art, waves);
                 res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
                 res.status(200).send(result);
                 break;
             case 'json':
+                KennelRunHandler.setzeHttpCache(req, res, art, waves);
                 res.setHeader('Content-Type', 'application/json; charset=utf-8');
                 res.status(200).json(result);
                 break;
@@ -1658,6 +1720,7 @@ export class KennelRunHandler {
             return;
         }
         if (outcome.status === 'empty') {
+            KennelRunHandler.setzeHttpCache(req, res, 'json', waves);
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
             res.status(200).send('null');
             return;
@@ -1846,6 +1909,7 @@ export class KennelRunHandler {
             });
         } catch (err) {
             console.error(err);
+            KennelRunHandler.fehlerOhneCache(res);
             res.status(500).json({ error: KennelRunHandler.errorText(err, access) });
         }
     }
@@ -1886,6 +1950,7 @@ export class KennelRunHandler {
             });
         } catch (err) {
             console.error(err);
+            KennelRunHandler.fehlerOhneCache(res);
             res.status(500).json({ error: KennelRunHandler.errorText(err, access) });
         }
     }

@@ -7,7 +7,13 @@
  * Die Seite laeuft mit einem Zaehl-Lauf und einem Zaehl-Fingerabdruck (keine Kennel-Laeufe); der Dauer-Eintrag liegt im
  * Speicher der Config (Cache-DB des Laufs). Der Hash ohne Server-Stand wird an den echten KennelFingerprints geprueft.
  */
-import type { IKennelConfig } from '@martinschmieschek/slopdogs-core/runtime';
+import { SerializedDog, type IKennelConfig, type ISerializedDogConfig } from '@martinschmieschek/slopdogs-core/runtime';
+import { randomUUID } from 'crypto';
+import { Controller } from '../../api/Controller';
+import { DogReferenceIndex } from '../../services/DogReferenceIndex';
+import { KennelHttpCache } from '../../services/kennelCache/KennelHttpCache';
+import type { IStore } from '../../store/IStore';
+import type { IDogStatsStore } from '../../store/IKennelStatsStore';
 import type { ICacheStore } from '../../config/cache/ICacheStore';
 import { RamCacheStore } from '../../config/cache/RamCacheStore';
 import type { KennelCacheClassifier } from '../../services/kennelCache/KennelCacheClassifier';
@@ -22,6 +28,9 @@ export interface KennelListPageTestDeps {
     cacheStore?: ICacheStore;
     /** Die Klassen des echten Lauf-Handlers (KennelRunHandler.cacheClasses) — fuer den Hash ohne Server-Stand. */
     cacheClasses: KennelCacheClassifier;
+    /** Der Store der Dogs (derselbe, den cacheClasses liest) und die Base-Dogs: Speichern wie MCP save_node. */
+    nodesStore?: IStore;
+    baseDogsMap?: Map<string, unknown>;
 }
 
 /** Ein Lauf, der zaehlt und auf Zuruf wartet; die Ausgabe traegt die Laufnummer. */
@@ -64,6 +73,7 @@ class FakeCode {
     missing = false;
     server = 's1';
     foreign = false;
+    cacheControl = 'private, max-age=300, stale-while-revalidate=86400';
     /** Der Fingerabdruck wirft (DB weg). */
     fail = false;
     private gate: Promise<void> | null = null;
@@ -97,6 +107,7 @@ class FakeCode {
                   lineages: [...this.lineages],
                   server: this.server,
                   foreign: this.foreign,
+                  cacheControl: this.cacheControl,
               };
     }
 }
@@ -134,6 +145,11 @@ export class KennelListPageTests {
             this.limitCases(this.store),
         );
         await this.check('Kennel-Liste: Hash des Codes ohne Server-Stand', () => this.codeHashCases());
+        if (this.deps.nodesStore && this.deps.baseDogsMap)
+            await this.check(
+                'Kennel-Liste: Speichern ueber den Controller von MCP save_node baut sofort neu (Lineage, Version, Serie, Index-Fehler)',
+                () => this.saveCases(this.store, this.deps.nodesStore!, this.deps.baseDogsMap!),
+            );
         await this.check('Kennel-Liste: Schriften unter /static/landing eine Woche, sonst nichts', () => this.fontCases());
     }
 
@@ -146,6 +162,115 @@ export class KennelListPageTests {
             this.addResult(name, false, err instanceof Error ? err.message : String(err));
         } finally {
             await this.cleanup(this.store);
+        }
+    }
+
+    /**
+     * Live-Befund 17.12.: nach MCP save_node lieferte /kennels die alte Huelle bis zum Takt. Hier der echte Weg: derselbe
+     * Controller (mit Referenzindex), den save_node ruft, der echte Fingerabdruck (codeOf) und die Seite am onChange des
+     * Index — die neue Seite muss kommen, ohne dass jemand /kennels fragt.
+     */
+    private async saveCases(store: ICacheStore, nodesStore: IStore, baseDogsMap: Map<string, unknown>): Promise<void> {
+        const W = KennelListPageTests;
+        const refIndex = new DogReferenceIndex(nodesStore as unknown as IDogStatsStore, nodesStore, baseDogsMap);
+        const nodes = new Controller<ISerializedDogConfig>(nodesStore, SerializedDog.name, true, { refIndex });
+        // Ein Index, dessen Referenzen nicht geschrieben werden koennen (DB weg): gespeichert ist der Dog trotzdem.
+        const kaputterStore = new Proxy(nodesStore, {
+            get: (target, prop) => {
+                if (prop === 'replaceReferences') return async () => Promise.reject(new Error('Referenzen: DB weg'));
+                const value = (target as unknown as Record<string | symbol, unknown>)[prop];
+                return typeof value === 'function' ? value.bind(target) : value;
+            },
+        });
+        const kaputterIndex = new DogReferenceIndex(kaputterStore as unknown as IDogStatsStore, nodesStore, baseDogsMap);
+        const nodesKaputt = new Controller<ISerializedDogConfig>(nodesStore, SerializedDog.name, true, { refIndex: kaputterIndex });
+        const created: string[] = [];
+        const neu = async (name: string): Promise<{ lineage: string; version: string }> => {
+            const r = await nodes.create({
+                displayName: name,
+                theRun: 'return { v: 1 };',
+                parentsRequired: [],
+                parentsOptional: [],
+                visibility: 'public',
+            } as never);
+            if (!r.ok || !r.data) throw new Error(`${name} nicht angelegt: ${r.error}`);
+            const lineage = String((r.data as unknown as { lineageId: string }).lineageId);
+            created.push(lineage);
+            return { lineage, version: String(r.data.id) };
+        };
+        try {
+            const a = await neu('StartupKlSaveA');
+            const b = await neu('StartupKlSaveB');
+            const fingerprints = new KennelFingerprints(this.deps.cacheClasses, () => 'server', 0);
+            const config = {
+                id: 'startup-kl-save-v1',
+                lineageId: KennelListPageTests.KENNEL,
+                dogIds: [a.lineage, b.lineage],
+                visibility: 'public',
+            } as unknown as IKennelConfig;
+            const runner = new FakeRunner('gespeichert');
+            const page = new KennelListPage({ kennelId: KennelListPageTests.KENNEL, enabled: true, memoMs: 600_000 });
+            page.use(
+                runner,
+                {
+                    code: async () => ({
+                        kennelVersion: String(config.id),
+                        server: 's',
+                        cacheControl: KennelHttpCache.REVALIDATE,
+                        ...(await fingerprints.codeOf(config)),
+                    }),
+                },
+                store,
+            );
+            refIndex.onChange((change) => page.markChanged(change));
+            kaputterIndex.onChange((change) => page.markChanged(change));
+            await page.warm(5_000);
+            expect(page.peek()?.includes('gespeichert-1') === true, 'Start: erste Seite');
+            // save_node gibt die Lineage oder eine Versions-GUID weiter, dazu theRun (wie mcp/tools/nodes.ts).
+            const speichere = async (ctl: Controller<ISerializedDogConfig>, id: string, n: number) => {
+                const r = await ctl.save({ id, theRun: `return { v: ${n} };`, parentsRequired: [], parentsOptional: [] } as never);
+                if (!r.ok) throw new Error(`Speichern ${id}: ${r.error}`);
+            };
+            await speichere(nodes, a.lineage, 2);
+            await W.waitFor('per Lineage: neue Seite ohne Anfrage', () => page.peek()?.includes('gespeichert-2') === true);
+            await speichere(nodes, b.version, 3);
+            await W.waitFor('per Versions-GUID: neue Seite ohne Anfrage', () => page.peek()?.includes('gespeichert-3') === true);
+            // Serie (live: 13 Dogs hintereinander): Aenderungen waehrend des Laufs fuehren zu genau einem Lauf danach.
+            runner.hold();
+            await speichere(nodes, a.lineage, 4);
+            await W.waitFor('Serie: Lauf 4 begonnen', () => runner.runs === 4);
+            await speichere(nodes, b.lineage, 5);
+            await speichere(nodes, a.lineage, 6);
+            runner.release();
+            await W.waitFor('Serie: danach ohne Anfrage der letzte Stand', () => page.peek()?.includes('gespeichert-5') === true);
+            await W.pause();
+            expect(runner.runs === 5, `Serie: ${runner.runs} Laeufe (erwartet 5)`);
+            // Der Index scheitert beim Schreiben: die Seite hoert trotzdem davon.
+            const warn = console.warn;
+            console.warn = () => undefined;
+            try {
+                await speichere(nodesKaputt, a.lineage, 7);
+            } finally {
+                console.warn = warn;
+            }
+            await W.waitFor('Index-Fehler: neue Seite trotzdem', () => page.peek()?.includes('gespeichert-6') === true);
+            // Spalte und Konfig nennen verschiedene Lineages (Altbestand): /kennels hoert auf beide.
+            const spalte = randomUUID();
+            const konfig = randomUUID();
+            await nodesStore.save({
+                id: randomUUID(),
+                type: SerializedDog.name,
+                lineageId: spalte,
+                displayName: 'StartupKlSaveAlias',
+                serializedDogConfig: JSON.stringify({ lineageId: konfig, displayName: 'StartupKlSaveAlias', theRun: 'return 1;' }),
+                visibility: 'public',
+                createdAt: new Date(),
+            } as never);
+            created.push(spalte);
+            const code = await fingerprints.codeOf({ ...config, dogIds: [spalte] } as IKennelConfig);
+            expect(code.lineages.includes(spalte) && code.lineages.includes(konfig), `Alias: ${code.lineages.join(', ')}`);
+        } finally {
+            for (const lineage of created) await nodes.deleteRef(lineage).catch(() => undefined);
         }
     }
 
@@ -266,9 +391,7 @@ export class KennelListPageTests {
         await W.pause();
         expect(runner.runs === 2, `SWR: genau ein Neuaufbau zur Zeit (${runner.runs - 1})`);
         runner.release();
-        await W.waitFor('SWR: danach die neue Seite', () => page.peek()?.includes('lauf-2') === true);
-        // Die Aenderung waehrend des Laufs ist nicht verloren: die naechste Anfrage prueft erneut und baut neu.
-        expect((await page.page())?.includes('lauf-2') === true, 'SWR: die Anfrage danach wartet wieder nicht');
+        // Die Aenderung waehrend des Laufs ist nicht verloren: gleich danach ein dritter Lauf, ohne Anfrage.
         await W.waitFor('Aenderung waehrend des Laufs: dritter Lauf', () => page.peek()?.includes('lauf-3') === true);
         await W.pause();
         expect(runner.runs === 3, `Aenderung waehrend des Laufs: ${runner.runs} Laeufe`);

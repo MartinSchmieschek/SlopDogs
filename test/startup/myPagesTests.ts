@@ -70,6 +70,8 @@ interface RouteLayer {
 export class MyPagesTests {
     static readonly ROTATION = 'startup-pages-rotation';
     static readonly DEFAULT_LIST = 'startup-pages-default-list';
+    /** Was code() fuer die Liste meldet (KennelHttpCache: rein, unendlich). */
+    static readonly LIST_CACHE_CONTROL = 'private, max-age=300, stale-while-revalidate=86400';
     static readonly MINE = 'startup-pages-mine';
     static readonly LIST = 'startup-pages-list';
     static readonly FOREIGN = 'startup-pages-foreign';
@@ -183,6 +185,7 @@ export class MyPagesTests {
                           hash: JSON.stringify(head.data.dogIds ?? []),
                           lineages: [],
                           server: 's',
+                          cacheControl: MyPagesTests.LIST_CACHE_CONTROL,
                           foreign: false,
                       }
                     : null;
@@ -281,7 +284,7 @@ export class MyPagesTests {
             'GET /kennels anonym',
             await server.request('GET', '/kennels'),
             'default-list-page',
-            KennelListPage.CACHE_CONTROL,
+            MyPagesTests.LIST_CACHE_CONTROL,
         );
 
         const status = async (headers: Record<string, string>) => {
@@ -342,7 +345,14 @@ export class MyPagesTests {
             code: async (kennelId) => {
                 const head = await this.deps.kennelsController.getById(kennelId);
                 return head.ok && head.data
-                    ? { kennelVersion: String(head.data.id), hash: 'h', lineages: [], server: 's', foreign: false }
+                    ? {
+                          kennelVersion: String(head.data.id),
+                          hash: 'h',
+                          lineages: [],
+                          server: 's',
+                          foreign: false,
+                          cacheControl: MyPagesTests.LIST_CACHE_CONTROL,
+                      }
                     : null;
             },
         });
@@ -378,7 +388,7 @@ export class MyPagesTests {
                 const reply = await server.request('GET', '/kennels', headers);
                 if (reply.status !== 200 || reply.headers.location !== undefined || !reply.body.includes('default-list-page'))
                     throw new Error(`Memo ${who}: ${reply.status} ${reply.headers.location ?? ''}`);
-                if (reply.headers['cache-control'] !== KennelListPage.CACHE_CONTROL)
+                if (reply.headers['cache-control'] !== MyPagesTests.LIST_CACHE_CONTROL)
                     throw new Error(`Memo ${who}: Cache-Control ${reply.headers['cache-control']}`);
                 if (/cookie/i.test(MyPagesTests.header(reply, 'vary')))
                     throw new Error(`Memo ${who}: Vary ${MyPagesTests.header(reply, 'vary')}`);

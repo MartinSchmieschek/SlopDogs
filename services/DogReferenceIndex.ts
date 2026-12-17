@@ -100,6 +100,10 @@ export class DogReferenceIndex {
 
     /** Kennel gespeichert (create, neue Version, heal): seine Crew ersetzt die alte. */
     async replaceKennelRefs(lineageId: string, ownerId: string | null | undefined, dogIds: unknown): Promise<void> {
+        await this.announcingFailure('kennel', lineageId, () => this.writeKennelRefs(lineageId, ownerId, dogIds));
+    }
+
+    private async writeKennelRefs(lineageId: string, ownerId: string | null | undefined, dogIds: unknown): Promise<void> {
         const rows: DogReferenceRow[] = [];
         const ids = stringList(dogIds);
         for (const [position, raw] of ids.entries()) {
@@ -119,6 +123,23 @@ export class DogReferenceIndex {
 
     /** Dog gespeichert (create, neue Version): seine parents ersetzen die alten. */
     async replaceDogRefs(lineageId: string, ownerId: string | null | undefined, required: unknown, optional: unknown): Promise<void> {
+        await this.announcingFailure('dog', lineageId, () => this.writeDogRefs(lineageId, ownerId, required, optional));
+    }
+
+    /**
+     * Gespeichert ist die Version schon, wenn der Index sie nachzieht. Scheitert das Schreiben der Referenzen (DB, Lookup),
+     * hoeren die Zuhoerer trotzdem davon — sonst bliebe /kennels bis zu seinem Takt alt (Live-Befund 17.12.).
+     */
+    private async announcingFailure(kind: DogReferenceFromKind, key: string, write: () => Promise<void>): Promise<void> {
+        try {
+            await write();
+        } catch (err) {
+            this.changed({ kind, key });
+            throw err;
+        }
+    }
+
+    private async writeDogRefs(lineageId: string, ownerId: string | null | undefined, required: unknown, optional: unknown): Promise<void> {
         const rows: DogReferenceRow[] = [];
         for (const [kind, list] of [
             ['required', stringList(required)],

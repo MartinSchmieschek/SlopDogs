@@ -4,7 +4,7 @@
 // Remembered rows (data-pre, SlopdogsKennelsScriptCache) stand in for the plain view of their sort until its first
 // page settles over them: no skeleton, no scroll jump, no row animation; any other view or sort drops them at once, and
 // so does an error (no remembered row next to the error banner as if it were fresh). A fresh first page of the plain
-// view is remembered under its sort for the next visit.
+// view is remembered under its sort for the next visit. The first answer also says who asks (K.takeIch, `ich`).
 function kennelsList(K) {
     var S = K.S,
         CFG = K.CFG,
@@ -34,8 +34,9 @@ function kennelsList(K) {
             q: S.q,
             sort: S.sort,
             dir: S.dir,
-            mine: S.mine && !!S.user,
-            favorites: S.fav && !!S.user,
+            // Before the first answer nobody knows who asks: the filter goes out, the answer says (K.takeIch).
+            mine: S.mine && (!S.ready || !!S.user),
+            favorites: S.fav && (!S.ready || !!S.user),
         };
         function current() {
             return gen === S.gen;
@@ -43,6 +44,7 @@ function kennelsList(K) {
         return K.API.list(p, current).then(
             function (res) {
                 if (!current()) return;
+                if (K.takeIch(res, p)) return K.load(true);
                 var swap = replace && S.pre,
                     page = Array.isArray(res.data) ? res.data : [],
                     seen = {},
@@ -69,6 +71,7 @@ function kennelsList(K) {
             },
             function (err) {
                 if (!current()) return;
+                K.ichFailed();
                 S.loading = false;
                 S.more = false;
                 S.pre = false;

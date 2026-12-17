@@ -60,6 +60,7 @@ import { LeadOutcome } from '../../services/LeadOutcome';
 import type { BaseDogSchluessel } from '../../services/schluessel/BaseDogSchluessel';
 import { toSwaggridCast } from '../../services/swaggridAdapter';
 import { redactWavesForCtx } from '../../services/wavesRedaction';
+import { KennelHttpCache } from '../../services/kennelCache/KennelHttpCache';
 import { DateiAuslieferung, type DateiAuslieferungAuftrag } from '../../services/dateiAusgabe/DateiAuslieferung';
 import type { AbrufAnmelden } from '../../services/dateien/DateiGrenzen';
 import { DateiTypRegel } from '../../services/dateien/DateiTypRegel';
@@ -1471,9 +1472,11 @@ export class DateiAusgabeTests {
                 h['access-control-expose-headers'] === CorsHeaders.EXPOSED && h['access-control-allow-origin'] === '*',
                 `${id}: CORS`,
             );
-            for (const k of ['content-disposition', 'accept-ranges', 'cross-origin-resource-policy', 'cache-control', 'x-frame-options']) {
+            for (const k of ['content-disposition', 'accept-ranges', 'cross-origin-resource-policy', 'x-frame-options']) {
                 T.erwarte(h[k] === undefined, `${id}: neue Kopfzeile ${k}=${String(h[k])}`);
             }
+            // Cache-Control kommt aus der Regel der Kennel-Ausgaben (KennelHttpCache; TTL 0: nur revalidieren), nie aus der Datei-Auslieferung.
+            T.erwarte(h['cache-control'] === KennelHttpCache.REVALIDATE, `${id}: Cache-Control ${String(h['cache-control'])}`);
         }
     }
 

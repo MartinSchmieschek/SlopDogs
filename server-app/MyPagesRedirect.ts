@@ -67,6 +67,11 @@ export class MyPagesRedirect {
         };
     }
 
+    /** Die eigene Liste des Aufrufers (Kontoseite), oder null — fuer `ichListe` in GET /api/kennels. */
+    ownListOf(ctx: AuthCtx | undefined): Promise<string | null> {
+        return ctx?.user?.id ? this.targetOf(ctx, 'list') : Promise.resolve(null);
+    }
+
     private async listStatusOf(ctx: AuthCtx | undefined, page: KennelListPage): Promise<KennelListStatusView> {
         const own = await this.targetOf(ctx, 'list');
         if (own) return { active: true, kennelId: own, source: 'user' };

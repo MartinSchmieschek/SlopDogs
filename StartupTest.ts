@@ -62,6 +62,7 @@ import { LandingKennels } from './mcp/auth/landingKennels';
 import { Maintainers } from './mcp/auth/maintainers';
 import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-data/kennels/slopdogs-kennels';
 import { MyPagesTests } from './test/startup/myPagesTests';
+import { UserApiCacheTests } from './test/startup/userApiCacheTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
 import { KennelListPageTests } from './test/startup/kennelListPageTests';
 import { KennelAusgabeTests } from './test/startup/kennelAusgabeTests';
@@ -234,6 +235,8 @@ export class StartupTest {
             await new KennelListPageTests((name, passed, error) => this.addResult(name, passed, error), {
                 cacheStore,
                 cacheClasses: cacheRunHandler.cacheClasses,
+                nodesStore,
+                baseDogsMap,
             }).run();
             // App-Config: Vertrag jedes Cache-Speichers (RAM, zwei Stufen, Speicher der Config), Handler, Config-Lader.
             await new CacheStoreTests((name, passed, error) => this.addResult(name, passed, error), cacheStore).run();
@@ -275,6 +278,8 @@ export class StartupTest {
                 toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, pagesRunHandler),
                 app,
             }).run();
+            // Nutzerabhaengige API der Kennel-Liste: angemeldet private no-cache + Vary, anonym kurz (UserApiCache).
+            await new UserApiCacheTests((name, passed, error) => this.addResult(name, passed, error)).run(app);
 
             // Kennel-Liste per Datenbank: alt = neu (REST, MCP, Landing), Rechte in SQL, Kopf-Pflege und Backfill.
             await new KennelListeTests((name, passed, error) => this.addResult(name, passed, error), {

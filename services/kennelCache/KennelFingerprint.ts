@@ -82,7 +82,8 @@ export class KennelFingerprints {
             .update(JSON.stringify(this.contentOf(config, dogs)))
             .digest('hex');
         const foreign = dogs.unresolved.length > 0 || dogs.own.some((dog) => !dog.acl || (dog.acl.ownerId ?? null) !== null);
-        return { hash, lineages: [...dogs.own.map((dog) => dog.lineageId), ...dogs.unresolved], foreign };
+        const lineages = [...new Set([...dogs.own.flatMap((dog) => [dog.lineageId, ...(dog.aliases ?? [])]), ...dogs.unresolved])];
+        return { hash, lineages, foreign };
     }
 
     private async compute(config: IKennelConfig): Promise<KennelFingerprint> {

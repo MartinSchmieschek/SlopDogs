@@ -1,4 +1,4 @@
-// SlopDogs kennel list · script: auth. Fills the auth slot from /auth/me: anonymous gets Sign in
+// SlopDogs kennel list · script: auth. Fills the auth slot from `ich` of the list answer (/auth/me only when the list fails): anonymous gets Sign in
 // (/login?returnTo=here) and the sign-in hint; signed in gets the avatar with the account menu (Account, Keys,
 // Sign out); local mode shows "local" without sign in or out. Favorites and + New sign in through Google directly.
 function kennelsAuth(K) {
@@ -38,7 +38,7 @@ function kennelsAuth(K) {
             who.appendChild(a);
             return;
         }
-        var name = S.user.name || S.user.email || 'local';
+        var name = S.mode === 'local' ? S.user.name || 'local' : S.user.name || S.user.email || COPY.account;
         var b = d.createElement('button');
         b.type = 'button';
         b.className = 'sd-btn sd-btn--bare trigger';
@@ -69,7 +69,7 @@ function kennelsAuth(K) {
         m.setAttribute('aria-label', COPY.account);
         var note = d.createElement('p');
         note.className = 'note sd-small';
-        note.textContent = S.mode === 'local' ? COPY.local : S.user.email || '';
+        note.textContent = S.mode === 'local' ? COPY.local : S.user.name || '';
         m.appendChild(note);
         m.appendChild(item('a', COPY.account, '/account'));
         m.appendChild(item('a', COPY.keys, '/account?tab=keys'));
