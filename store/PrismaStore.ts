@@ -38,6 +38,7 @@ import type {
     KennelListenZeile,
 } from './IKennelKopfStore';
 import { KennelKopfTabelle } from './KennelKopfTabelle';
+import type { KennelAusgabeArt } from '../services/KennelAusgabe';
 import { KennelKopfRegel } from './KennelKopfRegel';
 import { istNeuer, naechsterStempel, neuesteZuerst } from './VersionsZeit';
 
@@ -1001,6 +1002,10 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
 
     public async syncKennelHeads(options?: { batchSize?: number; log?: (line: string) => void }): Promise<KennelKopfAbgleichBericht> {
         return this.kopf.abgleich(options);
+    }
+
+    public async setzeKennelAusgabe(lineageId: string, ausgabe: KennelAusgabeArt, seit: Date): Promise<boolean> {
+        return this.kopf.setzeAusgabe(lineageId, ausgabe, seit);
     }
 
     // --- Aufrufe und Sterne je Kennel-Lineage (P4, IKennelStatsStore) ---

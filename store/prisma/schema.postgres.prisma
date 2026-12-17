@@ -184,6 +184,8 @@ model KennelKopf {
   leadFailed          Int       @default(0)       // Laeufe mit gescheitertem Lead
   ratingCount         Int       @default(0)
   ratingSum           Int       @default(0)
+  ausgabe             String?                     // zuletzt beobachtete Art der Lead-Ausgabe: html | lobby | markdown | json; null = noch kein Lauf (services/KennelAusgabe.ts)
+  ausgabeSeit         DateTime?                   // Zeitpunkt der Erkennung — geschrieben nur, wenn die Art wechselt
 
   @@index([effectiveVisibility])
   @@index([ownerId])

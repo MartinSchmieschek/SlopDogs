@@ -2,6 +2,7 @@
 // LIMIT/OFFSET und COUNT in SQL, die schlanken Zeilen einer Seite und der Abgleich mit dem Bestand.
 // Gepflegt wird die Tabelle beim Schreiben im Store selbst (PrismaStore save/delete/setFrozen, Flush, Bewertung).
 import type { UsageFilter } from '../api/routes/ListQuery';
+import type { KennelAusgabeArt } from '../services/KennelAusgabe';
 
 /** Wer liest: Super-User (alles), ein Nutzer (eigene, geteilte, Community, oeffentlich ausfuehrbare) oder anonym. */
 export interface KennelKopfLeser {
@@ -35,6 +36,8 @@ export interface KennelKopfAbfrage {
     /** proven/minReliability gesetzt: Kennels erfuellen das nie — die Seite ist leer. */
     nichts: boolean;
     usage: UsageFilter | null;
+    /** ausgabe=: nur Kennels, deren zuletzt beobachtete Ausgabe diese Art ist. */
+    ausgabe: KennelAusgabeArt | null;
     sortierung: KennelKopfSortierung;
     richtung: 'asc' | 'desc';
     /** usage=top ohne sort: meiste Aufrufe zuerst (gesamt, dann 30 Tage), Gleichstand nach id aufsteigend. */
@@ -79,6 +82,8 @@ export interface KennelKopfTreffer {
     lineageId: string;
     versionId: string;
     kennelForm: boolean;
+    /** Zuletzt beobachtete Art der Lead-Ausgabe (KennelAusgabe), null = noch kein Lauf. Fehlt, wo die Abfrage sie nicht liest. */
+    ausgabe?: KennelAusgabeArt | null;
 }
 
 export interface KennelKopfSeite {
@@ -132,4 +137,10 @@ export interface IKennelKopfStore {
      * Zahlen nachziehen. Idempotent, in Stapeln, nur Kopf-Metadaten im Speicher.
      */
     syncKennelHeads(options?: { batchSize?: number; log?: (line: string) => void }): Promise<KennelKopfAbgleichBericht>;
+
+    /**
+     * Setzt die Art der Lead-Ausgabe einer Lineage samt Zeitpunkt — nur, wenn sie von der gespeicherten abweicht (ein
+     * UPDATE mit Bedingung, nie ein Anlegen). true = geschrieben. Eine Lineage ohne Kopfzeile bleibt ohne.
+     */
+    setzeKennelAusgabe(lineageId: string, ausgabe: KennelAusgabeArt, seit: Date): Promise<boolean>;
 }

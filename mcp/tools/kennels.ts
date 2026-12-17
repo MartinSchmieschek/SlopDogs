@@ -26,6 +26,7 @@ import {
 import { LandingKennels } from '../auth/landingKennels';
 import { type BaseDogInfo, type ToolDef, type ToolDeps, ok, fail, resolveTsCode, codeHinweise, McpRunAdmission } from './types';
 import { LeadOutcome } from '../../services/LeadOutcome';
+import { KENNEL_AUSGABEN, KENNEL_AUSGABE_HELP, KennelAusgabe, type KennelAusgabeArt } from '../../services/KennelAusgabe';
 import {
     BASE_DOG_PREFIX,
     KENNEL_PUBLIC_PREFIX,
@@ -356,7 +357,7 @@ function kennelMutationRefusal(kennel: any, ctx: AuthCtx, id: string): string {
 }
 
 /** Minimal projection for list_kennels — no payloads, no layout. */
-function leanKennel(k: any) {
+function leanKennel(k: any, ausgabe: KennelAusgabeArt | null) {
     return {
         id: k.id,
         lineageId: k.lineageId,
@@ -365,6 +366,7 @@ function leanKennel(k: any) {
         dogCount: Array.isArray(k.dogIds) ? k.dogIds.length : 0,
         visibility: k.visibility ?? 'public',
         updatedAt: k.updatedAt,
+        ausgabe,
     };
 }
 
@@ -372,7 +374,7 @@ function leanKennel(k: any) {
  * get_kennel fuer RUN (W9): wer ausfuehren, aber nicht lesen darf, bekommt den Namen und seine
  * Rechte — keine dogIds, keine Presence-Flags, keinen Owner.
  */
-function kennelRunHeader(k: any, ctx: AuthCtx) {
+function kennelRunHeader(k: any, ctx: AuthCtx, ausgabe: KennelAusgabeArt | null) {
     return {
         id: k.id,
         lineageId: k.lineageId,
@@ -380,6 +382,7 @@ function kennelRunHeader(k: any, ctx: AuthCtx) {
         emoji: k.emoji,
         visibility: k.visibility ?? 'public',
         frozen: isFrozen(k),
+        ausgabe,
         myRights: rightsOf(k, ctx),
     };
 }
@@ -390,7 +393,7 @@ function runErrorText(err: any, access: Access): string {
 }
 
 /** Header projection for get_kennel — payload presence flagged, not dumped. */
-function kennelHeader(k: any, ctx: AuthCtx) {
+function kennelHeader(k: any, ctx: AuthCtx, ausgabe: KennelAusgabeArt | null) {
     return {
         id: k.id,
         lineageId: k.lineageId,
@@ -398,6 +401,7 @@ function kennelHeader(k: any, ctx: AuthCtx) {
         name: k.name,
         description: k.description,
         emoji: k.emoji,
+        ausgabe,
         dogIds: Array.isArray(k.dogIds) ? k.dogIds : [],
         visibility: k.visibility ?? 'public',
         ownerId: k.ownerId ?? null,
@@ -458,7 +462,9 @@ export function getKennelTools(): ToolDef[] {
         {
             name: 'list_kennels',
             description:
-                'Lists kennels visible to the current user — every kennel you may run, run-only kennels included. Returns minimal metadata only (id, lineageId, name, emoji, dogCount, visibility, updatedAt) and `stats` {calls: {total, last30d, leadFailed, leadFailed30d, ranked, ranked30d}, rating: {avg, count, score}}. Find kennels by usage and stars: `{search, sort: "rating" | "calls30d", dir: "desc"}`; filter with minStars (raw average) and minCalls (ranked calls). Filter by how they are used with `usage`: "top" (called, most calls first), "never_used" (0 calls), "never_worked" (called, every run failed), "failing" (a failed run in the last 30 days), "dormant" (called once, silent for 30 days) — e.g. `{search: "weather", usage: "top"}` or `{usage: "failing", sort: "failures30d", dir: "desc"}`; exact definitions in the `usage` parameter. WITHOUT limit the result is a bare array (legacy shape); WITH limit an envelope {kennels, total, offset, limit, hasMore}. Use get_kennel for the header, and the get_kennel_* tools for payload fields (they need the read right).',
+                'Lists kennels visible to the current user — every kennel you may run, run-only kennels included. Returns minimal metadata only (id, lineageId, name, emoji, dogCount, visibility, updatedAt, ausgabe) and `stats` {calls: {total, last30d, leadFailed, leadFailed30d, ranked, ranked30d}, rating: {avg, count, score}}. Find kennels by usage and stars: `{search, sort: "rating" | "calls30d", dir: "desc"}`; filter with minStars (raw average) and minCalls (ranked calls). Filter by how they are used with `usage`: "top" (called, most calls first), "never_used" (0 calls), "never_worked" (called, every run failed), "failing" (a failed run in the last 30 days), "dormant" (called once, silent for 30 days) — e.g. `{search: "weather", usage: "top"}` or `{usage: "failing", sort: "failures30d", dir: "desc"}`; exact definitions in the `usage` parameter. WITHOUT limit the result is a bare array (legacy shape); WITH limit an envelope {kennels, total, offset, limit, hasMore}. Use get_kennel for the header, and the get_kennel_* tools for payload fields (they need the read right). ' +
+                KENNEL_AUSGABE_HELP +
+                ' Filter by it with `ausgabe`.',
             inputSchema: {
                 type: 'object',
                 additionalProperties: false,
@@ -484,6 +490,11 @@ export function getKennelTools(): ToolDef[] {
                         description: 'keep kennels whose raw average rating is >= minStars',
                     },
                     minCalls: { type: 'number', minimum: 0, description: 'keep kennels with at least this many ranked calls' },
+                    ausgabe: {
+                        type: 'string',
+                        enum: [...KENNEL_AUSGABEN],
+                        description: 'keep kennels whose last observed output is of this kind (html = web page, json = data)',
+                    },
                     limit: {
                         type: 'number',
                         minimum: 1,
@@ -506,13 +517,17 @@ export function getKennelTools(): ToolDef[] {
                     minStars: args.minStars,
                     minCalls: args.minCalls,
                     usage: args.usage,
+                    ausgabe: args.ausgabe,
                     limit: args.limit,
                     offset: args.offset,
                 });
                 const page = await liste.seite(query, ctx);
                 const entities = page.eintraege.map((e) => e.entity);
                 await deps.kennelStats.attachPage(entities);
-                const kennels = entities.map((k: any) => ({ ...leanKennel(k), stats: k.stats }));
+                const kennels = page.eintraege.map(({ entity, ausgabe }: { entity: any; ausgabe: KennelAusgabeArt | null }) => ({
+                    ...leanKennel(entity, ausgabe),
+                    stats: entity.stats,
+                }));
                 if (!query.isPaged) return ok(kennels);
                 return ok({
                     kennels,
@@ -526,7 +541,8 @@ export function getKennelTools(): ToolDef[] {
         {
             name: 'get_kennel',
             description:
-                'Returns the header of one kennel — identity, dogIds, visibility, owner, frozen, presence flags for the heavy fields (defaultBody/defaultQuery/task/nodes/edges) and `myRights: {run, read, edit, own, frozen}`. Use get_kennel_default_body / _default_query / _task / _layout to fetch those. If you may only run the kennel (run-only), you get {id, lineageId, name, emoji, visibility, frozen, myRights} — no dogIds, no config. Both forms carry `stats` (calls.ranked30d = ranked calls in the last 30 days; rating.avg/count/score, score = Bayes).',
+                'Returns the header of one kennel — identity, dogIds, visibility, owner, frozen, presence flags for the heavy fields (defaultBody/defaultQuery/task/nodes/edges) and `myRights: {run, read, edit, own, frozen}`. Use get_kennel_default_body / _default_query / _task / _layout to fetch those. If you may only run the kennel (run-only), you get {id, lineageId, name, emoji, visibility, frozen, ausgabe, myRights} — no dogIds, no config. Both forms carry `stats` (calls.ranked30d = ranked calls in the last 30 days; rating.avg/count/score, score = Bayes). ' +
+                KENNEL_AUSGABE_HELP,
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -540,9 +556,10 @@ export function getKennelTools(): ToolDef[] {
                 if (!result.ok || !result.data) return fail(result.error ?? 'not found');
                 const access = accessOf(result.data as any, ctx);
                 if (access === 'none') return fail(`Kennel ${args.id} not found`);
-                if (access === 'run') return ok(await deps.kennelStats.attachOne(kennelRunHeader(result.data, ctx)));
+                const ausgabe = await KennelAusgabe.vonKopf(deps.kennelsStore, result.data);
+                if (access === 'run') return ok(await deps.kennelStats.attachOne(kennelRunHeader(result.data, ctx, ausgabe)));
                 // Der Besitzer sieht in cacheClass zusaetzlich Herabstufung und Hinweis aus der Statistik (Ergebnis-Cache P4).
-                const withStats = await deps.kennelStats.attachOne(kennelHeader(result.data, ctx));
+                const withStats = await deps.kennelStats.attachOne(kennelHeader(result.data, ctx, ausgabe));
                 return ok({ ...withStats, ...(await cacheReportOf(result.data, ctx, deps, withStats.stats.calls)) });
             },
         },
@@ -1084,11 +1101,13 @@ export function getKennelTools(): ToolDef[] {
                         { source: 'mcp-run' },
                         { rohQuery: deps.kennelRunHandler.rohQueryFuer(config, args.query as Record<string, unknown> | undefined) },
                     );
+                    const lead = LeadOutcome.of(waves, config.dogIds?.[0]);
+                    // Dieselbe Regel wie /k/ und /execute: Lineage-Adresse, Standard-Eingabe, ein Wert — ohne auf die Datenbank zu warten.
+                    deps.kennelRunHandler.ausgabeBeobachten(config, KennelAusgabe.mcpAufruf(args), KennelAusgabe.desAusgangs(lead));
                     // Kennel-RUN (W3, W17 Stufe 1): only the run's shape, the lead status and the lead result.
                     if (access === 'run') return ok(kennelRunView(waves, config, Date.now() - startedAt));
                     // SECURITY (2026-09-13): strip code/runtime of nodes this caller may not read.
                     const safeWaves = await redactWavesForCtx(waves, ctx, deps.nodesStore);
-                    const lead = LeadOutcome.of(waves, config.dogIds?.[0]);
                     return ok({
                         lead: { status: lead.status, ...(lead.error !== undefined ? { error: lead.error } : {}) },
                         waves: safeWaves,
@@ -1155,7 +1174,9 @@ export function getKennelTools(): ToolDef[] {
                     if (denial) return fail(`${denial.message} (HTTP ${denial.status}, retry after ${denial.retryAfterSec} s)`);
                     deps.kennelRunHandler.recordCacheHit(config, 'mcp-execute');
                     const cached = KennelResultCache.valueOf(lookup.entry);
-                    return cached.status === 'ok' ? ok(cached.result) : ok({ result: null, hint: EMPTY_LEAD_HINT });
+                    if (cached.status !== 'ok') return ok({ result: null, hint: EMPTY_LEAD_HINT });
+                    deps.kennelRunHandler.ausgabeBeobachten(config, KennelAusgabe.mcpAufruf(args), KennelAusgabe.artVon(cached.result));
+                    return ok(cached.result);
                 }
                 const ticket = lookup.state === 'off' ? null : lookup.ticket;
                 const admitted = await McpRunAdmission.request(deps, ctx).granted();
@@ -1178,6 +1199,7 @@ export function getKennelTools(): ToolDef[] {
                     // Derselbe Ausgang wie GET /k/<id> (LeadOutcome): ok -> Ergebnis; empty -> null (kein Fehler);
                     // failed -> Tool-Fehler (Speicher-Waechter: "Server busy", voruebergehend); not_run -> Tool-Fehler.
                     const lead = LeadOutcome.of(waves, dogIds[0]);
+                    deps.kennelRunHandler.ausgabeBeobachten(config, KennelAusgabe.mcpAufruf(args), KennelAusgabe.desAusgangs(lead));
                     // Teil 7: eine Datei geht nie durch MCP — nur ihre Sicht und die Adresse, unter der /k/ sie ausliefert.
                     if (lead.status === 'ok' && lead.datei) {
                         const suche = new URLSearchParams(

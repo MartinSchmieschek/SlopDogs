@@ -147,6 +147,8 @@ Both Kennels and SerializedDogs have:
 
 `myRights: {run, read, edit, own, frozen, locked}` (`locked: 'landing'` = listed in the server env `LANDING_KENNEL_IDS`, read-only for everyone; `'frozen'`; or null) comes back on `get_kennel`, `get_node` and on every entry of the REST lists `GET /api/nodes` / `GET /api/kennels` — use it instead of re-deriving rights from the raw lists.
 
+`ausgabe` on every entry of `GET /api/kennels`, on `GET /api/kennels/:id` and on `get_kennel` / `list_kennels` is a hint, not a promise: the kind of output the kennel's lead delivered on its last observed run with its default input (no own query, no body) — `html` (a web page: link `/k/<id>`), `lobby` (live page for browsers, JSON snapshot for API clients), `markdown` or `json` (data: call it) — and `null` means no such run has been observed yet; filter with `?ausgabe=`.
+
 Special:
 - Entities with `ownerId = null` (seeds, legacy, released) **belong to the system**: everyone signed in reads and runs them, only a maintainer (`SLOPDOGS_MAINTAINER_EMAILS`) changes, deletes, freezes or hands them on — anyone else gets `system_owned`. Nobody else can claim one. To build on one, copy it.
 - **Cascade respects manual visibility:** when a kennel flips to public, only nodes whose `visibility IS NULL` (never explicitly set) cascade to public. A node you manually set to `run-only`, `public` or `private` is **never overwritten** by a kennel cascade. Other-user-owned nodes stay where they are.

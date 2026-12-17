@@ -15,6 +15,7 @@
 // other users exist.
 
 import type { AuthCtx } from '../../mcp/auth/middleware';
+import { KennelAusgabe, type KennelAusgabeArt } from '../../services/KennelAusgabe';
 
 /**
  * calls/calls30d = ranked usage (`stats.calls.ranked` / `.ranked30d`), rating = Bayes score
@@ -93,6 +94,8 @@ export class ListQuery {
         readonly minReliability: number | null = null,
         /** Keep only the caller's favourites (`favorites=1`, Spur U) — needs `favorite` on the items. */
         readonly favoritesOnly: boolean = false,
+        /** Kennels only (`ausgabe=`, applied in SQL by KennelListe): last observed output kind, or no filter. apply() ignores it. */
+        readonly ausgabe: KennelAusgabeArt | null = null,
     ) {}
 
     /**
@@ -115,6 +118,7 @@ export class ListQuery {
             ListQuery.SORT_FIELDS.includes(ListQuery.first(q.sort) as string),
             ListQuery.parseMinReliability(q.minReliability),
             ListQuery.parseFlag(q.favorites),
+            KennelAusgabe.parse(ListQuery.first(q.ausgabe)),
         );
     }
 
