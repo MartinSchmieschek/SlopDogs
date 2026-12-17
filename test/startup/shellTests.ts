@@ -2111,6 +2111,10 @@ export class ShellTests {
         const CFG = new Function(readFileSync(join(process.cwd(), 'seed-data/kennels/slopdogs-kennels/config.js'), 'utf8'))() as {
             deviceStores: string[];
             firstStore: string;
+            firstStoreOld: string;
+            firstMaxChars: number;
+            firstViews: number;
+            firstRows: number;
         };
         // Eine Abmelde-Routine, dieselben Praefixe in Liste, Shell-Paket und Angular.
         ShellTests.erwarte(
@@ -2121,7 +2125,7 @@ export class ShellTests {
             'slopdogs.shell.v1.konto': 'KontoAAAAAAAAAAAAAAA1',
             'slopdogs.shell.v1.SchluesselSchluessel1.standort': '1',
             'slopdogs.kennelList.lastOpened.v1': 'geheim',
-            'slopdogs.kennelList.first.v1': '{}',
+            'slopdogs.kennelList.first.v1': '{"items":[]}',
             'andere.app': 'bleibt',
         };
         // Die Angular-Quellen liegen nur im Repo; ein ausgerollter Server (Messlauf mit RUN_STARTUP_TESTS) hat nur dist/ und seed-data.
@@ -2147,8 +2151,14 @@ export class ShellTests {
         }
         // Cache der Liste (B-neu-1), wie nira6/cache-probe.cjs: was landet im Speicher?
         const speicher = ShellTests.speicherAttrappe(vorher);
-        const K: Record<string, unknown> = { S: { items: [] }, CFG: { ...CFG, pageSize: 20 } };
-        ShellTests.listenSkript('script-cache.js', { localStorage: speicher, JSON, Array })(K);
+        const sicht = { items: [] as unknown[], sort: 'name', dir: 'asc', q: '', mine: false, fav: false };
+        const K: Record<string, unknown> = {
+            S: sicht,
+            CFG: { ...CFG, pageSize: 20 },
+            viewKey: () => sicht.sort + '.' + sicht.dir,
+            standardView: () => !sicht.q && !sicht.mine && !sicht.fav,
+        };
+        ShellTests.listenSkript('script-cache.js', { localStorage: speicher, JSON, Array, Math })(K);
         const runner: AuthCtx = { user: { id: 'U-runner', email: 'r@test.invalid', name: null }, isSuperUser: false };
         const privatAlt = runView(
             { id: 'g', lineageId: 'g', name: 'privat-alt-runView', ownerId: 'u1', visibility: null, runners: ['U-runner'] },
@@ -2188,7 +2198,14 @@ export class ShellTests {
             privatAlt,
         ];
         (K.rememberFirst as (z: unknown[]) => void)(zeilen);
-        const gemerkt = JSON.parse(speicher.getItem(CFG.firstStore) ?? '{}').items as Array<Record<string, unknown>>;
+        type Seite = { view: string; items: Array<Record<string, unknown>> };
+        const seiten = (): Seite[] => JSON.parse(speicher.getItem(CFG.firstStore) ?? '{}').pages ?? [];
+        const gemerkt = seiten()[0].items;
+        ShellTests.erwarte(
+            seiten().length === 1 && seiten()[0].view === 'name.asc',
+            'eine Seite unter name.asc: ' + JSON.stringify(seiten().map((x) => x.view)),
+        );
+        ShellTests.erwarte(speicher.getItem(CFG.firstStoreOld) === null, 'die alte Form (v1) ist weg');
         ShellTests.erwarte(
             JSON.stringify(gemerkt.map((z) => z.id)) === '["a","b","f"]',
             'nur die anonyme Sicht: ' + gemerkt.map((z) => z.id),
@@ -2211,6 +2228,50 @@ export class ShellTests {
             ),
             'Rechte eines anonymen Besuchers',
         );
+        // Je Sortierung eine Seite, die neueste vorn, hoechstens CFG.firstViews; zu gross = diese Sortierung nicht gemerkt.
+        const merke = (sort: string, dir: string, zeilenListe: unknown[]) => {
+            sicht.sort = sort;
+            sicht.dir = dir;
+            (K.rememberFirst as (z: unknown[]) => void)(zeilenListe);
+        };
+        merke('calls30d', 'desc', [zeilen[0]]);
+        merke('rating', 'desc', [zeilen[5]]);
+        ShellTests.erwarte(
+            JSON.stringify(seiten().map((x) => x.view)) === '["rating.desc","calls30d.desc","name.asc"]',
+            'drei Sortierungen, neueste vorn: ' + JSON.stringify(seiten().map((x) => x.view)),
+        );
+        merke('updatedAt', 'desc', [zeilen[0]]);
+        ShellTests.erwarte(
+            seiten().length === CFG.firstViews && !seiten().some((x) => x.view === 'name.asc'),
+            'die aelteste Sortierung faellt: ' + JSON.stringify(seiten().map((x) => x.view)),
+        );
+        const riesig = { ...zeilen[0], description: 'x'.repeat(CFG.firstMaxChars) };
+        merke('calls30d', 'desc', [riesig]);
+        ShellTests.erwarte(
+            !seiten().some((x) => x.view === 'calls30d.desc') && seiten().length === 2,
+            'zu gross: die Sortierung ist vergessen: ' + JSON.stringify(seiten().map((x) => x.view)),
+        );
+        // Der Wiederholbesuch zeigt die Seite seiner gespeicherten Sortierung: erst der erste Bildschirm, der Rest danach.
+        merke(
+            'rating',
+            'desc',
+            Array.from({ length: 20 }, (_, i) => ({ ...zeilen[0], id: 'r' + i, lineageId: 'r' + i })),
+        );
+        const liste: unknown[] = [];
+        const spaeter: Array<() => void> = [];
+        Object.assign(sicht, { sort: 'rating', dir: 'desc', items: [], error: null });
+        Object.assign(K, {
+            $: () => ({ children: liste, appendChild: (z: unknown) => void liste.push(z), hidden: false }),
+            buildRow: (k: { id: string }) => ({ id: k.id, setAttribute: () => undefined, style: {} }),
+            later: (fn: () => void) => void spaeter.push(fn),
+        });
+        (K.showFirst as () => void)();
+        ShellTests.erwarte(liste.length === CFG.firstRows, 'erster Bildschirm sofort: ' + liste.length);
+        while (spaeter.length) spaeter.shift()!();
+        ShellTests.erwarte(
+            liste.length === 20 && (sicht as { pre?: boolean }).pre === true && (sicht as { preView?: string }).preView === 'rating.desc',
+            'gemerkte Seite der gespeicherten Sortierung: ' + liste.length,
+        );
         (K.forgetDevice as () => void)();
         ShellTests.erwarte(
             JSON.stringify([...speicher.daten.keys()]) === '["andere.app"]',
@@ -2221,9 +2282,28 @@ export class ShellTests {
             abmelden.includes('K.forgetDevice();') && !abmelden.includes('forgetFirst'),
             'Abmelden in der Liste ruft die Routine',
         );
+        // Eigene Liste: die Huelle unter /kennels zieht im Browser um (gleiche Query), unter /k/<id> nie (kein Kreis).
+        const umzug = (pfad: string, antwort: unknown): string[] => {
+            const ziele: string[] = [];
+            const boot: Record<string, unknown> = { S: {}, CFG, $: () => null, d: {} };
+            const ort = { pathname: pfad, search: '?sort=rating', replace: (u: string) => void ziele.push(u) };
+            ShellTests.listenSkript('script-boot.js', { location: ort, encodeURIComponent })(boot);
+            (boot.followOwnList as (r: unknown) => void)(antwort);
+            return ziele;
+        };
+        const eigene = { ok: true, active: true, source: 'user', kennelId: 'meine liste' };
+        ShellTests.erwarte(
+            JSON.stringify(umzug('/kennels', eigene)) === '["/k/meine%20liste?sort=rating"]',
+            'eigene Liste: Umzug von /kennels',
+        );
+        ShellTests.erwarte(umzug('/kennels/', eigene).length === 1, 'eigene Liste: auch /kennels/');
+        ShellTests.erwarte(umzug('/k/meine%20liste', eigene).length === 0, 'eigene Liste: unter /k/<id> kein Umzug');
+        ShellTests.erwarte(umzug('/kennels', { ...eigene, source: 'default' }).length === 0, 'ohne eigene Liste kein Umzug');
+        ShellTests.erwarte(umzug('/kennels', { ...eigene, active: false }).length === 0, 'eigene Liste aus: kein Umzug');
         // C-neu-3: ein Ladefehler blendet die gemerkten Zeilen aus (S.pre faellt, render zeichnet neu).
         const S = {
             pre: true,
+            preView: 'name.asc',
             items: [] as unknown[],
             gen: 0,
             offset: 0,
@@ -2240,6 +2320,7 @@ export class ShellTests {
             CFG: { pageSize: 20 },
             COPY: { error: 'Error {s}' },
             standardView: () => true,
+            viewKey: () => S.sort + '.' + S.dir,
             render: () => void gerendert.push(S.pre),
             t: (text: string, w: { s: unknown }) => text.replace('{s}', String(w.s)),
             API: { list: () => Promise.reject({ status: 503 }) },

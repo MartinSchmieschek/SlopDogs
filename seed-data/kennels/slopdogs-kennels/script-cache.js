@@ -1,10 +1,11 @@
-// SlopDogs kennel list · script: cache. The last first page of the standard view, remembered in localStorage
-// (CFG.firstStore, version in the key), so a repeat visit shows it at once while /api/kennels is still on its way;
-// the fresh page then settles over it. Only rows an anonymous visitor would get go in, and only as that visitor would
+// SlopDogs kennel list · script: cache. The last first page of each sort of the plain view (no search, no filter),
+// remembered in localStorage (CFG.firstStore, version in the key; at most CFG.firstViews sorts, the newest first), so a
+// repeat visit shows the page of its saved sort at once while /api/kennels is still on its way; the fresh page then
+// settles over it. Only rows an anonymous visitor would get go in, and only as that visitor would
 // see them: public, run-only, or an explicit community row (ownerId null and no visibility); a row without ownerId
 // (the RUN view hides it) or with an unknown visibility is left out, because the server may count it as private.
 // Run-only rows lose defaultQuery and dogIds (an anonymous visitor's RUN view has neither). Rights are an anonymous
-// visitor's, no favorite, no owner, so the entry needs no user key. At most CFG.firstMaxChars. Signing out forgets
+// visitor's, no favorite, no owner, so the entry needs no user key. At most CFG.firstMaxChars per sort. Signing out forgets
 // it with everything else this device knows about the account (K.forgetDevice: CFG.deviceStores, the same prefixes
 // as the Angular UI and the kennel shell). Rows come from K.buildRow. Storage errors count as "nothing remembered".
 function kennelsCache(K) {
@@ -53,22 +54,38 @@ function kennelsCache(K) {
             createdAt: k.createdAt,
         };
     }
-    function read() {
+    /** The remembered pages, newest first: [{ view: 'name.asc', items: [...] }, ...]. */
+    function pages() {
         try {
             var v = JSON.parse(localStorage.getItem(CFG.firstStore) || 'null');
-            return v && Array.isArray(v.items) ? v.items.slice(0, CFG.pageSize) : [];
+            return v && Array.isArray(v.pages)
+                ? v.pages.filter(function (p) {
+                      return p && typeof p.view === 'string' && Array.isArray(p.items);
+                  })
+                : [];
         } catch {
             return [];
         }
     }
-    /** Remembers a fresh first page of the standard view. */
+    function read(view) {
+        var hit = pages().filter(function (p) {
+            return p.view === view;
+        })[0];
+        return hit ? hit.items.slice(0, CFG.pageSize) : [];
+    }
+    /** Remembers a fresh first page of the plain view under its sort; the oldest sort beyond CFG.firstViews goes. */
     K.rememberFirst = function (page) {
-        var text = JSON.stringify({
-            items: page.filter(open).map(plain),
-        });
+        var view = K.viewKey(),
+            entry = { view: view, items: page.filter(open).map(plain) },
+            list = pages().filter(function (p) {
+                return p.view !== view;
+            });
+        if (JSON.stringify(entry).length <= CFG.firstMaxChars) list.unshift(entry);
+        list = list.slice(0, CFG.firstViews);
         try {
-            if (text.length > CFG.firstMaxChars) localStorage.removeItem(CFG.firstStore);
-            else localStorage.setItem(CFG.firstStore, text);
+            localStorage.removeItem(CFG.firstStoreOld);
+            if (list.length) localStorage.setItem(CFG.firstStore, JSON.stringify({ pages: list }));
+            else localStorage.removeItem(CFG.firstStore);
         } catch {
             /* storage full or off: the next visit loads as a first one */
         }
@@ -95,25 +112,35 @@ function kennelsCache(K) {
         }
     };
     /**
-     * Draws the remembered page as stand-in rows (data-pre) for the standard view, once, after the first paint
-     * (SlopdogsKennelsScriptEarly); sets S.pre. Not once the fresh page or an error is there.
+     * Draws the remembered page of the current sort as stand-in rows (data-pre) for the plain view, once, after the first
+     * paint (SlopdogsKennelsScriptEarly); sets S.pre and S.preView. The first screen at once (CFG.firstRows), the rest in
+     * idle slots (K.later). Not once the fresh page or an error is there.
      */
     K.showFirst = function () {
         if (S.firstShown || S.items.length || S.error) return;
         S.firstShown = true;
         var list = K.$('#list'),
-            items = K.standardView() ? read() : [];
-        items.forEach(function (k, i) {
-            try {
-                var row = K.buildRow(k, i);
-                row.setAttribute('data-pre', '');
-                row.style.animation = 'none';
-                list.appendChild(row);
-            } catch {
-                /* a broken entry is left out */
+            items = K.standardView() ? read(K.viewKey()) : [];
+        function add(from) {
+            var end = Math.min(items.length, from + (from ? CFG.rowChunk : CFG.firstRows));
+            for (var i = from; i < end; i++) {
+                try {
+                    var row = K.buildRow(items[i], i);
+                    row.setAttribute('data-pre', '');
+                    row.style.animation = 'none';
+                    list.appendChild(row);
+                } catch {
+                    /* a broken entry is left out */
+                }
             }
-        });
+            if (end < items.length)
+                K.later(function () {
+                    if (S.pre && !S.items.length) add(end);
+                });
+        }
+        add(0);
         S.pre = list.children.length > 0;
+        S.preView = K.viewKey();
         if (!S.pre) return;
         if (K.render) K.render();
         else K.$('#skeleton').hidden = true;

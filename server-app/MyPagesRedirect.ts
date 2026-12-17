@@ -7,6 +7,10 @@
 // Kopfzeilen: `/` und `/kennels` senden immer `Vary: Cookie`. Jede Antwort an einen Eingeloggten — Umleitung oder
 // Default-Seite — geht `Cache-Control: private, no-cache` hinaus; LandingPage, KennelListPage und die Dateien der
 // Landing lesen dafuer die Marke (`cacheControlFor`). Anonym und im Dev-Super-User-Modus bleibt alles wie zuvor.
+//
+// Ausnahme `/kennels` (17.12.): steht die Kennel-Liste im Memo, antwortet sie vor Sitzung und Anmeldung, fuer alle gleich
+// und ohne dieses Glied (KennelListPage.handleFromMemo); die eigene Liste sucht dann der Browser ueber GET /api/kennel-list.
+// Das Glied greift fuer `/kennels` nur noch ohne Memo (Kennel aus, gescheitert oder noch ohne erste Ausgabe).
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { publicKennelPath } from '@martinschmieschek/slopdogs-core/runtime';
 import type { AuthCtx } from '../mcp/auth/middleware';

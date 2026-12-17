@@ -17,7 +17,10 @@ function kennelsAuth(K) {
     };
     K.renderAuth = function () {
         var key = [S.ready, S.user && S.user.id, S.mode].join('|');
-        $('#signin-hint').hidden = !S.ready || !!S.user || S.mode === 'local' || !!S.error;
+        var hideHint = !S.ready || !!S.user || S.mode === 'local' || !!S.error;
+        $('#signin-hint').hidden = hideHint;
+        // The hint floats over the page (fixed); this gives the page room below its last row while it shows.
+        d.documentElement.classList.toggle('hint-on', !hideHint);
         $('#signin-hint-link').href = CFG.login + encodeURIComponent(here());
         if (key === shown) return;
         shown = key;

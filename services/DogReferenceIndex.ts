@@ -10,6 +10,12 @@ import type { IStore, ReferenceHeadRow } from '../store/IStore';
 import type { DogReferenceFromKind, DogReferenceKind, DogReferenceRow, IDogStatsStore } from '../store/IKennelStatsStore';
 import type { KennelCallCounter } from './KennelCallCounter';
 
+/** Was sich geaendert hat: ein Ursprung (Kennel oder Dog, je Lineage); fehlt er, gilt alles als geaendert (Rebuild). */
+export interface ReferenceChange {
+    kind: DogReferenceFromKind;
+    key: string;
+}
+
 /** Ein normalisiertes Ziel: lineageId | 'base:<Klasse>' | Rohwert (dangling, resolved 0). */
 export interface NormalizedRef {
     toKey: string;
@@ -66,7 +72,7 @@ function sourceKey(kind: DogReferenceFromKind, key: string): string {
 }
 
 export class DogReferenceIndex {
-    private readonly listeners: Array<() => void> = [];
+    private readonly listeners: Array<(change?: ReferenceChange) => void> = [];
     /** Zeilen je Ursprung — der Zaehler fuer health_check.dogStats.referenceRows, ohne Query. */
     private readonly rowsBySource = new Map<string, number>();
     private rebuilding = false;
@@ -81,7 +87,7 @@ export class DogReferenceIndex {
     ) {}
 
     /** Abhaengige Memos (DogStatsService) haengen sich hier an: jede Aenderung invalidiert. */
-    onChange(listener: () => void): void {
+    onChange(listener: (change?: ReferenceChange) => void): void {
         this.listeners.push(listener);
     }
 
@@ -145,7 +151,7 @@ export class DogReferenceIndex {
         await this.store.removeReferences(kind, key);
         this.rowsBySource.delete(sourceKey(kind, key));
         if (this.rebuilding) this.writesDuringRebuild.set(sourceKey(kind, key), { kind, key, rows: null });
-        this.changed();
+        this.changed({ kind, key });
     }
 
     /** Letzte Version eines Dogs geloescht: Referenzen von ihm, seine Laeufe, seine ungeflushten Deltas. */
@@ -376,13 +382,13 @@ export class DogReferenceIndex {
         if (rows.length > 0) this.rowsBySource.set(sourceKey(kind, key), rows.length);
         else this.rowsBySource.delete(sourceKey(kind, key));
         if (this.rebuilding) this.writesDuringRebuild.set(sourceKey(kind, key), { kind, key, rows });
-        this.changed();
+        this.changed({ kind, key });
     }
 
-    private changed(): void {
+    private changed(change?: ReferenceChange): void {
         for (const listener of this.listeners) {
             try {
-                listener();
+                listener(change);
             } catch {
                 /* ein Zuhoerer darf den Index nicht brechen */
             }

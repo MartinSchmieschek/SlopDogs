@@ -87,6 +87,8 @@ export type BootedApplication = {
     runStartupSuite: () => Promise<TestResult[]>;
     /** Plugins (Teil 7.8): `start()` jedes Plugins, nach listen, nicht abgewartet; wirft nie. */
     startePlugins: () => void;
+    /** Spur K: Memo von /kennels vor listen() fuellen (gemerkte Ausgabe, sonst Lauf, hoechstens 10 s); wirft nie. */
+    warmPages: () => Promise<void>;
 };
 
 export type BootOptions = {
@@ -112,6 +114,7 @@ async function start() {
         disconnectData,
         runStartupTests,
         startePlugins,
+        warmPages,
     } = booted;
 
     const port = Number(process.env.PORT) || 3000;
@@ -121,6 +124,10 @@ async function start() {
     await channelHub.attach(httpServer, networkBoundary ? { admitUpgrade: (req) => networkBoundary.admitsUpgrade(req) } : {});
 
     registerGracefulShutdown({ httpServer, callCounter, jsonStorageService, disconnectHttpApplication, disconnectData });
+
+    // Vor dem Port: die Plattform schaltet erst auf einen lauschenden Dienst um — die erste Anfrage an /kennels findet
+    // dann schon eine Seite. Begrenzt auf 10 s; ein Selbsttest oder Lauf darf den Start nie aufhalten.
+    await warmPages();
 
     console.log('App started.');
     logBootMemory('App started');
@@ -341,6 +348,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         networkBoundary,
         reseed,
         startePlugins,
+        warmPages,
     } = await createHttpApplication({
         nodeEnv,
         localMode,
@@ -408,6 +416,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         runStartupTests,
         runStartupSuite,
         startePlugins,
+        warmPages,
     };
 }
 

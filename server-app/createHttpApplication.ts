@@ -40,6 +40,7 @@ import type { SharedPrismaClients } from '../store/SharedPrismaClients';
 import { createSessionMiddleware } from '../mcp/auth/sessions';
 import { createAuthRouter } from '../mcp/auth/router';
 import { createAuthContextMiddleware } from '../mcp/auth/middleware';
+import { accessOf, type AclEntity } from '../mcp/auth/visibility';
 import { createDiscoveryRouter } from '../mcp/auth/discovery';
 import { createMcpRouter } from '../mcp/transports/mcp';
 import { createActionsRouter } from '../mcp/transports/openapi';
@@ -65,6 +66,7 @@ import type { BaseDogInfo } from '../mcp/tools/types';
 import type { HttpFrontEndBinder, HttpFrontEndContext } from './httpFrontEndTypes';
 import { LandingPage } from './LandingPage';
 import { KennelListPage } from './KennelListPage';
+import { bindKennelListMemo, setLandingFontHeaders } from './httpFrontEnd.landing';
 import { MyPagesRedirect } from './MyPagesRedirect';
 import { ResponseCompression } from './ResponseCompression';
 import { CorsHeaders } from './CorsHeaders';
@@ -171,6 +173,11 @@ export type CreateHttpApplicationResult = {
     reseed: (trigger: ReseedTrigger | null) => Promise<ReseedOutcome>;
     /** Plugins (Teil 7.8): `start()` jedes Plugins — main.ts ruft es nach listen(), nicht abgewartet. Wirft nie. */
     startePlugins: () => void;
+    /**
+     * Spur K: fuellt das Memo von `/kennels` aus der gemerkten Ausgabe (sonst ein Lauf, hoechstens 10 s) — main.ts ruft es vor
+     * listen(), damit schon die erste Anfrage nach dem Start sofort eine Seite bekommt. Wirft nie.
+     */
+    warmPages: () => Promise<void>;
     /**
      * Plugins (Teil 7.8): ein Konto ist weg — jedes Plugin vergisst den Nutzer (Freigaben, Upload-Plaetze). Heute loescht
      * keine Route Nutzer; wer es kuenftig tut, ruft dies (und GoogleVerbindungen.vergissNutzer). Wirft nie.
@@ -395,6 +402,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     app.use(ohneRoh(express.json({ limit: '5mb' })));
     app.use(cookieParser());
     app.use(ohneRoh(express.urlencoded({ extended: false, limit: '1mb' })));
+    // Spur K: /kennels aus dem Memo vor Sitzung und Anmeldung — das erste Byte wartet auf keine DB. Ohne Memo geht es
+    // weiter zum wartenden Weg hinter dem Glied der eigenen Seiten (frontBinder.beforeControllers).
+    bindKennelListMemo(app, frontCtx);
     app.use(createSessionMiddleware());
     app.use(createAuthContextMiddleware(authPrisma, { localUser }));
     // PAT-Ausgabe/-Widerruf, OAuth-Zustimmung und PUT /api/my-pages mit Session nur von eigenen Seiten — die Origin-Regel von CORS.
@@ -417,7 +427,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     HeavyRequestLimiter.publicRuns(runGates).applyTo(app);
 
     if (publicDir) {
-        app.use('/static', express.static(publicDir));
+        // Die Schriften der Landing und der Kennel-Liste (/static/landing/*.woff2) tragen keinen Hash im Namen: eine Woche
+        // ohne Rueckfrage, danach Revalidierung per ETag. Alles andere unter /static bleibt bei max-age=0.
+        app.use('/static', express.static(publicDir, { setHeaders: setLandingFontHeaders }));
     }
 
     frontBinder.beforeControllers(app, frontCtx);
@@ -657,19 +669,30 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         forgetResults: (lineageId) => resultCache.forgetKennel(lineageId),
     });
     landingPage.useRunner(kennelRunHandler);
-    kennelListPage.use(kennelRunHandler, {
-        kennelHead: async (kennelId) => {
-            const head = await kennelsController.getById(kennelId);
-            return head.ok && head.data ? { id: String(head.data.id), dogIds: head.data.dogIds ?? [] } : null;
+    // Spur K: der Fingerabdruck von /kennels = Hash des Kennel-Codes ohne Server-Stand (codeOf: dieselbe Aufloesung wie der
+    // Ergebnis-Cache, wenige IN-Abfragen) plus der Server-Stempel, den die Seite dazunimmt. Die letzte Ausgabe liegt dauerhaft
+    // im Cache-Speicher; nach einem Deploy kommt sie sofort, der Neuaufbau laeuft im Hintergrund.
+    let listServerStamp: string | null = null;
+    kennelListPage.use(
+        kennelRunHandler,
+        {
+            code: async (kennelId) => {
+                const head = await kennelsController.getById(kennelId);
+                // Fehlt der Kennel oder ist er fuer Anonyme gesperrt (privat): Rueckfall, die gemerkte Seite faellt.
+                if (!head.ok || !head.data || accessOf(head.data as unknown as AclEntity, { user: null, isSuperUser: false }) === 'none')
+                    return null;
+                return {
+                    kennelVersion: String(head.data.id),
+                    server: (listServerStamp ??= KennelListPage.serverStampOf(serverVersion.block())),
+                    ...(await resultCache.fingerprints.codeOf(head.data)),
+                };
+            },
         },
-        lineageOf: async (ref) => {
-            const normalized = await input.refIndex.normalize(ref);
-            return normalized.toKey.startsWith(BASE_DOG_PREFIX) ? null : normalized.toKey;
-        },
-        dogHeads: listDogsOf,
-    });
-    // Jede neue Dog- oder Kennel-Version: die naechste Anfrage an /kennels prueft den Fingerabdruck (live anpassbar).
-    input.refIndex.onChange(() => kennelListPage.markChanged());
+        input.cacheStore,
+    );
+    // Eine neue Version eines Dogs dieses Kennels: die naechste Anfrage an /kennels prueft im Hintergrund (live anpassbar);
+    // eine neue Version des Kennels selbst verwirft die gemerkte Seite.
+    input.refIndex.onChange((change) => kennelListPage.markChanged(change));
     // Spur K: ein Maintainer loescht einen Seed-Kennel samt der Dogs, die sonst niemand nutzt (Quelle: Referenzindex);
     // der naechste Start seedet ihn neu. Danach faellt sein Memo sofort: / zeigt den Fallback, /kennels die Angular-Liste.
     const seededKennelDelete = new SeededKennelDelete(
@@ -689,7 +712,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             rememberKept: (kennelId, dogs) => seedKeptDogs.remember(kennelId, dogs),
             afterDelete: (kennelId) => {
                 landingPage.forget(kennelId);
-                kennelListPage.markChanged();
+                if (kennelId === kennelListPage.kennelId) kennelListPage.forget();
                 void landingDogLock.refresh();
             },
         },
@@ -706,6 +729,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         marks: new SeedReseedMarks(kennelsStore),
         afterReseed: () => {
             landingPage.forget(SLOPDOGS_LANDING_KENNEL_ID);
+            // Die gemerkte Seite bleibt bis zum neuen Lauf (vor listen(): warmPages zeigt sie und baut im Hintergrund neu).
             kennelListPage.markChanged();
             void landingDogLock.refresh();
         },
@@ -835,6 +859,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     const reseed = (trigger: ReseedTrigger | null): Promise<ReseedOutcome> => seedReseed.run(trigger);
 
     const startePlugins = (): void => plugins.starte();
+    const warmPages = (): Promise<void> => kennelListPage.warm();
     const vergissNutzer = async (nutzerId: string): Promise<void> => {
         await plugins.vergissNutzer(nutzerId);
         await dateiGrenzen
@@ -854,6 +879,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         reseed,
         startePlugins,
         vergissNutzer,
+        warmPages,
     };
 }
 

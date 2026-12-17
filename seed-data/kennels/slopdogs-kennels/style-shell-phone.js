@@ -19,6 +19,10 @@ return [
     'z-index:var(--z-sticky);width:56px;height:56px;font-size:24px;box-shadow:4px 4px 0 var(--ink)}',
     '.sortg [data-sort]{display:none}.sort-pick{display:inline-flex}.dir-word{display:none}',
     '.filterg{order:2;flex-basis:100%;padding-left:0;border-left:0}.tools .import{order:1}',
+    '#signin-hint{left:var(--s4);width:auto;right:calc(var(--s4) + 56px + var(--s3));transform:none;',
+    'bottom:calc(var(--bottom-bar-h) + var(--s4) + env(safe-area-inset-bottom))}',
+    '@keyframes sd-hint-in{from{opacity:0;transform:translateY(8px)}}',
+    '.hint-on .page{padding-bottom:calc(var(--s8) + var(--bottom-bar-h) + 160px)}',
     '}',
     '@media (max-width:639px){.chapter .aside{display:none}}',
 ].join('');

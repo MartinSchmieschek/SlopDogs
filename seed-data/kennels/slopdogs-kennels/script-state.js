@@ -57,9 +57,13 @@ function kennelsState(K) {
     K.saveSort = function () {
         K.store(CFG.sortStore, { sortKey: S.sort, sortDir: S.dir });
     };
-    /** The view whose first page is remembered: no search, no filter, sorted by name ascending. */
+    /** The view whose first page is remembered (one per sort, SlopdogsKennelsScriptCache): no search, no filter. */
     K.standardView = function () {
-        return !S.q && !S.mine && !S.fav && S.sort === 'name' && S.dir === 'asc';
+        return !S.q && !S.mine && !S.fav;
+    };
+    /** The sort of the view, as the remembered page is keyed: 'name.asc', 'calls30d.desc', ... */
+    K.viewKey = function () {
+        return S.sort + '.' + S.dir;
     };
     K.defaultDir = function (key) {
         return key === 'name' ? 'asc' : 'desc';

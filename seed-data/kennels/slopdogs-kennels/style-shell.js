@@ -1,5 +1,7 @@
 // SlopDogs kennel list · shell. Top bar (emblem, sides, search, auth slot), chapter band, tool row with the sort
-// and filter groups, banners. Phone rules live in SlopdogsKennelsStyleShellPhone.
+// and filter groups, banners. Phone rules live in SlopdogsKennelsStyleShellPhone. The sign-in hint floats at the bottom
+// (fixed, fades and rises in) and never pushes the list: it shows only after /auth/me, when rows may already stand;
+// while it shows, the page gets room below its last row (html.hint-on), so it covers no row you have to tap.
 return [
     '.bar{position:sticky;top:0;z-index:calc(var(--z-sticky) + 2);display:flex;align-items:center;gap:var(--s3);',
     'height:var(--top-bar-h);padding:0 var(--gutter);background:var(--paper);border-bottom:2px solid var(--ink)}',
@@ -32,4 +34,10 @@ return [
     '.banner.danger{border-left-color:var(--danger-ink);background:var(--danger-soft)}',
     '.banner .t{min-width:0;overflow-wrap:anywhere}.banner .a{display:flex;gap:var(--s2);flex-wrap:wrap}',
     '.banner .cue{cursor:pointer}.bottom,.fab{display:none}',
+    '#signin-hint{position:fixed;z-index:var(--z-sticky);left:50%;bottom:calc(var(--s5) + env(safe-area-inset-bottom));margin:0;',
+    'width:min(var(--max-list),calc(100vw - 2 * var(--gutter)));transform:translateX(-50%);box-shadow:4px 4px 0 var(--ink);',
+    'animation:sd-hint-in var(--dur-base) var(--ease-out) both}',
+    '@keyframes sd-hint-in{from{opacity:0;transform:translate(-50%,8px)}}',
+    '.hint-on .page{padding-bottom:calc(var(--s8) + 136px)}',
+    '@media (prefers-reduced-motion:reduce){#signin-hint{animation:none}}',
 ].join('');

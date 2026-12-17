@@ -21,7 +21,7 @@ import { LandingPage, type LandingRunner } from '../../server-app/LandingPage';
 import { KennelListPage } from '../../server-app/KennelListPage';
 import { MyPagesRedirect } from '../../server-app/MyPagesRedirect';
 import { bindHttpFrontEnd } from '../../server-app/httpFrontEnd.builtUi';
-import { bindKennelListPage } from '../../server-app/httpFrontEnd.landing';
+import { bindKennelListMemo, bindKennelListPage } from '../../server-app/httpFrontEnd.landing';
 import type { HttpFrontEndContext } from '../../server-app/httpFrontEndTypes';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import type { AuthCtx } from '../../mcp/auth/middleware';
@@ -63,6 +63,7 @@ interface Fixture {
 }
 
 interface RouteLayer {
+    handle?: { name?: string };
     route?: { path?: unknown; methods?: Record<string, boolean>; stack?: Array<{ handle?: { name?: string } }> };
 }
 
@@ -174,12 +175,18 @@ export class MyPagesTests {
         landing.useRunner(runner);
         const listPage = new KennelListPage({ kennelId: DEFAULT_LIST, enabled: true, memoMs: 600_000 });
         listPage.use(runner, {
-            kennelHead: async (kennelId) => {
+            code: async (kennelId) => {
                 const head = await this.deps.kennelsController.getById(kennelId);
-                return head.ok && head.data ? { id: String(head.data.id), dogIds: head.data.dogIds ?? [] } : null;
+                return head.ok && head.data
+                    ? {
+                          kennelVersion: String(head.data.id),
+                          hash: JSON.stringify(head.data.dogIds ?? []),
+                          lineages: [],
+                          server: 's',
+                          foreign: false,
+                      }
+                    : null;
             },
-            lineageOf: async (ref) => (ref.startsWith('base:') ? null : ref),
-            dogHeads: async () => [],
         });
 
         const app = express();
@@ -296,6 +303,10 @@ export class MyPagesTests {
             }
         }
 
+        // Mit Memo (der gebootete Server: vor Sitzung und Anmeldung) liefert /kennels die Huelle sofort und fuer alle gleich — die
+        // eigene Liste leitet die Huelle im Browser um (/api/kennel-list), nicht die Route vor dem ersten Byte.
+        await this.memoCases(service, runner);
+
         // Ohne KennelListPage im Kontext steht nur das Glied: die eigene Liste greift, alle anderen gehen weiter.
         const bare = express();
         bare.use(MiniHttp.identity());
@@ -320,6 +331,67 @@ export class MyPagesTests {
             if (passOn.status !== 404) throw new Error(`ohne Kennel-Liste und ohne Einstellung: ${passOn.status} statt weiter (404)`);
         } finally {
             await bareServer.close();
+        }
+    }
+
+    /** Fall 7b: GET /kennels aus dem Memo — ohne Glied, ohne Lauf, ohne Vary: Cookie; die Huelle ist fuer alle gleich. */
+    private async memoCases(service: MyPagesService, runner: CountingRunner): Promise<void> {
+        const { LIST, DEFAULT_LIST, UA } = MyPagesTests;
+        const listPage = new KennelListPage({ kennelId: DEFAULT_LIST, enabled: true, memoMs: 600_000 });
+        listPage.use(runner, {
+            code: async (kennelId) => {
+                const head = await this.deps.kennelsController.getById(kennelId);
+                return head.ok && head.data
+                    ? { kennelVersion: String(head.data.id), hash: 'h', lineages: [], server: 's', foreign: false }
+                    : null;
+            },
+        });
+        const app = express();
+        app.use(MiniHttp.identity());
+        const ctx: HttpFrontEndContext = {
+            devUiOrigin: '',
+            angularBrowserDir: null,
+            publicDir: null,
+            landingPage: null,
+            kennelListPage: listPage,
+            myPages: (() => {
+                const redirect = new MyPagesRedirect();
+                redirect.use(service);
+                return redirect;
+            })(),
+        };
+        bindKennelListMemo(app, ctx);
+        // Wie die Sitzung in createHttpApplication (nach dem Memo): wer hierher kommt, bekaeme ein Cookie.
+        app.use((_req, res, next) => {
+            res.setHeader('Set-Cookie', 'slopdogs.sid=probe; Path=/; HttpOnly');
+            next();
+        });
+        bindKennelListPage(app, ctx);
+        const server = await MiniHttp.start(app);
+        try {
+            await listPage.warm(30_000);
+            const runsAfterWarm = runner.runs;
+            for (const [who, headers] of [
+                ['mit eigener Liste', MyPagesTests.as(UA)],
+                ['anonym', { accept: 'text/html' }],
+            ] as Array<[string, Record<string, string>]>) {
+                const reply = await server.request('GET', '/kennels', headers);
+                if (reply.status !== 200 || reply.headers.location !== undefined || !reply.body.includes('default-list-page'))
+                    throw new Error(`Memo ${who}: ${reply.status} ${reply.headers.location ?? ''}`);
+                if (reply.headers['cache-control'] !== KennelListPage.CACHE_CONTROL)
+                    throw new Error(`Memo ${who}: Cache-Control ${reply.headers['cache-control']}`);
+                if (/cookie/i.test(MyPagesTests.header(reply, 'vary')))
+                    throw new Error(`Memo ${who}: Vary ${MyPagesTests.header(reply, 'vary')}`);
+                if (reply.headers['set-cookie'] !== undefined) throw new Error(`Memo ${who}: Set-Cookie auf /kennels`);
+            }
+            // Gegenprobe: eine Anfrage, die das Memo nicht beantwortet, laeuft durch die Kette und bekommt das Cookie.
+            const probe = await server.request('GET', '/gegenprobe', { accept: 'text/html' });
+            if (probe.headers['set-cookie'] === undefined) throw new Error('Gegenprobe: Set-Cookie fehlt hinter dem Memo');
+            if (runner.runs !== runsAfterWarm) throw new Error(`Memo: ${runner.runs - runsAfterWarm} Laeufe nach dem Start`);
+            // Die Umleitung selbst bleibt im Dienst: /api/kennel-list nennt der Huelle die eigene Liste.
+            if ((await service.target(MyPagesTests.user(UA), 'list')) !== LIST) throw new Error('eigene Liste fehlt im Dienst');
+        } finally {
+            await server.close();
         }
     }
 
@@ -451,18 +523,30 @@ export class MyPagesTests {
         if ((await service.target(MyPagesTests.user(UA), 'landing')) !== null) throw new Error('verwaiste Zeile leitet noch um');
     }
 
-    /** Das Glied steht im gebooteten Server (dev-Binder) vorn auf derselben Registrierung, HEAD vor GET. */
+    /**
+     * Das Glied steht im gebooteten Server (dev-Binder) vorn auf derselben Registrierung, HEAD vor GET. Bei `/kennels` kommt
+     * davor das Memo (vor Sitzung und Anmeldung); das Glied steht auf der wartenden Registrierung dahinter.
+     */
     private async bootedGateCases(): Promise<void> {
         const app = this.deps.app as { router?: { stack?: RouteLayer[] }; _router?: { stack?: RouteLayer[] } } | null;
         const stack: RouteLayer[] = app?.router?.stack ?? app?._router?.stack ?? [];
+        const firstHandler = (index: number) => stack[index].route?.stack?.[0]?.handle?.name;
+        const layersOf = (path: string, method: string) =>
+            stack.flatMap((layer, index) => (layer.route?.path === path && layer.route.methods?.[method] ? [index] : []));
         for (const path of [ROOT_ROUTE.landing, ROOT_ROUTE.kennelList]) {
-            const at = (method: string) => stack.findIndex((layer) => layer.route?.path === path && layer.route.methods?.[method]);
-            const [head, get] = [at('head'), at('get')];
-            if (head < 0 || get < 0 || head > get) throw new Error(`${path}: HEAD an ${head}, GET an ${get}`);
+            const memo = path === ROOT_ROUTE.kennelList;
+            const heads = layersOf(path, 'head');
+            const gets = layersOf(path, 'get');
+            const [head, get] = memo ? [heads[1], gets[1]] : [heads[0], gets[0]];
+            if (head === undefined || get === undefined || head > get) throw new Error(`${path}: HEAD an ${head}, GET an ${get}`);
             for (const index of [head, get]) {
-                const first = stack[index].route?.stack?.[0]?.handle?.name;
-                if (first !== 'myPagesGate') throw new Error(`${path}: erster Handler ist "${first}", nicht das Glied`);
+                if (firstHandler(index) !== 'myPagesGate')
+                    throw new Error(`${path}: erster Handler ist "${firstHandler(index)}", nicht das Glied`);
             }
+            if (memo && (firstHandler(heads[0]) !== 'kennelListMemoHead' || firstHandler(gets[0]) !== 'kennelListMemo'))
+                throw new Error(`${path}: vorn steht "${firstHandler(heads[0])}"/"${firstHandler(gets[0])}", nicht das Memo`);
+            const session = stack.findIndex((layer) => layer.handle?.name === 'session');
+            if (memo && session >= 0 && session < gets[0]) throw new Error(`${path}: das Memo steht hinter der Sitzung (${session})`);
         }
     }
 
