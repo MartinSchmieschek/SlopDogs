@@ -3,7 +3,8 @@
 // stay), the empty state (SlopdogsKennelsScriptEmpty) and the status line (Load more, loading more, End of side A).
 // While remembered rows stand in (S.pre, SlopdogsKennelsScriptCache) the list stays as it is and neither skeleton nor
 // veil shows. The first page then settles over them: a row that already shows what the fresh one would stays, any
-// other is replaced without its entry animation.
+// other is replaced without its entry animation. Rows are drawn and settled in batches: the first screen at once
+// (CFG.firstRows), the rest in idle slots (K.later); the status line and the paging sentinel wait for the last batch.
 function kennelsRender(K) {
     var S = K.S,
         CFG = K.CFG,
@@ -25,32 +26,67 @@ function kennelsRender(K) {
         b.removeAttribute('style');
         return a.isEqualNode(b);
     }
-    function settleRows(list) {
-        var old = [].slice.call(list.children);
-        S.items.forEach(function (k, j) {
-            var next = K.buildRow(k, j);
-            if (old[j] && sameRow(old[j], next)) return old[j].removeAttribute('data-pre');
-            next.style.animation = 'none';
-            if (old[j]) list.replaceChild(next, old[j]);
-            else list.appendChild(next);
-        });
-        old.slice(S.items.length).forEach(function (row) {
+    function batchEnd(from) {
+        return Math.min(S.items.length, from + (from ? CFG.rowChunk : CFG.firstRows));
+    }
+    function rowsDone(list) {
+        [].slice.call(list.children, S.items.length).forEach(function (row) {
             list.removeChild(row);
         });
+        renderStatus();
+        if (K.rowsDrawn) K.rowsDrawn();
+    }
+    function settleRows(list, from) {
+        var end = batchEnd(from);
+        for (var j = from; j < end; j++) {
+            var old = list.children[j],
+                next = K.buildRow(S.items[j], j);
+            if (old && sameRow(old, next)) {
+                old.removeAttribute('data-pre');
+                continue;
+            }
+            next.style.animation = 'none';
+            if (old) list.replaceChild(next, old);
+            else list.appendChild(next);
+        }
+        if (end < S.items.length) K.later(settleRows.bind(null, list, end));
+        else rowsDone(list);
+    }
+    function appendRows(list) {
+        var end = batchEnd(list.children.length);
+        for (var j = list.children.length; j < end; j++) list.appendChild(K.buildRow(S.items[j], j));
+        if (end < S.items.length) K.later(appendRows.bind(null, list));
+        else rowsDone(list);
     }
     function drawRows(list, fresh, settle) {
         if (S.loading && !S.items.length) {
+            K.cancelLater();
             list.textContent = '';
             return;
         }
-        if (settle) return settleRows(list);
-        if (fresh || list.children.length > S.items.length) list.textContent = '';
-        for (var j = list.children.length; j < S.items.length; j++) list.appendChild(K.buildRow(S.items[j], j));
+        if (settle) {
+            K.cancelLater();
+            return settleRows(list, 0);
+        }
+        if (fresh || list.children.length > S.items.length) {
+            K.cancelLater();
+            list.textContent = '';
+        }
+        // A batch still under way finishes the rows (and the status line) itself.
+        if (!K.rowsPending()) appendRows(list);
+    }
+    function renderStatus() {
+        var status = $('#status');
+        status.textContent = '';
+        if (S.error || !S.items.length || K.rowsPending()) return;
+        if (S.more) status.textContent = COPY.loadingMore;
+        else if (K.hasMore()) status.appendChild(K.button(K.t(COPY.loadMore, { n: S.total - S.items.length }), 'more'));
+        else status.textContent = K.t(COPY.end, { n: S.total });
+        if (status.firstChild && status.firstChild.className) status.firstChild.className = 'sd-btn sd-btn--sm';
     }
     K.render = function (fresh, settle) {
         var list = $('#list'),
             skel = $('#skeleton'),
-            status = $('#status'),
             empty = $('#empty'),
             waiting = (S.loading || S.pre) && !S.items.length,
             showSkel = S.loading && !S.items.length && !S.pre;
@@ -83,12 +119,7 @@ function kennelsRender(K) {
         if (!S.pre) drawRows(list, fresh, settle);
         empty.textContent = '';
         if (!S.loading && !S.error && !S.items.length) empty.appendChild(K.emptyState());
-        status.textContent = '';
-        if (S.error || !S.items.length) return;
-        if (S.more) status.textContent = COPY.loadingMore;
-        else if (K.hasMore()) status.appendChild(K.button(K.t(COPY.loadMore, { n: S.total - S.items.length }), 'more'));
-        else status.textContent = K.t(COPY.end, { n: S.total });
-        if (status.firstChild && status.firstChild.className) status.firstChild.className = 'sd-btn sd-btn--sm';
+        renderStatus();
     };
 }
 return String(kennelsRender);

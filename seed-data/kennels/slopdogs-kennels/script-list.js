@@ -1,10 +1,10 @@
 // SlopDogs kennel list · script: list. Paging against GET /api/kennels (20 a page): a replacing load starts a new
 // generation (the last request wins), a further page appends; duplicates drop out, an empty further page ends the
 // list, an answer without `total` is the whole list. Counts for the kicker ("M yours" once everything is loaded).
-// Remembered rows (data-pre, SlopdogsKennelsScriptCache) stand in for the standard view until its first page settles
-// over them: no skeleton, no scroll jump, no row animation; any other view drops them at once, and so does an error
-// (no remembered row next to the error banner as if it were fresh). A fresh first page of the standard view is
-// remembered for the next visit.
+// Remembered rows (data-pre, SlopdogsKennelsScriptCache) stand in for the plain view of their sort until its first
+// page settles over them: no skeleton, no scroll jump, no row animation; any other view or sort drops them at once, and
+// so does an error (no remembered row next to the error banner as if it were fresh). A fresh first page of the plain
+// view is remembered under its sort for the next visit.
 function kennelsList(K) {
     var S = K.S,
         CFG = K.CFG,
@@ -20,7 +20,7 @@ function kennelsList(K) {
     };
     K.load = function (replace) {
         var gen = replace ? ++S.gen : S.gen;
-        if (replace && !K.standardView()) S.pre = false;
+        if (replace && (!K.standardView() || S.preView !== K.viewKey())) S.pre = false;
         if (replace) {
             S.offset = 0;
             S.error = null;

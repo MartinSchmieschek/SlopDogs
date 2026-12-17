@@ -1,9 +1,18 @@
 import fs from 'fs';
 import path from 'path';
+import type { ServerResponse } from 'http';
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import { ROOT_ROUTE } from '../api/routes/routeTable';
 import type { HttpFrontEndContext } from './httpFrontEndTypes';
 import { MyPagesRedirect } from './MyPagesRedirect';
+
+/** Schriften der Landing und der Kennel-Liste: ohne Hash im Namen, deshalb eine Woche statt immutable; danach ETag. */
+export const LANDING_FONT_CACHE_CONTROL = 'public, max-age=604800';
+
+/** setHeaders fuer express.static unter /static: nur /static/landing/*.woff2 bekommt LANDING_FONT_CACHE_CONTROL. */
+export function setLandingFontHeaders(res: ServerResponse, filePath: string): void {
+    if (/[\\/]landing[\\/][^\\/]+\.woff2$/i.test(filePath)) res.setHeader('Cache-Control', LANDING_FONT_CACHE_CONTROL);
+}
 
 /** Ohne Glied der eigenen Seiten im Kontext: weiter zur Default-Seite. */
 const toDefault: RequestHandler = (_req, _res, next) => next();
@@ -38,6 +47,20 @@ export function bindLandingFiles(app: Application, ctx: HttpFrontEndContext): vo
         void landing.handleGet(req, res, next);
     });
     app.get(ROOT_ROUTE.robots, serve('robots.txt', 'public, max-age=300'));
+}
+
+/**
+ * Spur K: `/kennels` aus dem Memo, vor Sitzung und Anmeldung — das erste Byte wartet weder auf den Kennel noch auf die DB.
+ * Die Huelle ist fuer alle gleich; eigene Liste, Sitzung und Daten holt sie im Browser. Ohne Memo reicht der Haken weiter
+ * an `bindKennelListPage` (dort wartet die erste Anfrage auf den Lauf).
+ */
+export function bindKennelListMemo(app: Application, ctx: HttpFrontEndContext): void {
+    const page = ctx.kennelListPage;
+    if (!page) return;
+    const kennelListMemoHead: RequestHandler = (req, res, next) => page.handleHead(req, res, next);
+    const kennelListMemo: RequestHandler = (req, res, next) => page.handleFromMemo(req, res, next);
+    app.head(ROOT_ROUTE.kennelList, kennelListMemoHead);
+    app.get(ROOT_ROUTE.kennelList, kennelListMemo);
 }
 
 /**

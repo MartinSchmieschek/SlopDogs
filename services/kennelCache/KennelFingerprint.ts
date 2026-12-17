@@ -70,11 +70,34 @@ export class KennelFingerprints {
         return fingerprint;
     }
 
+    /**
+     * Derselbe Inhalt wie der Fingerabdruck, aber ohne den Stand des Servers: was die Ausgabe eines reinen Kennels bestimmt
+     * (Kennel-Version und -Rechte, die laufenden Dog-Versionen samt Rechten, die Base-Pakete). Fuer Seiten, die ihre letzte
+     * Ausgabe ueber einen Deploy hinweg behalten (KennelListPage). Ohne Memo und ohne Klassifizierung: wenige IN-Abfragen.
+     * `foreign`: ein eigener Dog hat einen Besitzer, ist unbekannt oder fehlt — dessen Besitzer koennte die Ausgabe aendern.
+     */
+    async codeOf(config: IKennelConfig): Promise<{ hash: string; lineages: string[]; foreign: boolean }> {
+        const dogs = await this.classifier.dogResolver.resolve(config.dogIds);
+        const hash = createHash('sha256')
+            .update(JSON.stringify(this.contentOf(config, dogs)))
+            .digest('hex');
+        const foreign = dogs.unresolved.length > 0 || dogs.own.some((dog) => !dog.acl || (dog.acl.ownerId ?? null) !== null);
+        return { hash, lineages: [...dogs.own.map((dog) => dog.lineageId), ...dogs.unresolved], foreign };
+    }
+
     private async compute(config: IKennelConfig): Promise<KennelFingerprint> {
         const dogs = await this.classifier.dogResolver.resolve(config.dogIds);
         const policy = new DogRunPolicy(config, undefined);
         const runnable = dogs.own.filter((dog) => policy.mayRun(dog.acl));
         const classification = await this.classifier.classifyResolved(dogs);
+        const ttl = ResultCacheTtl.ofKennel(config);
+        const content = { v: 1, server: this.serverStamp(), ...this.contentOf(config, dogs) };
+        const hash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+        return new KennelFingerprint(hash, dogs, runnable, classification, ttl);
+    }
+
+    private contentOf(config: IKennelConfig, dogs: ResolvedKennelDogs): Record<string, unknown> {
+        const policy = new DogRunPolicy(config, undefined);
         const ttl = ResultCacheTtl.ofKennel(config);
         const k = config as IKennelConfig & {
             lineageId?: string;
@@ -82,9 +105,7 @@ export class KennelFingerprints {
             editors?: unknown;
             kennelOrdnerVon?: string | null;
         };
-        const content = {
-            v: 1,
-            server: this.serverStamp(),
+        return {
             kennel: {
                 version: config.id,
                 lineageId: k.lineageId ?? config.id,
@@ -104,8 +125,6 @@ export class KennelFingerprints {
             }),
             unresolved: [...dogs.unresolved].sort(),
         };
-        const hash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
-        return new KennelFingerprint(hash, dogs, runnable, classification, ttl);
     }
 
     private static aclText(dog: ResolvedOwnDog): string {

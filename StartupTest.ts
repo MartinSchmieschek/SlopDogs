@@ -63,6 +63,7 @@ import { Maintainers } from './mcp/auth/maintainers';
 import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-data/kennels/slopdogs-kennels';
 import { MyPagesTests } from './test/startup/myPagesTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
+import { KennelListPageTests } from './test/startup/kennelListPageTests';
 import { KennelAusgabeTests } from './test/startup/kennelAusgabeTests';
 import { AnmeldungTests } from './test/startup/anmeldungTests';
 import { SchluesselTests } from './test/startup/schluesselTests';
@@ -227,6 +228,12 @@ export class StartupTest {
                 resultStore,
                 toolDepsFor: (handler) =>
                     this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+            // Spur K: /kennels sofort — gemerkte Ausgabe beim Start, stale-while-revalidate; Hash des Codes ohne Server-Stand,
+            // der Fingerabdruck der Seite nimmt ihn dazu. Eigene Kennel-ID: der echte Dauer-Eintrag bleibt unberuehrt.
+            await new KennelListPageTests((name, passed, error) => this.addResult(name, passed, error), {
+                cacheStore,
+                cacheClasses: cacheRunHandler.cacheClasses,
             }).run();
             // App-Config: Vertrag jedes Cache-Speichers (RAM, zwei Stufen, Speicher der Config), Handler, Config-Lader.
             await new CacheStoreTests((name, passed, error) => this.addResult(name, passed, error), cacheStore).run();

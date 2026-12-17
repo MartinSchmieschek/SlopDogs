@@ -1,10 +1,32 @@
 // SlopDogs kennel list · script: row. Fills one row from the template: number, emoji, title link
 // (/k/<ref>?<defaultQuery>, new tab, "opened last"), chips (run only/private, frozen, maintained, yours, last
-// opened), meta, plaque, stars, relative time, favorite flag. Names and texts only via textContent.
+// opened), meta, plaque, stars, relative time, favorite flag. Names and texts only via textContent. K.later runs the
+// rest of a long row batch in an idle slot (one at a time; a newer batch replaces a waiting one), so the first screen of
+// rows paints without the rows below it.
 function kennelsRow(K) {
     var S = K.S,
         CFG = K.CFG,
-        COPY = K.COPY;
+        COPY = K.COPY,
+        idle = typeof requestIdleCallback === 'function',
+        waiting = 0;
+    K.cancelLater = function () {
+        if (!waiting) return;
+        if (idle) cancelIdleCallback(waiting);
+        else clearTimeout(waiting);
+        waiting = 0;
+    };
+    /** Runs fn in the next idle slot (at the latest after 100 ms) instead of a waiting batch. */
+    K.later = function (fn) {
+        K.cancelLater();
+        var run = function () {
+            waiting = 0;
+            fn();
+        };
+        waiting = idle ? requestIdleCallback(run, { timeout: 100 }) : setTimeout(run, 16);
+    };
+    K.rowsPending = function () {
+        return waiting !== 0;
+    };
     K.buildRow = function (k, i) {
         var el = K.$('template[data-tpl="row"]').content.firstElementChild.cloneNode(true);
         var s = function (n) {

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0 (2026-12-17)
+
+### Changed
+- `/kennels` answers at once, signed in or not, cold or warm, also right after a dog change: the first byte never waits for the kennel run, the database or the session.
+  - The last HTML output of `slopdogs-kennels` is kept in the cache store (key `kennel-list-page:<kennel>:v1`, 30 days) with the fingerprint of the kennel's code and the server version (name, version, commit, slopdogs-core). A start fills the page from it before the port opens, without a run; a restart runs nothing, a deploy or a reseed serves the kept page and runs the kennel in the background. A start removes the kennel's kept pages of every other `EPOCH`, so a rollback never brings back an old one. Only without a kept output (fresh database) does the start wait for the run, at most 10 s.
+  - With a page in memory `/kennels` is served before session and sign-in, from memory, without I/O. Fingerprint and rebuild run afterwards in the background, one at a time per process (stale-while-revalidate): after a dog change the first request, and any other before the run is done (1-2 s), still gets the previous page.
+  - The fingerprint is the kennel's code (kennel version and rights, running dog versions with their rights, base packages) in a few `IN` queries instead of one query per dog, and it is only computed when a dog of this kennel changed (or after `LANDING_HTML_MEMO_MS`). Changes to other dogs and kennels no longer touch the page.
+  - Nothing is kept when a dog of the kennel has an owner (it lives only in the memory of the process). When the run yields nothing (kennel private or closed to anonymous visitors, empty lead) or throws after a code change, the page and the kept output are dropped and `/kennels` falls back until a run succeeds; a throwing run keeps the previous page only for unchanged code. A run gets 30 s; a fingerprint that fails three checks in a row drops the page as well.
+  - A new version of the kennel itself rebuilds at once in the background, without waiting for a request. Deleting the kennel or a new `KennelListPage.EPOCH` in the code (for a security fix in the shell) drop the kept output; the start or the next request then waits for the run.
+  - `Cache-Control: private, max-age=60, stale-while-revalidate=86400` with ETag instead of `no-cache`: only the browser keeps it, no shared cache. The page is the same for everybody (no personal data, no CSRF value, never a `Set-Cookie`), so a repeat visit within 60 s comes from the browser cache; later ones revalidate with a 304 (Chrome does not apply stale-while-revalidate to navigations). No more `Vary: Cookie` on this path.
+  - The own list (account page) now redirects in the browser: signed in, the page asks `/api/kennel-list` and moves to `/k/<id>` with the same query (only from `/kennels`, never from an own list built from these dogs). The server-side 302 remains only for the fallback without a kennel page.
+- Kennel list page (`slopdogs-kennels`, needs a reseed or new dog versions live): a loading line and a pulsing skeleton in the first paint; the remembered first page is kept per sort (at most 3 sorts, 30 000 characters each, key `slopdogs.kennelList.first.v2`, still only the anonymous view, forgotten on sign-out), so a saved sort other than name ascending shows its rows at once too; rows are drawn for the first screen first and the rest in idle slots, rows below the screen skip layout (`content-visibility:auto`).
+- Kennel list: the sign-in hint for visitors floats at the bottom (fixed, above the phone bar and left of the + button, fades in) instead of pushing the list down after `/auth/me`; while it shows, the page gets room below its last row. Repeat visits no longer shift the remembered rows (CLS 0.101 → 0.001).
+- Fonts under `/static/landing/*.woff2` (landing and kennel list): `Cache-Control: public, max-age=604800` with ETag instead of `max-age=0`.
+
 ## 0.7.0 (2026-12-17)
 
 ### Added

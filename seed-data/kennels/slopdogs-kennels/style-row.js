@@ -1,11 +1,13 @@
 // SlopDogs kennel list · row. The tracklist row of sd-track-row: number, emoji, title stretched over the whole row
 // (one tab stop), chips, meta line, plaque, stars, time, flag and the more button; plus skeleton, empty states and
-// the status line. Phone rules live in SlopdogsKennelsStyleRowPhone.
+// the status line. Rows below the first screen skip layout and paint until they come near it (content-visibility; an open
+// menu stays visible). The skeleton pulses while the list loads. Phone rules live in SlopdogsKennelsStyleRowPhone.
 return [
     '.stage{position:relative;min-height:240px}.list{display:block}',
     ".row{position:relative;display:grid;grid-template-columns:44px minmax(0,1fr) auto auto;grid-template-areas:'no main data act';",
     'align-items:center;column-gap:var(--s3);min-height:56px;padding:var(--s2) var(--s2) var(--s2) 0;border-bottom:1px solid var(--line);',
     'animation:sd-row-in var(--dur-base) var(--ease-out) backwards;animation-delay:calc(min(var(--i,0),12) * 24ms)}',
+    '.row{content-visibility:auto;contain-intrinsic-size:auto 57px}.row.menu-on{content-visibility:visible}',
     '.row:hover{background:var(--paper-3)}.row.yours{background:var(--live-soft)}.row.yours:hover{background:var(--paper-3)}',
     '.row.current{box-shadow:inset 4px 0 0 var(--ink)}.row.menu-on{z-index:30}',
     '.no{grid-area:no;justify-self:end;font:400 20px/1 var(--font-display);color:var(--ink-2)}.main{grid-area:main;min-width:0}',
@@ -29,6 +31,9 @@ return [
     '.row:hover .dots,.row:focus-within .dots,.row.menu-on .dots,.row:hover .fav,.row:focus-within .fav{opacity:1}}',
     '.skel-row{display:grid;grid-template-columns:44px 1fr;column-gap:var(--s3);align-items:center;min-height:56px;',
     'border-bottom:1px solid var(--line)}.skel-row .a{height:14px;margin-bottom:6px}.skel-row .b{width:55%;height:10px}',
+    '.skel-note{margin:0;padding:var(--s2) 0 var(--s2) 56px;color:var(--ink-2)}',
+    '#skeleton .sd-skel{animation:sd-skel-pulse 1.2s ease-in-out infinite alternate}@keyframes sd-skel-pulse{to{opacity:.4}}',
+    '@media (prefers-reduced-motion:reduce){#skeleton .sd-skel{animation:none}}',
     '.status{padding:var(--s4) 0;text-align:center;color:var(--ink-2)}',
     '.empty{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s3);padding:var(--s7) 0 var(--s5);max-width:84ch}',
     '.empty h2{font:400 28px/28px var(--font-display);letter-spacing:.03em;text-transform:uppercase}',

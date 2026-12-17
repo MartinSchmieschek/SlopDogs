@@ -1,6 +1,7 @@
 // SlopDogs kennel list · script: api. The same-origin fetch wrapper (session cookie, JSON, the error shape
-// {status, error, error_description}) and K.API: me, list, favorite, create, remove, export, import. The list
-// call retries like the landing while the server wakes: 2/5/10/15 s on 5xx or network errors, up to 150 s.
+// {status, error, error_description}) and K.API: me, listTarget (the own list, /api/kennel-list), list, favorite,
+// create, remove, export, import. The list call retries like the landing while the server wakes: 2/5/10/15 s on 5xx
+// or network errors, up to 150 s.
 // A GET the head script already started (SlopdogsKennelsHeadStart, same path) is taken once instead of a new fetch.
 function kennelsApi(K) {
     var CFG = K.CFG;
@@ -66,6 +67,9 @@ function kennelsApi(K) {
                 if (err.status === 401) return { authenticated: false };
                 throw err;
             });
+        },
+        listTarget: function () {
+            return call(CFG.listStatus);
         },
         list: function (p, isCurrent) {
             var u = new URLSearchParams({ limit: String(p.limit), offset: String(p.offset), sort: p.sort, dir: p.dir });
