@@ -454,3 +454,11 @@
 .kgroup__hint {
   margin: var(--s1) 0 0;
 }
+
+// Gemini emergency brake engaged (dogs-gemini): on every tab, above the panes.
+.brake-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}

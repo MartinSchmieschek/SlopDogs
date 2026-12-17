@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 (2026-12-17)
+
+### Changed
+- Pins `@martinschmieschek/slopdogs-dogs-gemini` 0.3.0 and `@martinschmieschek/slopdogs-dogs-shell` 0.2.1.
+  - Gemini tokens: the owner using their own key in their own, safe kennel no longer hits the fixed SlopDogs day limit. An adjustable emergency brake (Notbremse) takes its place: default 500 units a day (1 unit = 5 min token time), self-release after 60 min at most once in 24 h, otherwise released only on the account page. A 12-per-minute window stays in front. Foreign kennels count in the old per-user bucket.
+  - Every 429 of the token route names the brake (`bremse`: `slopdogs_minute`, `slopdogs_tag`, `besitzer_limit`, `notbremse`, `google`); the shell passes it on to the kennel page (limit and wait only in the own, safe kennel).
+
+### Added
+- Account page, Keys & connections: Gemini emergency brake settings (limit, self-release minutes, explanation of the values), a "Release brake" button and a banner while the brake is on. The writing routes require the session, a same-origin `Origin` and `sec-fetch-site: same-origin`.
+
 ## 0.8.0 (2026-12-17)
 
 ### Changed

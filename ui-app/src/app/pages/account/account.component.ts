@@ -31,6 +31,7 @@ import { SdKeyRowComponent } from '../../components/sd-key-row/sd-key-row.compon
 import { SdKeyFormComponent, type KeyFormPreset } from '../../components/sd-key-form/sd-key-form.component';
 import { SdTrackSkeletonComponent } from '../../components/sd-track-skeleton/sd-track-skeleton.component';
 import { ServerVersionService } from '../../services/server-version.service';
+import { GeminiNotbremseService, NOTBREMSE, type INotbremseStand } from '../../services/gemini-notbremse.service';
 
 type ListState = 'idle' | 'loading' | 'ready' | 'error' | 'disabled';
 
@@ -81,6 +82,7 @@ export class AccountComponent {
   private readonly tokensApi = inject(TokenService);
   private readonly keysApi = inject(UserKeyService);
   private readonly anmeldungenApi = inject(AnmeldungenService);
+  private readonly brakeApi = inject(GeminiNotbremseService);
   private readonly confirm = inject(ConfirmService);
   private readonly filesApi = inject(DateienService);
   private readonly keyForm = viewChild(SdKeyFormComponent);
@@ -174,6 +176,46 @@ export class AccountComponent {
     return this.limMaxMb().trim() !== String(l.maxDateiMb) || this.limDownloads().trim() !== String(l.besucherAbrufeTag) || this.limDownloadMb().trim() !== String(l.besucherMbTag);
   });
 
+  /**
+   * Gemini emergency brake (dogs-gemini): stored state and the form. null = not loaded or the server has no gemini plugin (hidden).
+   * Engaged, a banner at the top of every tab says until when, with the release button; only this page releases it.
+   */
+  readonly brakeRange = NOTBREMSE;
+  readonly brake = signal<INotbremseStand | null>(null);
+  /** For whom the state was loaded and which tab was open last: it reloads for another account and on every entry to Keys (C6). */
+  private brakeFor: string | null = null;
+  private brakeTab: AccountTab | null = null;
+  readonly brakeLimit = signal(String(NOTBREMSE.limitDefault));
+  readonly brakeOff = signal(false);
+  readonly brakeRelease = signal(String(NOTBREMSE.releaseDefault));
+  readonly brakeBusy = signal(false);
+  readonly brakeNotice = signal<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  readonly brakeProblem = computed(() => {
+    if (!this.brakeOff() && wholeIn(this.brakeLimit(), NOTBREMSE.limit) === null) {
+      return `Daily limit: a whole number from ${NOTBREMSE.limit.min} to ${NOTBREMSE.limit.max} units, or switch the brake off.`;
+    }
+    if (wholeIn(this.brakeRelease(), NOTBREMSE.release) === null) return `Release after: a whole number of minutes from 0 to ${NOTBREMSE.release.max} (0 = only by the button).`;
+    return null;
+  });
+  readonly brakeDirty = computed(() => {
+    const b = this.brake();
+    if (!b) return false;
+    const e = b.einstellung;
+    if (this.brakeOff() !== (e.grenze === null)) return true;
+    if (!this.brakeOff() && this.brakeLimit().trim() !== String(e.grenze)) return true;
+    return this.brakeRelease().trim() !== String(e.entriegelnNachMinuten);
+  });
+  /** About how many conversation starts the limit in the form allows (a 30-minute token = 6 units). */
+  readonly brakeStarts = computed(() => {
+    const n = wholeIn(this.brakeLimit(), NOTBREMSE.limit);
+    return n === null ? null : Math.floor(n / 6);
+  });
+  /** "until 14:05" / "until 18 Dec, 09:30", or null when it releases only by the button. */
+  readonly brakeUntil = computed(() => {
+    const um = this.brake()?.entriegeltUm;
+    return um ? clockOf(um) : null;
+  });
+
   readonly files = signal<IDatei[]>([]);
   readonly filesState = signal<ListState>('idle');
   readonly filesError = signal<string | null>(null);
@@ -243,6 +285,15 @@ export class AccountComponent {
         if (user && tab === 'tokens' && this.tokensState() === 'idle') this.loadTokens();
         if (user && tab === 'keys' && this.keysState() === 'idle') this.loadKeys();
         if (user && tab === 'keys' && this.reqState() === 'idle') this.loadRequirements();
+        // The brake banner shows on every tab, so its state loads with the user; again for another account and on every entry to
+        // Keys (it may have engaged meanwhile, or been released elsewhere; a failed load gets another chance there).
+        const brakeAgain = !!user && (this.brakeFor !== user.id || (tab === 'keys' && this.brakeTab !== 'keys'));
+        this.brakeTab = tab;
+        if (user && brakeAgain) {
+          if (this.brakeFor !== user.id) this.brake.set(null);
+          this.brakeFor = user.id;
+          this.loadBrake();
+        }
         if (user && tab === 'files' && this.filesState() === 'idle') this.loadFiles();
         if (tab === 'beta' && this.betaState() === 'idle') this.loadBetaKeys();
       });
@@ -541,6 +592,70 @@ export class AccountComponent {
         this.writeNotice.set({ tone: 'error', text: err.error?.error_description ?? `Couldn't save (${err.status || 'network'}).` });
       },
     });
+  }
+
+  /**
+   * The Gemini emergency brake; 404 (no gemini plugin) or a failure on the first load hides it. A failed reload keeps the last state
+   * (and any error notice). Unsaved edits in the form stay.
+   */
+  loadBrake(): void {
+    this.brakeApi.state().subscribe({
+      next: (b) => (this.brake() && this.brakeDirty() ? this.brake.set(b) : this.applyBrake(b)),
+      error: () => undefined,
+    });
+  }
+
+  saveBrake(): void {
+    if (this.brakeBusy() || !this.brakeDirty() || this.brakeProblem()) return;
+    this.brakeBusy.set(true);
+    this.brakeNotice.set(null);
+    this.brakeApi
+      .save({
+        grenze: this.brakeOff() ? null : (wholeIn(this.brakeLimit(), NOTBREMSE.limit) ?? NOTBREMSE.limitDefault),
+        entriegelnNachMinuten: wholeIn(this.brakeRelease(), NOTBREMSE.release) ?? NOTBREMSE.releaseDefault,
+      })
+      .subscribe({
+        next: (b) => {
+          this.brakeBusy.set(false);
+          this.applyBrake(b);
+          this.brakeNotice.set({ tone: 'ok', text: 'Saved.' });
+        },
+        error: (err: HttpErrorResponse) => this.brakeFailed(err, `Couldn't save`),
+      });
+  }
+
+  /** Releases the brake and empties its bucket (your own only). */
+  releaseBrake(): void {
+    if (this.brakeBusy()) return;
+    this.brakeBusy.set(true);
+    this.brakeNotice.set(null);
+    this.brakeApi.release().subscribe({
+      next: (b) => {
+        this.brakeBusy.set(false);
+        this.applyBrake(b);
+        this.brakeNotice.set({ tone: 'ok', text: b.entriegelt ? 'Released. Your pages can fetch Gemini tokens again.' : 'It was not engaged; the count starts at 0 again.' });
+      },
+      error: (err: HttpErrorResponse) => this.brakeFailed(err, `Couldn't release`),
+    });
+  }
+
+  private brakeFailed(err: HttpErrorResponse, was: string): void {
+    this.brakeBusy.set(false);
+    if (err.status === 401) {
+      void this.router.navigate(['/login'], { queryParams: { returnTo: '/account?tab=keys' } });
+      return;
+    }
+    const code = typeof err.error?.fehler === 'string' ? ` — ${err.error.fehler}` : '';
+    this.brakeNotice.set({ tone: 'error', text: `${was} (${err.status || 'network'}${code}).` });
+    // The state may have changed meanwhile (engaged, released elsewhere): show the current one.
+    this.loadBrake();
+  }
+
+  private applyBrake(b: INotbremseStand): void {
+    this.brake.set(b);
+    this.brakeOff.set(b.einstellung.grenze === null);
+    this.brakeLimit.set(String(b.einstellung.grenze ?? NOTBREMSE.limitDefault));
+    this.brakeRelease.set(String(b.einstellung.entriegelnNachMinuten));
   }
 
   /** The file limits of your account; a failure only hides the section. */
@@ -861,4 +976,11 @@ export class AccountComponent {
       : `Couldn't load your ${what} (${err.status || 'network'}).`);
     state.set('error');
   }
+}
+
+/** Local clock time of an ISO date: "14:05" today, else "18 Dec, 14:05". */
+function clockOf(iso: string): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
 }
