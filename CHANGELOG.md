@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 (2026-12-17)
+
+### Changed
+- Kennel shell with plugin `dogs-shell` 0.2.0 and `dogs-gemini` 0.2.1: a small handle in a top corner with a menu replaces the shell bar; permissions are asked in a card (always for this kennel / once / no). A remembered permission is bound to the signed-in account and the kennel's editors; a start without card is checked again by the server (`POST /api/shell/pruefe`, `409 karte_noetig` or `409 konto_gewechselt`). Recording stays visible (also in fullscreen), a stop button is always reachable. Links in the kennel page open in the browser tab (`<base target="_top">`), title, og tags and `data:` icons come from the kennel page.
+- The shell wraps only kennels with registered capabilities; never on `?version=`, GUID addresses or trusted kennels. Shell page and server agree on a protocol version (2); on a mismatch the kennel is served raw in a sandbox.
+- Gemini tokens lock only the model (`fieldMask: model`), so the kennel page's setup applies. Lifetime 30 minutes for the own key in an own kennel whose dogs are all the owner's, otherwise 10 minutes; daily limits count in 5-minute units (cap 100 per day for owner keys used by visitors). A token from the own key for somebody else's kennel always needs the card.
+- Signing out (app, kennel list, shell) clears all shell and kennel-list memory in the browser.
+
+### Added
+- Shell capabilities `bewertbar` (average stars for everybody, stars and favourite for signed-in visitors in the menu) and `anmeldung` (sign-in in the menu; the page may ask whether somebody is signed in, never who).
+- Kennel list (`slopdogs-kennels`): shows its frame at once and the remembered first public page right after the first paint, then the fresh list. Only the anonymous view is remembered.
+- Favicon (`favicon.ico`, `favicon.svg`, `apple-touch-icon.png`) with the SlopDogs mark instead of the Angular default.
+
 ## 0.5.0 (2026-12-16)
 
 ### Changed

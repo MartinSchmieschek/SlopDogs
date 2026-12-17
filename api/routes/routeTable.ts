@@ -43,6 +43,7 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/telegram/trennen',
     '/api/telegram/hook/:hookId',
     '/api/gemini/token',
+    '/api/gemini/token/besucher',
 ] as const;
 
 /** Buehne: Angular-Routen (`/dogs` seit P6 U5; `/account`, `/login` seit U7; kein `/dogs/:id`, 8.21). */

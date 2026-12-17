@@ -1,5 +1,7 @@
 // SlopDogs kennel list · config. Constants of the page script as pure data: paths, paging, timings of search,
-// veil and wake retries, sort keys and labels, storage keys (the same as the Angular list), the kennel ID rule
+// veil and wake retries, sort keys and labels, storage keys (the same as the Angular list; firstStore and its
+// size limit for the remembered first page; deviceStores = what signing out forgets on this device, the same
+// prefixes as Angular's forgetDeviceMemory and the kennel shell), the kennel ID rule
 // as a pattern string, the emoji presets (ui-app/src/app/data/kennel-emoji-presets.ts) and the cinema videos.
 return {
     api: '/api/kennels',
@@ -22,6 +24,9 @@ return {
     sortLabels: { name: 'name', createdAt: 'created', updatedAt: 'updated', calls30d: 'runs 30d', rating: 'stars' },
     sortStore: 'slopdogs.kennelList.sort.v3',
     lastOpenedStore: 'slopdogs.kennelList.lastOpened.v1',
+    firstStore: 'slopdogs.kennelList.first.v1',
+    firstMaxChars: 30000,
+    deviceStores: ['slopdogs.shell.v1.', 'slopdogs.kennelList.'],
     verseStore: 'jsonAggregator.lastVoidTongue.v2',
     idPattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$',
     seeded: ['slopdogs-landing', 'slopdogs-kennels'],

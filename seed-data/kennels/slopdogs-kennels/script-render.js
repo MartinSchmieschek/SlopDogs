@@ -1,6 +1,9 @@
 // SlopDogs kennel list · script: render. Draws the state: kicker and sort note, pressed chips, error banner, auth,
 // skeleton and veil while the first page loads, the rows (a further page only appends, so focus and stagger
 // stay), the empty state (SlopdogsKennelsScriptEmpty) and the status line (Load more, loading more, End of side A).
+// While remembered rows stand in (S.pre, SlopdogsKennelsScriptCache) the list stays as it is and neither skeleton nor
+// veil shows. The first page then settles over them: a row that already shows what the fresh one would stays, any
+// other is replaced without its entry animation.
 function kennelsRender(K) {
     var S = K.S,
         CFG = K.CFG,
@@ -14,13 +17,44 @@ function kennelsRender(K) {
             K.t(COPY.kickerN, { n: S.total, unit: COPY.unit[S.total === 1 ? 0 : 1] }) + (yours ? K.t(COPY.kickerYours, { n: yours }) : '')
         );
     }
-    K.render = function (fresh) {
+    function sameRow(old, next) {
+        var a = old.cloneNode(true),
+            b = next.cloneNode(true);
+        a.removeAttribute('data-pre');
+        a.removeAttribute('style');
+        b.removeAttribute('style');
+        return a.isEqualNode(b);
+    }
+    function settleRows(list) {
+        var old = [].slice.call(list.children);
+        S.items.forEach(function (k, j) {
+            var next = K.buildRow(k, j);
+            if (old[j] && sameRow(old[j], next)) return old[j].removeAttribute('data-pre');
+            next.style.animation = 'none';
+            if (old[j]) list.replaceChild(next, old[j]);
+            else list.appendChild(next);
+        });
+        old.slice(S.items.length).forEach(function (row) {
+            list.removeChild(row);
+        });
+    }
+    function drawRows(list, fresh, settle) {
+        if (S.loading && !S.items.length) {
+            list.textContent = '';
+            return;
+        }
+        if (settle) return settleRows(list);
+        if (fresh || list.children.length > S.items.length) list.textContent = '';
+        for (var j = list.children.length; j < S.items.length; j++) list.appendChild(K.buildRow(S.items[j], j));
+    }
+    K.render = function (fresh, settle) {
         var list = $('#list'),
             skel = $('#skeleton'),
             status = $('#status'),
             empty = $('#empty'),
-            showSkel = S.loading && !S.items.length;
-        $('#kicker').textContent = showSkel ? COPY.kicker : kicker();
+            waiting = (S.loading || S.pre) && !S.items.length,
+            showSkel = S.loading && !S.items.length && !S.pre;
+        $('#kicker').textContent = waiting ? COPY.kicker : kicker();
         $('#aside').textContent = K.t(COPY.sortedBy, { key: CFG.sortLabels[S.sort] });
         $$('[data-sort]').forEach(function (b) {
             b.setAttribute('aria-pressed', String(b.dataset.sort === S.sort));
@@ -46,10 +80,7 @@ function kennelsRender(K) {
         }
         if (showSkel) K.startVeil();
         else K.stopVeil();
-        if (!S.loading || S.items.length) {
-            if (fresh || list.children.length > S.items.length) list.textContent = '';
-            for (var j = list.children.length; j < S.items.length; j++) list.appendChild(K.buildRow(S.items[j], j));
-        } else list.textContent = '';
+        if (!S.pre) drawRows(list, fresh, settle);
         empty.textContent = '';
         if (!S.loading && !S.error && !S.items.length) empty.appendChild(K.emptyState());
         status.textContent = '';

@@ -133,7 +133,7 @@ export class SeededKennelTests {
             throw new Error(`${LIST} nicht geseedet`);
         await this.expectKennelDogs(LANDING, landingLineages);
         await this.expectKennelDogs(LIST, listLineages);
-        if (listLineages.length !== 45) throw new Error(`Kennel-Liste hat ${listLineages.length} Dogs statt 45`);
+        if (listLineages.length !== 48) throw new Error(`Kennel-Liste hat ${listLineages.length} Dogs statt 48`);
         const before = await this.versionCounts([...landingLineages, ...listLineages]);
         if ([...before.values()].some((n) => n !== 1)) throw new Error('frischer Seed: nicht genau eine Version je Dog');
         if ((await seedSlopdogsLandingKennel(this.nodesStore, this.kennelsStore, LANDING)) !== 'kept')

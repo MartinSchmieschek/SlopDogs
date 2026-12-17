@@ -10,9 +10,15 @@ import { sendLoginRequired } from './ConfigRouteHandler';
 import { API_ROUTE } from './routeTable';
 
 export class KennelFavoriteHandler {
+    /**
+     * @param nachAenderung C8 (Nira 5): nach jedem erfolgreichen Setzen oder Loeschen, mit Lineage und Nutzer — die Shell-Auskunft
+     *   verwirft dort ihren gemerkten Eintrag, damit das Menue den Favoriten sofort richtig zeigt. Ein Fehler darin aendert die
+     *   Antwort nicht.
+     */
     constructor(
         private readonly kennelsController: KennelController,
         private readonly favorites: KennelFavoriteService,
+        private readonly nachAenderung?: (lineageId: string, nutzerId: string) => void,
     ) {}
 
     registerRoutes(app: any): void {
@@ -30,6 +36,7 @@ export class KennelFavoriteHandler {
             const found = await this.kennelsController.getById(paramString(req.params.id));
             if (!found.ok || !found.data) throw new FavoriteError(404, 'not_found', 'Kennel not found');
             const view = await action(found.data as unknown as RatableKennel);
+            this.melde(view.lineageId, req.ctx?.user?.id);
             res.status(200).json({ ok: true, ...view });
         } catch (err) {
             if (!(err instanceof FavoriteError)) {
@@ -42,6 +49,15 @@ export class KennelFavoriteHandler {
                 return;
             }
             res.status(err.status).json({ error: err.code, error_description: err.message });
+        }
+    }
+
+    private melde(lineageId: string, nutzerId: string | undefined): void {
+        if (!this.nachAenderung || !nutzerId) return;
+        try {
+            this.nachAenderung(lineageId, nutzerId);
+        } catch {
+            // Nur ein Merk-Speicher: er laeuft nach wenigen Sekunden ohnehin ab.
         }
     }
 }

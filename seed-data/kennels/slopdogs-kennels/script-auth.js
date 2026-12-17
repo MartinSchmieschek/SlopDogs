@@ -77,6 +77,7 @@ function kennelsAuth(K) {
             var out = item('button', COPY.signOut);
             out.addEventListener('click', function () {
                 K.closeMenu(false);
+                K.forgetDevice();
                 K.API.logout().then(
                     function () {
                         location.assign('/kennels');

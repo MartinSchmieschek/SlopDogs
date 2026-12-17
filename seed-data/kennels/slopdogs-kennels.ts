@@ -32,15 +32,19 @@ const STYLE_DOGS = [
     'SlopdogsKennelsStyleShellPhone',
     'SlopdogsKennelsStyleRowPhone',
 ];
-const SCRIPT_DOGS = [
+/** Die Teile, die schon im fruehen Skript direkt hinter der Liste laufen (gemerkte erste Seite gleich nach dem ersten Frame). */
+const EARLY_SCRIPT_DOGS = [
     'SlopdogsKennelsScriptState',
+    'SlopdogsKennelsScriptFormat',
+    'SlopdogsKennelsScriptRights',
+    'SlopdogsKennelsScriptRow',
+    'SlopdogsKennelsScriptCache',
+];
+const SCRIPT_DOGS = [
     'SlopdogsKennelsScriptApi',
     'SlopdogsKennelsScriptUi',
     'SlopdogsKennelsScriptAuth',
     'SlopdogsKennelsScriptList',
-    'SlopdogsKennelsScriptFormat',
-    'SlopdogsKennelsScriptRights',
-    'SlopdogsKennelsScriptRow',
     'SlopdogsKennelsScriptMenu',
     'SlopdogsKennelsScriptRowMenu',
     'SlopdogsKennelsScriptActions',
@@ -151,6 +155,13 @@ const DOGS: KennelListDogSource[] = [
         icon: '🧩',
         description: 'Templates of a row, its menu and a skeleton row.',
     },
+    {
+        displayName: 'SlopdogsKennelsHeadStart',
+        file: 'head-start.js',
+        icon: '📜',
+        description: 'Head script: starts /auth/me and the first page before the body is parsed.',
+        parents: ['SlopdogsKennelsConfig'],
+    },
     { displayName: 'SlopdogsKennelsCreateSheet', file: 'create-sheet.js', icon: '🧩', description: 'Template of the New kennel sheet.' },
     {
         displayName: 'SlopdogsKennelsChrome',
@@ -187,6 +198,12 @@ const DOGS: KennelListDogSource[] = [
         file: 'script-list.js',
         icon: '📜',
         description: 'Paging with generations, dedupe and counts.',
+    },
+    {
+        displayName: 'SlopdogsKennelsScriptCache',
+        file: 'script-cache.js',
+        icon: '📜',
+        description: 'Remembers the public first page for the next visit and shows it at once.',
     },
     {
         displayName: 'SlopdogsKennelsScriptFormat',
@@ -278,11 +295,18 @@ const DOGS: KennelListDogSource[] = [
         parents: STYLE_DOGS,
     },
     {
+        displayName: 'SlopdogsKennelsScriptEarly',
+        file: 'script-early.js',
+        icon: '🧵',
+        description: 'Early script behind the list: data and row parts; remembered rows after the first frame.',
+        parents: ['SlopdogsKennelsCopy', 'SlopdogsKennelsConfig', ...EARLY_SCRIPT_DOGS],
+    },
+    {
         displayName: 'SlopdogsKennelsScript',
         file: 'script.js',
         icon: '🧵',
-        description: 'Joins copy, config, verses and the script dogs into one IIFE.',
-        parents: ['SlopdogsKennelsCopy', 'SlopdogsKennelsConfig', 'SlopdogsKennelsVerses', ...SCRIPT_DOGS],
+        description: 'Joins the verses and the remaining script dogs into one IIFE on the early namespace K.',
+        parents: ['SlopdogsKennelsVerses', ...SCRIPT_DOGS],
     },
     {
         displayName: 'SlopdogsKennelsLead',
@@ -296,7 +320,9 @@ const DOGS: KennelListDogSource[] = [
             'SlopdogsKennelsStates',
             'SlopdogsKennelsChrome',
             'SlopdogsKennelsRowTemplate',
+            'SlopdogsKennelsHeadStart',
             'SlopdogsKennelsCreateSheet',
+            'SlopdogsKennelsScriptEarly',
             'SlopdogsKennelsScript',
         ],
     },

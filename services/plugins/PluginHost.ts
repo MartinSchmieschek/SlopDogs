@@ -24,7 +24,13 @@ import { GoogleOAuthKlient, VerbindungsFehler } from '../verbindungen/GoogleOAut
 import type { GoogleVerbindungen } from '../verbindungen/GoogleVerbindungen';
 import type { DateiGrenzen } from '../dateien/DateiGrenzen';
 import type { KeyStoreService } from '../KeyStoreService';
-import type { ShellKennelAuskunft, ShellKennelAuskunftDaten, ShellSchluesselErgebnis } from '../shell/ShellKennelAuskunft';
+import type {
+    ShellKennelAuskunft,
+    ShellKennelAuskunftDaten,
+    ShellSchluesselErgebnis,
+    ShellStartPruefung,
+    ShellStartUrteil,
+} from '../shell/ShellKennelAuskunft';
 import { PluginSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
 
 /** Was `host.schluessel` vom Key-Store braucht. */
@@ -81,6 +87,16 @@ export class ServerPluginHost implements IPluginHost {
     readonly shellKennel?: (kennelId: string, nutzerId: string | null) => Promise<ShellKennelAuskunftDaten | null>;
     /** Nur am Host des Plugins `gemini`: der Key fuer ein Token in einem Kennel (eigener des Besuchers, sonst freigegebener des Besitzers). */
     readonly schluesselFuerKennel?: (kennelId: string, nutzerId: string | null) => Promise<ShellSchluesselErgebnis>;
+    /**
+     * Nur am Host des Plugins `gemini` (B7, Nira 5): ist der Kennel der eigene des Nutzers, samt Dogs aus seiner eigenen, bestaetigten
+     * Hand (ShellKennelAuskunft.geminiEigenSicher)? Nur dann gilt die lange Token-Laufzeit mit eigenem Key; jeder Fehler = false.
+     */
+    readonly kennelEigenSicher?: (kennelId: string, nutzerId: string) => Promise<boolean>;
+    /**
+     * Am Host der Plugins `shell` und `gemini` (Nira 6): passt die Konto-Marke der Shell-Seite zur Sitzung, deckt der Server einen Start
+     * ohne Karte noch (ShellKennelAuskunft.startPruefen, frisch)?
+     */
+    readonly shellStartPruefen?: (kennelId: string, nutzerId: string | null, pruefung: ShellStartPruefung) => Promise<ShellStartUrteil>;
     private readonly optionen: PluginHostOptionen;
 
     constructor(optionen: PluginHostOptionen) {
@@ -114,8 +130,12 @@ export class ServerPluginHost implements IPluginHost {
         }
         const auskunft = optionen.shellAuskunft;
         if (auskunft && plugin?.name === 'shell') this.shellKennel = (kennelId, nutzerId) => auskunft.kennel(kennelId, nutzerId);
-        if (auskunft && plugin?.name === 'gemini')
+        if (auskunft && (plugin?.name === 'shell' || plugin?.name === 'gemini'))
+            this.shellStartPruefen = (kennelId, nutzerId, pruefung) => auskunft.startPruefen(kennelId, nutzerId, pruefung);
+        if (auskunft && plugin?.name === 'gemini') {
             this.schluesselFuerKennel = (kennelId, nutzerId) => auskunft.geminiSchluessel(kennelId, nutzerId);
+            this.kennelEigenSicher = (kennelId, nutzerId) => auskunft.geminiEigenSicher(kennelId, nutzerId);
+        }
         const quelle = optionen.schluesselQuelle;
         if (plugin && quelle) this.schluessel = (nutzerId, alias) => ServerPluginHost.eigenerSchluessel(quelle, plugin, nutzerId, alias);
     }

@@ -271,6 +271,19 @@ export class KennelRunHandler {
     private shellSeiten: ShellSeiten | undefined;
 
     /**
+     * Wird diese Antwort zur Shell vorgemerkt? Nur GET ohne `?version=` an der Kopfversion unter ihrer Lineage-ID, nur wenn der Kennel
+     * Faehigkeiten angemeldet hat (`shellFaehigkeiten`, auch nur `bewertbar` oder `anmeldung`), nie ein vertrauter Kennel (er laeuft
+     * ohne Sandbox auf dem echten Origin; im srcdoc verloere er Speicher und Same-Origin). Ohne jede Browser-Kennung: dieselbe Anfrage
+     * bekommt dieselbe Antwort, gleich wer sie stellt. Die teure Frage nach dem Kopf kommt zuletzt.
+     */
+    private async shellVormerken(config: IKennelConfig, req: Request, kennelId: string, istKopf: () => Promise<boolean>): Promise<boolean> {
+        if (this.shellSeiten === undefined || req.method !== 'GET' || req.query.version !== undefined) return false;
+        if (ShellFaehigkeiten.vonKennel(config).length === 0 || TrustedKennels.isTrusted(config)) return false;
+        if (((config as { lineageId?: string }).lineageId || config.id) !== kennelId) return false;
+        return istKopf();
+    }
+
+    /**
      * Die Shell statt des HTML: hat handlePublicGet den Kennel zum Einwickeln vorgemerkt, wird das HTML (das der Lauf geliefert hat)
      * von der Shell als srcdoc getragen. true = die Antwort ist geschrieben; false = der Aufrufer liefert das HTML wie sonst.
      */
@@ -284,6 +297,21 @@ export class KennelRunHandler {
             console.warn('[KennelRunHandler] Shell nicht geliefert:', (err as Error)?.name ?? 'Fehler');
             return false;
         }
+    }
+
+    /**
+     * B7 (Nira 5): die Regel der Verbindungen (DogRunPolicy.verbindungsLueckeGrund) fuer diesen Kennel mit `nutzerId` als
+     * Ausfuehrendem, ausserhalb eines Laufs — fuer Gemini mit eigenem Key im eigenen Kennel (ShellKennelAuskunft `eigeneHand`).
+     * Die Shell wickelt auch Antworten aus dem Ergebnis-Cache ein, die ohne Lauf und ohne dessen Policy entstehen; darum eine eigene
+     * Policy, gefuellt mit denselben Dog-Zeilen wie der Lauf (createSerializedDogFactory ueber die dogIds ohne `base:`; Base-Dogs
+     * sind Paket-Code und schliessen nichts aus). Das Instanziieren legt nur Objekte an (Code wird erst im Lauf uebersetzt) und
+     * startet nichts. null = eigene, bestaetigte Hand ohne fremde Dogs; sonst der Grund.
+     */
+    async eigeneHandLuecke(config: IKennelConfig, nutzerId: string): Promise<'fremder_kennel' | 'fremde_dogs' | 'nicht_bestaetigt' | null> {
+        const policy = new DogRunPolicy(config, { userId: nutzerId, isSuperUser: false });
+        const ids = (config.dogIds ?? []).filter((id): id is string => typeof id === 'string' && !id.startsWith('base:'));
+        if (ids.length > 0) await this.createSerializedDogFactory(policy)(ids);
+        return policy.verbindungsLueckeGrund();
     }
 
     /** Der Ergebnis-Cache haengt am Klassifizierer dieses Handlers — darum erst nach dem Konstruktor (createHttpApplication). */
@@ -1313,7 +1341,7 @@ export class KennelRunHandler {
      * B1-Nachtrag: die Besitz-Bestaetigung dagegen ist die der geladenen Zeile (`sd`) — ein Pin auf eine alte Version
      * laeuft nicht unter der Bestaetigung seines Kopfes.
      */
-    private createSerializedDogFactory(policy: DogRunPolicy, trace: KennelRunTrace) {
+    private createSerializedDogFactory(policy: DogRunPolicy, trace?: KennelRunTrace) {
         const { nodesStore } = this.deps;
         return async (ids: string[]): Promise<Array<SerializedDog<unknown>>> => {
             const [serialized, mimics] = await Promise.all([
@@ -1345,7 +1373,7 @@ export class KennelRunHandler {
                     continue;
                 }
                 const config = typeof sd.serializedDogConfig === 'string' ? JSON.parse(sd.serializedDogConfig) : sd.serializedDogConfig;
-                trace.noteVersion(lineageId, sd.id);
+                trace?.noteVersion(lineageId, sd.id);
                 dogs.push(policy.instantiate(config, sd.id, dogAcl!, lineageId, sd.besitzBestaetigtVon ?? null));
             }
             return dogs;
@@ -1763,15 +1791,9 @@ export class KennelRunHandler {
             const istKopf = async (): Promise<boolean> =>
                 (kopf ??= kopfBekannt || (await this.deps.kennelsController.isHeadVersion(config)));
             // Die Shell: entscheidet die AUSGABE (sendResult: der Lauf liefert HTML), nicht die Art des Aufrufs. Vorgemerkt wird sie nur
-            // fuer GET an der Kopfversion unter ihrer Lineage-ID, wenn der Kopf Faehigkeiten angemeldet hat. JSON, Dateien, Fehler,
-            // POST und HEAD bleiben unberuehrt.
-            if (this.shellSeiten !== undefined && req.method === 'GET' && req.query.version === undefined) {
-                if (ShellFaehigkeiten.vonKennel(config).length > 0) {
-                    const lineage = (config as { lineageId?: string }).lineageId || config.id;
-                    if (lineage === kennelId && (await istKopf())) {
-                        (res.locals ??= {}).shellEinwickeln = { kennelId };
-                    }
-                }
+            // nach shellVormerken (Kopfversion, Faehigkeiten angemeldet, nie vertraut). JSON, Dateien, Fehler, POST und HEAD bleiben unberuehrt.
+            if (await this.shellVormerken(config, req, kennelId, istKopf)) {
+                (res.locals ??= {}).shellEinwickeln = { kennelId };
             }
             await this.trustIfTrustedKennel(res, config, istKopf);
 

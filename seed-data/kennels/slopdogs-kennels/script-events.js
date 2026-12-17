@@ -48,6 +48,7 @@ function kennelsEvents(K) {
         }
         if (row && t.closest('.name')) return K.markOpened(row.dataset.ref);
         if (act === 'fav') return K.toggleFav(t.closest('.fav'), k);
+        if (act === 'menu' && !k) return;
         if (act === 'menu') return K.menuOpenFor(t.closest('.dots')) ? K.closeMenu(true) : K.showMenu(t.closest('.dots'), k);
         if (act === 'new') return K.openCreate();
         if (act === 'import') return K.openImport();

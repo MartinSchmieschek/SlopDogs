@@ -1,6 +1,10 @@
 // SlopDogs kennel list · script: list. Paging against GET /api/kennels (20 a page): a replacing load starts a new
 // generation (the last request wins), a further page appends; duplicates drop out, an empty further page ends the
 // list, an answer without `total` is the whole list. Counts for the kicker ("M yours" once everything is loaded).
+// Remembered rows (data-pre, SlopdogsKennelsScriptCache) stand in for the standard view until its first page settles
+// over them: no skeleton, no scroll jump, no row animation; any other view drops them at once, and so does an error
+// (no remembered row next to the error banner as if it were fresh). A fresh first page of the standard view is
+// remembered for the next visit.
 function kennelsList(K) {
     var S = K.S,
         CFG = K.CFG,
@@ -16,6 +20,7 @@ function kennelsList(K) {
     };
     K.load = function (replace) {
         var gen = replace ? ++S.gen : S.gen;
+        if (replace && !K.standardView()) S.pre = false;
         if (replace) {
             S.offset = 0;
             S.error = null;
@@ -38,7 +43,8 @@ function kennelsList(K) {
         return K.API.list(p, current).then(
             function (res) {
                 if (!current()) return;
-                var page = Array.isArray(res.data) ? res.data : [],
+                var swap = replace && S.pre,
+                    page = Array.isArray(res.data) ? res.data : [],
                     seen = {},
                     kept = (replace ? [] : S.items).filter(function (k) {
                         seen[k.id] = true;
@@ -56,13 +62,16 @@ function kennelsList(K) {
                 if (!page.length) S.total = S.items.length;
                 S.loading = false;
                 S.more = false;
-                if (replace) window.scrollTo(0, 0);
-                K.render(replace);
+                S.pre = false;
+                if (replace && K.standardView()) K.rememberFirst(page);
+                if (replace && !swap) window.scrollTo(0, 0);
+                K.render(replace, swap);
             },
             function (err) {
                 if (!current()) return;
                 S.loading = false;
                 S.more = false;
+                S.pre = false;
                 S.error = K.t(COPY.error, { s: (err && err.status) || 'network' });
                 K.render();
             },

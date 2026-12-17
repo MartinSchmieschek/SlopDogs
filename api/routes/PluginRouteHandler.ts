@@ -109,6 +109,8 @@ export class PluginRouteHandler {
      * Gibt `false`, ohne etwas zu schreiben, wenn es die Route nicht gibt oder sie keine Seite mit Status 200 liefert —
      * dann antwortet der Aufrufer wie sonst. Die Antwort ist `no-store`; die Sandbox von `/k/` setzt der Aufrufer ab
      * (`SecurityHeaders.trustKennelPage`).
+     * `pruefe` (B6, Nira 5): nimmt der Aufrufer diese Antwort an (z. B. passende Protokollnummer)? Gefragt wird vor jeder Kopfzeile;
+     * nein oder ein Wurf = `false` ohne Schreiben.
      */
     async liefereSeite(
         pluginName: string,
@@ -117,6 +119,7 @@ export class PluginRouteHandler {
         req: Request,
         res: Response,
         body?: unknown,
+        pruefe?: (antwort: PluginAntwort) => boolean,
     ): Promise<boolean> {
         const m = this.montiert.find(
             (x) => x.plugin.name === pluginName && x.route.pfad === pfad && PluginRouteHandler.istIntern(x.route.pfad),
@@ -134,6 +137,7 @@ export class PluginRouteHandler {
         // Zu gross fuer eine Seite: keine Shell, der Aufrufer liefert den Kennel wie ohne sie.
         if (typeof antwort.seite.inhalt === 'string' && antwort.seite.inhalt.length > PluginRouteHandler.KENNEL_INHALT_MAX_BYTES / 4)
             return false;
+        if (pruefe && !PluginRouteHandler.angenommen(pruefe, antwort)) return false;
         res.setHeader('Cache-Control', 'no-store');
         for (const [name, wert] of Object.entries(antwort.kopf ?? {})) {
             if (!PluginRouteHandler.KOPF_NAME_RX.test(name) || PluginRouteHandler.GESPERRTE_KOEPFE.has(name.toLowerCase())) continue;
@@ -143,6 +147,15 @@ export class PluginRouteHandler {
         const seite = antwort.seite;
         this.beende(req, res, () => PluginRouteHandler.sendeSeite(req, res, 200, seite));
         return true;
+    }
+
+    /** Der Pruefer des Aufrufers; ein Wurf zaehlt als nein. */
+    private static angenommen(pruefe: (antwort: PluginAntwort) => boolean, antwort: PluginAntwort): boolean {
+        try {
+            return pruefe(antwort) === true;
+        } catch {
+            return false;
+        }
     }
 
     registerRoutes(app: Application): void {

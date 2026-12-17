@@ -1,8 +1,11 @@
-// Die Browser-Faehigkeiten, die eine Kennel-Seite ueber die Shell (Plugin `shell`, dogs-shell) anfragen darf.
+// Die Faehigkeiten, die ein Kennel fuer die Shell (Plugin `shell`, dogs-shell) anmelden kann: Browser-Funktionen, die die Seite ueber
+// die Shell anfragt, und die Menue-Faehigkeiten `bewertbar` (Bewertung und Favorit im Menue) und `anmeldung` (Anmelden/Konto im Menue,
+// die Seite darf "angemeldet?" fragen und die Anmelde-Karte anstossen).
 //
 // Der bauende Agent meldet sie je Kennel an (`shellFaehigkeiten`); die Shell gibt nur frei, was angemeldet ist. Leer = keine
-// Shell noetig. Der Server kennt nur diese Namen; alles andere weist jeder Eingang (REST, MCP, Import) ab. Gespeichert wird
-// ein JSON-Array in der Kennel-Spalte `shellFaehigkeiten` (additiv, wandert mit Versionen und Kopien).
+// Shell (der Kennel kommt roh). Der Server kennt nur diese Namen; alles andere weist jeder Eingang (REST, MCP, Import) ab. Gespeichert wird
+// ein JSON-Array in der Kennel-Spalte `shellFaehigkeiten` (additiv, wandert mit Versionen und Kopien). Neue Namen kommen ans Ende: die
+// Reihenfolge geht in den Erlaubnis-Schluessel der Shell ein.
 
 export const SHELL_FAEHIGKEITEN = [
     'microphone',
@@ -15,6 +18,8 @@ export const SHELL_FAEHIGKEITEN = [
     'vollbild',
     'standort',
     'token:gemini',
+    'bewertbar',
+    'anmeldung',
 ] as const;
 
 export type ShellFaehigkeit = (typeof SHELL_FAEHIGKEITEN)[number];

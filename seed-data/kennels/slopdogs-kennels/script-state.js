@@ -43,6 +43,7 @@ function kennelsState(K) {
         loading: false,
         more: false,
         error: null,
+        pre: false,
         gen: 0,
         busy: {},
         startedAt: 0,
@@ -55,6 +56,10 @@ function kennelsState(K) {
     }
     K.saveSort = function () {
         K.store(CFG.sortStore, { sortKey: S.sort, sortDir: S.dir });
+    };
+    /** The view whose first page is remembered: no search, no filter, sorted by name ascending. */
+    K.standardView = function () {
+        return !S.q && !S.mine && !S.fav && S.sort === 'name' && S.dir === 'asc';
     };
     K.defaultDir = function (key) {
         return key === 'name' ? 'asc' : 'desc';
