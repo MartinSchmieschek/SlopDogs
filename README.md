@@ -88,6 +88,10 @@ A kennel can keep its lead result and answer repeated calls without a run. The o
 
 The **first** entry in `dogIds` is the **lead**. When the hunt is over and the pack returns, only one voice speaks: the lead's yield is what `GET /k/:id` and `GET /api/kennels/:id/execute` return.
 
+#### Kennel output kind
+
+The lead's yield decides what `GET /k/:id` delivers: `lobby` (`{ snapshot, live }` — browsers get the `live` HTML, API clients the JSON `snapshot`), `html` (a string starting like HTML, `text/html` — a web page), `markdown` (a string with a heading or front matter first, `text/markdown`) or `json` (anything else). The server remembers the kind of the **last observed** successful run with the kennel's **default input** per kennel lineage as `ausgabe` on the `KennelKopf` row (with the time it was detected, `ausgabeSeit`) and shows it on every entry of `GET /api/kennels`, on `GET /api/kennels/:id` and in MCP `list_kennels` / `get_kennel`; `?ausgabe=` (MCP `ausgabe`) filters by it. It is a **hint, not a promise**: another query or body may yield another kind. `null` means no such run has been observed yet. Counted are runs and result-cache hits of `GET /k/:id`, `GET /api/kennels/:id/execute`, `GET /api/kennels/:id/run` and MCP `execute_kennel` / `run_kennel` under the kennel's lineage id, without own query parameters (except `version`, and `format`/`data` when the kind is `lobby` — they only pick HTML or snapshot) and without a body (no POST, no MCP `body`/`query`) — not `?version=`, not a version GUID, not an empty or failed lead and not a file. A run writes only when the kind changes and at most once a minute per kennel (an in-process memo, re-checked every 10 minutes; after a database error the kennel rests 30 s); the response never waits for it. `ausgabe` is visible wherever the entry is (run-only entries included), like its name.
+
 **Lead response shape (string yields):** If the lead returns a **string**, the server picks a content type before JSON:
 
 - **HTML** — `text/html` when the string looks like HTML (e.g. starts with `<html`, `<!DOCTYPE`, or tag-like `<`…`</`).
@@ -479,7 +483,7 @@ The MCP server returns **Spuren rules + a pointer to the full guide** as the `in
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| `GET` | `/api/kennels` | Survey all Kennels — every entry carries `stats` {calls, rating} and `favorite` (yours; always false when anonymous); `?q=`, `?mine=1`, `?favorites=1`, `?sort=name|createdAt|updatedAt|calls|calls30d|rating|failures30d&dir=desc`, `?minStars=4`, `?minCalls=20`, `?usage=top|never_used|never_worked|failing|dormant`, `?limit=&offset=` (max 200; with `limit` the envelope adds `total`). Queried in SQL on the `KennelKopf` table (rights, filters, sort, page, `total`); entries are slim — no `task`, `nodes`, `edges`, `defaultBody` (`GET /api/kennels/:id` has them). Names sort by bytes; call filters/sorts see flushed counts |
+| `GET` | `/api/kennels` | Survey all Kennels — every entry carries `stats` {calls, rating}, `favorite` (yours; always false when anonymous) and `ausgabe` (see [Kennel output kind](#kennel-output-kind)); `?q=`, `?mine=1`, `?favorites=1`, `?sort=name|createdAt|updatedAt|calls|calls30d|rating|failures30d&dir=desc`, `?minStars=4`, `?minCalls=20`, `?usage=top|never_used|never_worked|failing|dormant`, `?ausgabe=html|lobby|markdown|json`, `?limit=&offset=` (max 200; with `limit` the envelope adds `total`). Queried in SQL on the `KennelKopf` table (rights, filters, sort, page, `total`); entries are slim — no `task`, `nodes`, `edges`, `defaultBody` (`GET /api/kennels/:id` has them). Names sort by bytes; call filters/sorts see flushed counts |
 | `GET` | `/api/kennels/:id` | Load a Kennel's covenant |
 | `POST` | `/api/kennels` | Forge a new Kennel |
 | `PUT` | `/api/kennels/:id` | Rewrite the covenant |

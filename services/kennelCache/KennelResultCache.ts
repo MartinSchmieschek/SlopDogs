@@ -15,7 +15,7 @@ import { canRead, effectiveVisibility, type AclEntity } from '../../mcp/auth/vis
 import { positiveIntFromEnv } from '../../server-app/runAdmission';
 import { KeyRunState } from '../keysCapability';
 import { LeadOutcome } from '../LeadOutcome';
-import { isHtmlResultString, isMarkdownResultString } from '../leadResultStringFormat';
+import { KennelAusgabe } from '../KennelAusgabe';
 import type { Waves } from '../WavesConverter';
 import type { KennelFingerprint, KennelFingerprints } from './KennelFingerprint';
 import { KennelRunTrace } from './KennelRunTrace';
@@ -361,13 +361,10 @@ export class KennelResultCache {
         return { status: entry.leadStatus, result: entry.leadStatus === 'ok' ? JSON.parse(entry.value) : null };
     }
 
-    /** Die Art der Auslieferung — dieselbe Erkennung wie KennelRunHandler.sendResult. */
+    /** Die Art der Auslieferung — dieselbe Weiche wie KennelRunHandler.sendResult (KennelAusgabe.artVon). */
     static contentKindOf(value: unknown, ok: boolean): CachedContentKind {
         if (!ok || value === null || value === undefined) return 'null';
-        if (value && typeof value === 'object' && typeof (value as { live?: unknown }).live === 'string') return 'lobby';
-        if (typeof value === 'string' && isHtmlResultString(value)) return 'html';
-        if (typeof value === 'string' && isMarkdownResultString(value)) return 'markdown';
-        return 'json';
+        return KennelAusgabe.artVon(value);
     }
 
     /** Dieselbe Regel wie runKennel und createMimicAdopter: lineageId, sonst die id. */

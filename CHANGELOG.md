@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 (2026-12-17)
+
+### Added
+- Kennel output kind `ausgabe`: the server remembers, as a hint, which kind of output a kennel's lead delivered on its last observed successful run with its default input — `html` (web page), `lobby` (live HTML for browsers, JSON snapshot for API clients), `markdown` or `json` — the same decision `/k/:id` uses to deliver it. `GET /api/kennels` (every entry), `GET /api/kennels/:id`, MCP `list_kennels` and `get_kennel` (both forms) carry it; `null` means no such run has been observed yet. Filter with `?ausgabe=html|lobby|markdown|json` (MCP `ausgabe`), in SQL after the rights filter.
+- Recorded from runs and result-cache hits of `/k/:id`, `/api/kennels/:id/execute`, `/api/kennels/:id/run`, MCP `execute_kennel` and `run_kennel` under the lineage id with the kennel's default input only (no own query except `version` and, for a lobby, `format`/`data`; no POST, no MCP `query`/`body`) — never for `?version=`, a version GUID, an empty or failed lead or a file (also not a file lead over `/execute`). A run writes only when the kind changes and at most once a minute per kennel (memo in the process, checked against the database every 10 minutes; 30 s rest after a database error); responses, MCP included, never wait for it.
+
+### Changed
+- Result cache: `contentKind` of a stored result uses the same detection as delivery and `ausgabe` — `{ live }` without `snapshot` is `json`, as `/k/:id` delivers it.
+- Columns `KennelKopf.ausgabe` and `KennelKopf.ausgabeSeit` (time of detection) — additive, `prisma db push` without data loss. New versions and a corrected head (sync) keep them; a head the sync has to create anew (missing row, empty table) starts with `null` and is filled by the next run (at the latest 10 minutes after the last memo of a running process). Existing kennels start with `null` until their next run.
+
 ## 0.6.0 (2026-12-17)
 
 ### Changed

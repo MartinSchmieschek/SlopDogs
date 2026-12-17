@@ -44,6 +44,7 @@ import type { SeededKennelDelete } from '../../services/SeededKennelDelete';
 import { BesucherSchreibenSchalter } from '../../services/schreiben/BesucherSchreibenSchalter';
 import { KennelOrdnerSchalter } from '../../services/schreiben/KennelOrdnerSchalter';
 import { API_ROUTE } from './routeTable';
+import { KennelAusgabe } from '../../services/KennelAusgabe';
 
 /**
  * Returns true when the request has a logged-in user OR is in super-user dev mode.
@@ -337,6 +338,8 @@ export class ConfigRouteHandler {
                 // myRights fuer die UI-Chips (read only, run only, Editor-Sperre); ACL-Listen nur
                 // fuer Owner und Editoren.
                 const data: any = result.data ? withMyRights(result.data, req.ctx) : result.data;
+                // Die zuletzt beobachtete Art der Lead-Ausgabe steht am Kopf der Lineage (KennelKopf), nicht an der Version.
+                if (data && subpath === 'kennels' && this.kennelStore) data.ausgabe = await KennelAusgabe.vonKopf(this.kennelStore, data);
                 if (data && subpath === 'kennels' && this.kennelStats) await this.kennelStats.attachOne(data);
                 if (data && subpath === 'nodes' && this.dogStats) await this.dogStats.attachOne(data);
                 res.status(200).json({ ok: true, data });

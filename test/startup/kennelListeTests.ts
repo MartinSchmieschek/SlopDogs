@@ -642,6 +642,13 @@ export class KennelListeTests {
         return out;
     }
 
+    /** Die zuletzt beobachtete Ausgabe je Lineage (KennelKopf.ausgabe) — die alte Liste kannte sie nicht, die Referenz liest sie nach. */
+    private ausgaben = new Map<string, unknown>();
+
+    private ausgabeVon(entity: Eintrag): unknown {
+        return this.ausgaben.get(entity.lineageId || entity.id) ?? null;
+    }
+
     /** Die alte Antwort von GET /api/kennels (Referenz). */
     private async altRest(
         alle: Eintrag[],
@@ -653,7 +660,10 @@ export class KennelListeTests {
         const visible = filterRunnable(
             alle.map((e) => ({ ...e })),
             ctx,
-        ).map((entity): Eintrag => (accessOf(entity, ctx) === 'read' ? withMyRights(entity, ctx) : (runView(entity, ctx) as Eintrag)));
+        ).map((entity): Eintrag => ({
+            ...(accessOf(entity, ctx) === 'read' ? withMyRights(entity, ctx) : (runView(entity, ctx) as Eintrag)),
+            ausgabe: this.ausgabeVon(entity),
+        }));
         await stats.attach(visible);
         await favorites.attach(visible, ctx);
         const query = ListQuery.from(q);
@@ -677,6 +687,7 @@ export class KennelListeTests {
             dogCount: Array.isArray(k.dogIds) ? k.dogIds.length : 0,
             visibility: k.visibility ?? 'public',
             updatedAt: k.updatedAt,
+            ausgabe: this.ausgabeVon(k),
             stats: k.stats,
         }));
         if (!query.isPaged) return kennels;
@@ -723,6 +734,7 @@ export class KennelListeTests {
             const favorites = new KennelFavoriteService(store);
             const liste = new KennelListe(store, this.deps.kennelsController, stats, favorites);
             const alle = await new AlteKennelListe(store, this.deps.kennelsController).alle();
+            this.ausgaben = new Map((await store.findKennelHeads()).map((h) => [h.lineageId, h.ausgabe ?? null]));
             const runHandler = new KennelRunHandler({
                 kennelsController: this.deps.kennelsController,
                 nodesStore: this.deps.nodesStore,

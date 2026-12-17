@@ -54,6 +54,7 @@ import type { KennelCallCounter } from '../services/KennelCallCounter';
 import { KennelStatsService } from '../services/KennelStatsService';
 import { KennelFavoriteService } from '../services/KennelFavoriteService';
 import { KennelListe } from '../services/KennelListe';
+import { KennelAusgabeMerker } from '../services/KennelAusgabeMerker';
 import type { IDogStatsStore, IKennelStatsStore } from '../store/IKennelStatsStore';
 import type { DogReferenceIndex } from '../services/DogReferenceIndex';
 import { DogStatsService } from '../services/DogStatsService';
@@ -612,6 +613,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         schluessel: new BaseDogSchluessel(keyStore, { sperre: pluginSchluesselSperre, paketVon: (klasse) => packs.packageOf(klasse) }),
         // Teil 8/5: Besucher-Abrufe zaehlen, groesste Datei des Besitzers.
         grenzen: dateiGrenzen,
+        // Welche Art der Lead ausliefert (KennelKopf.ausgabe) — geschrieben nur, wenn sie wechselt.
+        ausgabe: new KennelAusgabeMerker(kennelsStore),
     });
     eigeneHandLuecke = (config, nutzerId) => kennelRunHandler.eigeneHandLuecke(config, nutzerId);
     // Teil 7: die Freigabe-Tabelle im Lauf — nur fuer Dog-Klassen aus einem Paket, das ein registriertes Plugin stellt.

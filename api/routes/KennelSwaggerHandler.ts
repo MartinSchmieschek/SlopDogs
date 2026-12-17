@@ -91,7 +91,7 @@ export class KennelSwaggerHandler {
             // ein Lead ohne Wert ist eine gueltige, nur beispiellose Spec.
             const leadRef = config.dogIds?.[0] ?? '';
             if (LeadOutcome.of(rawWaves, leadRef).failed) {
-                this.runHandler.sendLeadOutcome(req, res, rawWaves, leadRef, access);
+                await this.runHandler.sendLeadOutcome(req, res, rawWaves, leadRef, access);
                 return;
             }
             // Every wave node's result lands in the spec as a schema example — dogs the caller

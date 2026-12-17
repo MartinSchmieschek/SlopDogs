@@ -63,6 +63,7 @@ import { Maintainers } from './mcp/auth/maintainers';
 import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-data/kennels/slopdogs-kennels';
 import { MyPagesTests } from './test/startup/myPagesTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
+import { KennelAusgabeTests } from './test/startup/kennelAusgabeTests';
 import { AnmeldungTests } from './test/startup/anmeldungTests';
 import { SchluesselTests } from './test/startup/schluesselTests';
 import { SchreibenTests } from './test/startup/schreibenTests';
@@ -284,6 +285,17 @@ export class StartupTest {
                         handler,
                         prisma ?? null,
                     ),
+            }).run();
+
+            // Kennel-Ausgabe: welche Art der Lead liefert (html, lobby, markdown, json) — Erkennung, Schreibzugriffe, Liste, Filter, MCP.
+            await new KennelAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                nodesController,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
             }).run();
 
             // Anmeldung als Baustein: Katalog, Verbinden (Google-Attrappe), Verbindungsobjekt, Kennel-Lauf, Ergebnis-Cache, Trennen.

@@ -31,12 +31,13 @@ import type { AuthCtx } from '../../mcp/auth/middleware';
 import { convertSeasonToWaves, Waves } from '../../services/WavesConverter';
 import { REDACTED_TEXT, kennelRunView, redactWavesForCtx } from '../../services/wavesRedaction';
 import { DogAclIndex, DogRunPolicy } from '../../services/dogAccess';
-import { isHtmlResultString, isMarkdownResultString } from '../../services/leadResultStringFormat';
 import type { KennelCallCounter } from '../../services/KennelCallCounter';
 import { dogStatsKeyOf } from '../../services/dogStatsKey';
 import type { KennelCallSource } from '../../store/IKennelStatsStore';
 import { KeyRunState } from '../../services/keysCapability';
 import { LeadOutcome } from '../../services/LeadOutcome';
+import { KennelAusgabe, type KennelAusgabeArt, type KennelAusgabeAufruf } from '../../services/KennelAusgabe';
+import type { KennelAusgabeMerker } from '../../services/KennelAusgabeMerker';
 import { KennelCacheClassifier, type CacheClassView } from '../../services/kennelCache/KennelCacheClassifier';
 import { KennelRunTrace } from '../../services/kennelCache/KennelRunTrace';
 import { KennelResultCache, type CacheLookup, type CacheLookupInput } from '../../services/kennelCache/KennelResultCache';
@@ -57,11 +58,6 @@ export interface ShellSeiten {
      * geschrieben (kein Plugin, keine Faehigkeiten mehr, zu gross): der Aufrufer liefert das HTML wie ohne Shell.
      */
     wickle(kennelId: string, req: Request, res: Response, html: string): Promise<boolean>;
-}
-
-/** Lead-Yield mit { snapshot, live } — Lobby-Konvention fuer den Socket-Dog. */
-function isLobbyLeadShape(v: any): boolean {
-    return !!v && typeof v === 'object' && typeof v.live === 'string' && typeof v.snapshot === 'object' && v.snapshot !== null;
 }
 
 function clientWantsJson(req: any): boolean {
@@ -131,6 +127,8 @@ export interface IKennelRunDeps {
      * Kennel-Ordner-Verbindung zaehlen, groesste Datei des Besitzers. Ohne: nichts wird gezaehlt, Grenze 25 MB.
      */
     grenzen?: DateiGrenzen;
+    /** Haelt die zuletzt beobachtete Art der Lead-Ausgabe je Lineage fest (KennelKopf.ausgabe). Ohne: nichts wird festgehalten. */
+    ausgabe?: KennelAusgabeMerker;
 }
 
 /** Was eine Freigabe-Tabelle fuer einen Lauf erfaehrt. */
@@ -1118,7 +1116,8 @@ export class KennelRunHandler {
             this.recordCacheHit(plan.config, plan.source);
             res.setHeader('X-SlopDogs-Cache', 'hit');
             res.setHeader('Age', String(lookup.ageSec));
-            await this.sendCached(req, res, lookup.entry);
+            const art = await this.sendCached(req, res, lookup.entry);
+            this.ausgabeBeobachten(plan.config, KennelAusgabe.httpAufruf(req), art);
             return;
         }
         const ticket = lookup.state === 'off' ? null : lookup.ticket;
@@ -1166,6 +1165,8 @@ export class KennelRunHandler {
                 return;
             }
             await this.sendLeadOutcome(req, res, waves, leadRef!, plan.access);
+            // Ueber /execute laeuft ein Datei-Lead als JSON-Sicht — desAusgangs haelt fuer eine Datei nichts fest.
+            this.ausgabeBeobachten(plan.config, KennelAusgabe.httpAufruf(req), KennelAusgabe.desAusgangs(LeadOutcome.of(waves, leadRef)));
             if (ticket) await ticket.settle(waves, leadRef);
         } finally {
             platz?.();
@@ -1247,15 +1248,34 @@ export class KennelRunHandler {
     }
 
     /** Ein Treffer als Antwort — derselbe Weg wie ein Lauf (Art, Lobby-Form, Sandbox), ohne KennelRun und Worker. */
-    private sendCached(req: Request, res: Response, entry: KennelResultEntry): void | Promise<void> {
+    private async sendCached(req: Request, res: Response, entry: KennelResultEntry): Promise<KennelAusgabeArt | null> {
         const cached = KennelResultCache.valueOf(entry);
         if (cached.status === 'empty') {
             SecurityHeaders.markKennelOutput(res);
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
             res.status(200).send('null');
-            return;
+            return null;
         }
         return this.sendResult(res, cached.result, req, null);
+    }
+
+    /**
+     * Haelt die Art der Lead-Ausgabe fest (KennelAusgabeMerker) — fuer REST und MCP dieselbe Regel: nur ein erfolgreicher Lauf
+     * (oder Treffer) mit Standard-Eingabe (KennelAusgabe.standardEingabe) an der Lineage-Adresse, also ohne `?version=` und
+     * nicht unter einer Versions-GUID. `art` null (leer, Fehler, Datei) haelt nichts fest. Wartet nicht (die Antwort haengt
+     * nie an der Datenbank) und wirft nie.
+     */
+    ausgabeBeobachten(config: IKennelConfig, aufruf: KennelAusgabeAufruf, art: KennelAusgabeArt | null): void {
+        try {
+            const merker = this.deps.ausgabe;
+            if (!merker || art === null || !KennelAusgabe.standardEingabe(aufruf, art)) return;
+            const ohneVersion = aufruf.version === undefined || aufruf.version === null || aufruf.version === '';
+            const lineage = KennelRunHandler.lineageVon(config);
+            if (!ohneVersion || aufruf.adresse !== lineage) return;
+            void merker.beobachte(lineage, art).catch(() => undefined);
+        } catch (err) {
+            console.warn('[KennelAusgabe] Beobachtung uebersprungen:', (err as Error)?.message ?? err);
+        }
     }
 
     /**
@@ -1468,35 +1488,42 @@ export class KennelRunHandler {
      * Das Lead-Ergebnis als Antwort. P4c: vorher noch einmal der Scrub des Laufs (`waves`) — die
      * Waves sind schon bereinigt, das hier ist die letzte Tuer vor dem Draht (Defense-in-Depth).
      */
-    /** Ohne Waves (Treffer des Ergebnis-Caches): der Wert ist schon bereinigt abgelegt, es gibt nichts zu scrubben. */
-    private async sendResult(res: any, rawResult: any, req: any, waves: Waves | null): Promise<void> {
+    /**
+     * Ohne Waves (Treffer des Ergebnis-Caches): der Wert ist schon bereinigt abgelegt, es gibt nichts zu scrubben.
+     * Liefert die Art, die ausgeliefert wurde (KennelAusgabe) — dieselbe Weiche, die Liste und MCP als `ausgabe` zeigen.
+     */
+    private async sendResult(res: any, rawResult: any, req: any, waves: Waves | null): Promise<KennelAusgabeArt> {
         const result = KeyRunState.forResult(waves).scrubValue(rawResult);
         // Kennel-Ausgabe ist Inhalt des Kennel-Besitzers: Sandbox, wo immer sie ausgeliefert wird (SecurityHeaders).
         SecurityHeaders.markKennelOutput(res);
-        // Lobby-Shape { snapshot, live }: Browser bekommt das HTML, API-Clients den Snapshot.
-        if (isLobbyLeadShape(result)) {
-            const wantsJson = clientWantsJson(req);
-            if (wantsJson) {
+        const art = KennelAusgabe.artVon(result);
+        switch (art) {
+            case 'lobby':
+                // Lobby-Shape { snapshot, live }: Browser bekommt das HTML, API-Clients den Snapshot.
+                if (clientWantsJson(req)) {
+                    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                    res.status(200).json(result.snapshot);
+                } else if (!(await this.shellStattHtml(req, res, result.live))) {
+                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                    res.status(200).send(result.live);
+                }
+                break;
+            case 'html':
+                if (!(await this.shellStattHtml(req, res, result))) {
+                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                    res.status(200).send(result);
+                }
+                break;
+            case 'markdown':
+                res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+                res.status(200).send(result);
+                break;
+            case 'json':
                 res.setHeader('Content-Type', 'application/json; charset=utf-8');
-                res.status(200).json((result as any).snapshot);
-                return;
-            }
-            if (await this.shellStattHtml(req, res, (result as { live: string }).live)) return;
-            res.setHeader('Content-Type', 'text/html; charset=utf-8');
-            res.status(200).send((result as any).live);
-            return;
+                res.status(200).json(result);
+                break;
         }
-        if (typeof result === 'string' && isHtmlResultString(result)) {
-            if (await this.shellStattHtml(req, res, result)) return;
-            res.setHeader('Content-Type', 'text/html; charset=utf-8');
-            res.status(200).send(result);
-        } else if (typeof result === 'string' && isMarkdownResultString(result)) {
-            res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-            res.status(200).send(result);
-        } else {
-            res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.status(200).json(result);
-        }
+        return art;
     }
 
     /**
@@ -1542,12 +1569,13 @@ export class KennelRunHandler {
                     { source: 'api-run' },
                     { rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query) },
                 );
+                const lead = LeadOutcome.of(waves, config.dogIds?.[0]);
                 if (access === 'run') {
                     res.json(kennelRunView(waves, config, Date.now() - startedAt));
+                    this.ausgabeBeobachten(config, KennelAusgabe.httpAufruf(req), KennelAusgabe.desAusgangs(lead));
                     return;
                 }
                 const safeWaves = await redactWavesForCtx(waves, req.ctx, this.deps.nodesStore);
-                const lead = LeadOutcome.of(waves, config.dogIds?.[0]);
                 res.json({
                     ok: true,
                     lead: { status: lead.status, ...(lead.error !== undefined ? { error: lead.error } : {}) },
@@ -1556,6 +1584,7 @@ export class KennelRunHandler {
                     // P2.5: welche Paket-Version jeder Base-Dog dieses Laufs hatte (`base:<Klasse>` -> `<paket>@<version>`).
                     dogVersions: dogVersionsOf(waves),
                 });
+                this.ausgabeBeobachten(config, KennelAusgabe.httpAufruf(req), KennelAusgabe.desAusgangs(lead));
             } catch (runError: any) {
                 const msg = KennelRunHandler.errorText(runError, access);
                 const kennelConfig = access === 'read' ? { kennelConfig: withMyRights(config as any, req.ctx) } : {};
@@ -1622,10 +1651,11 @@ export class KennelRunHandler {
      *   failed / not_run           -> 502 `lead_failed`.
      * Fehlerdetails (Dog-id, Fehlertext) nur fuer READ-Leser (W13) — RUN-Leser und Anonyme sehen keine Interna.
      */
-    public sendLeadOutcome(req: any, res: any, waves: Waves, leadRef: string, access: Access): void | Promise<void> {
+    public async sendLeadOutcome(req: any, res: any, waves: Waves, leadRef: string, access: Access): Promise<void> {
         const outcome = LeadOutcome.of(waves, leadRef);
         if (outcome.status === 'ok') {
-            return this.sendResult(res, outcome.result, req, waves);
+            await this.sendResult(res, outcome.result, req, waves);
+            return;
         }
         if (outcome.status === 'empty') {
             res.setHeader('Content-Type', 'application/json; charset=utf-8');

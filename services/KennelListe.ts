@@ -16,6 +16,8 @@ import type { IKennelKopfStore, KennelKopfAbfrage, KennelKopfSortierung } from '
 import type { KennelStatsService } from './KennelStatsService';
 import type { KennelFavoriteService } from './KennelFavoriteService';
 import type { IKennelConfig } from '@martinschmieschek/slopdogs-core/runtime';
+import type { KennelAusgabeArt } from './KennelAusgabe';
+import { KennelKopfRegel } from '../store/KennelKopfRegel';
 
 /** Ein Listeneintrag nach der Sicht des Aufrufers (withMyRights oder runView). */
 type Sicht = Record<string, unknown> & { id: string; lineageId?: string };
@@ -25,6 +27,8 @@ export interface KennelListeEintrag {
     entity: IKennelConfig;
     /** Was der Aufrufer darf: READ sieht die Konfiguration der Liste, RUN nur Name, Emoji, Beschreibung. */
     access: Exclude<Access, 'none'>;
+    /** Zuletzt beobachtete Art der Lead-Ausgabe (KennelKopf.ausgabe) — eine Eigenschaft wie der Name, fuer READ und RUN. */
+    ausgabe: KennelAusgabeArt | null;
 }
 
 export interface KennelListeSeite {
@@ -47,11 +51,13 @@ export class KennelListe {
     /** Eine Seite der Liste fuer diesen Aufrufer — Reihenfolge und total aus SQL. */
     async seite(query: ListQuery, ctx: AuthCtx | undefined): Promise<KennelListeSeite> {
         const { rows, total } = await this.store.queryKennelHeads(await this.abfrageOf(query, ctx));
+        const ausgaben = new Map(rows.map((r) => [r.lineageId, r.ausgabe ?? null]));
         const eintraege: KennelListeEintrag[] = [];
         for (const entity of await this.kennels.entitiesOf(rows)) {
             // Die Kopfversion selbst entscheidet: aendert ein gleichzeitiger Save die Rechte, faellt der Eintrag lieber weg.
             const access = accessOf(entity, ctx);
-            if (access !== 'none') eintraege.push({ entity, access });
+            const ausgabe = ausgaben.get(KennelKopfRegel.keyOf(entity as { id: string; lineageId?: string | null })) ?? null;
+            if (access !== 'none') eintraege.push({ entity, access, ausgabe });
         }
         return { eintraege, total: total ?? eintraege.length };
     }
@@ -62,9 +68,10 @@ export class KennelListe {
      */
     async rest(query: ListQuery, ctx: AuthCtx | undefined): Promise<Record<string, unknown>> {
         const seite = await this.seite(query, ctx);
-        const views = seite.eintraege.map(({ entity, access }) =>
-            access === 'read' ? (withMyRights(entity, ctx) as unknown as Sicht) : (runView(entity, ctx) as Sicht),
-        );
+        const views = seite.eintraege.map(({ entity, access, ausgabe }): Sicht => ({
+            ...(access === 'read' ? (withMyRights(entity, ctx) as unknown as Sicht) : (runView(entity, ctx) as Sicht)),
+            ausgabe,
+        }));
         await this.stats.attachPage(views);
         if (this.favorites) await this.favorites.attach(views, ctx);
         return query.envelope({ data: views, total: seite.total });
@@ -93,6 +100,7 @@ export class KennelListe {
             // Kennels tragen kein proven-Abzeichen und keine reliability: diese Filter liessen schon bisher nichts durch.
             nichts: query.provenOnly || query.minReliability !== null,
             usage: query.usage,
+            ausgabe: query.ausgabe,
             sortierung,
             richtung: query.dir,
             nachAufrufen: query.usage === 'top' && !query.sortGiven,

@@ -15,6 +15,7 @@
 // beiden Datenbanken.
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { RANKED_CALL_SOURCES } from './IKennelStatsStore';
+import { KennelAusgabe, type KennelAusgabeArt } from '../services/KennelAusgabe';
 import type { KennelKopf } from '@prisma/client';
 import type {
     KennelListenZeile,
@@ -39,6 +40,7 @@ interface TrefferZeile {
     lineageId: string;
     versionId: string;
     kennelForm: boolean | number;
+    ausgabe?: string | null;
 }
 
 /** Eine Zeile der Kopf-Metadaten aller Versionen. */
@@ -277,7 +279,7 @@ export class KennelKopfTabelle {
         const where = this.bedingung(abfrage);
         const page = abfrage.limit === null ? Prisma.empty : Prisma.sql`LIMIT ${abfrage.limit} OFFSET ${abfrage.offset}`;
         const rows = await this.prisma.$queryRaw<TrefferZeile[]>(Prisma.sql`
-      SELECT k."lineageId", k."versionId", k."kennelForm" ${from} WHERE ${where} ORDER BY ${this.ordnung(abfrage)} ${page}
+      SELECT k."lineageId", k."versionId", k."kennelForm", k."ausgabe" ${from} WHERE ${where} ORDER BY ${this.ordnung(abfrage)} ${page}
     `);
         let total: number | null = null;
         if (abfrage.mitTotal) {
@@ -333,13 +335,27 @@ export class KennelKopfTabelle {
     }
 
     async heads(lineageIds?: string[]): Promise<KennelKopfTreffer[]> {
-        const select = { lineageId: true, versionId: true, kennelForm: true } as const;
-        if (!lineageIds) return this.prisma.kennelKopf.findMany({ select });
+        const select = { lineageId: true, versionId: true, kennelForm: true, ausgabe: true } as const;
+        if (!lineageIds) return (await this.prisma.kennelKopf.findMany({ select })).map(KennelKopfTabelle.treffer);
         const out: KennelKopfTreffer[] = [];
         for (const batch of KennelKopfTabelle.chunks([...new Set(lineageIds)], KennelKopfTabelle.IN_BATCH * 2)) {
-            out.push(...(await this.prisma.kennelKopf.findMany({ where: { lineageId: { in: batch } }, select })));
+            out.push(
+                ...(await this.prisma.kennelKopf.findMany({ where: { lineageId: { in: batch } }, select })).map(KennelKopfTabelle.treffer),
+            );
         }
         return out;
+    }
+
+    /**
+     * Die Art der Lead-Ausgabe, nur wenn sie abweicht (NULL zaehlt als abweichend). Keine Kopf-Spalte: aktualisiere und der
+     * Abgleich schreiben sie nie — ein Neusetzen des Kopfes (neue Version, Korrektur) behaelt sie wie die Zahlen.
+     */
+    async setzeAusgabe(lineageId: string, ausgabe: KennelAusgabeArt, seit: Date): Promise<boolean> {
+        const { count } = await this.prisma.kennelKopf.updateMany({
+            where: { lineageId, OR: [{ ausgabe: null }, { ausgabe: { not: ausgabe } }] },
+            data: { ausgabe, ausgabeSeit: seit },
+        });
+        return count > 0;
     }
 
     async names(): Promise<KennelKopfName[]> {
@@ -630,6 +646,7 @@ export class KennelKopfTabelle {
             );
         }
         if (a.minCalls !== null) parts.push(Prisma.sql`k."callsRanked" >= ${this.dbl(Prisma.sql`${a.minCalls}`)}`);
+        if (a.ausgabe !== null) parts.push(Prisma.sql`k."ausgabe" = ${a.ausgabe}`);
         switch (a.usage) {
             case 'top':
                 parts.push(Prisma.sql`k."callsTotal" > 0`);
@@ -719,6 +736,7 @@ export class KennelKopfTabelle {
             lineageId: String(r.lineageId),
             versionId: String(r.versionId),
             kennelForm: Number(r.kennelForm) === 1 || r.kennelForm === true,
+            ausgabe: KennelAusgabe.parse(r.ausgabe),
         };
     }
 
