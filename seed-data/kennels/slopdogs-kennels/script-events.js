@@ -1,5 +1,6 @@
 // SlopDogs kennel list · script: events. What a click or a key does: sort chips (the same chip turns the direction),
-// direction, filters, phone search, row title (marks "opened last"), flag, more, the page actions, the iris and
+// direction, filters, project label of a row (filters by it) and the project filter chip (removes it), phone search,
+// row title (marks "opened last"), flag, more, the page actions, the iris and
 // the error text (void cinema); Esc closes the top layer, / jumps into the search, ? shows the key help.
 function kennelsEvents(K) {
     var S = K.S,
@@ -36,6 +37,10 @@ function kennelsEvents(K) {
             S.fav = !S.fav;
             return K.reload();
         }
+        if (t.closest('#f-projekt')) {
+            S.projekt = '';
+            return K.reload();
+        }
         if (t.closest('#search-open')) return K.openSearch();
         if (t.closest('#search-close')) {
             $('#q').value = '';
@@ -45,6 +50,10 @@ function kennelsEvents(K) {
                 K.reload();
             }
             return;
+        }
+        if (act === 'projekt') {
+            S.projekt = t.closest('[data-projekt]').dataset.projekt;
+            return K.reload();
         }
         if (row && t.closest('.name')) return K.markOpened(row.dataset.ref);
         if (act === 'fav') return K.toggleFav(t.closest('.fav'), k);
@@ -62,6 +71,7 @@ function kennelsEvents(K) {
             S.q = '';
             S.mine = false;
             S.fav = false;
+            S.projekt = '';
             K.reload();
         }
     };

@@ -1,5 +1,5 @@
 // SlopDogs kennel list · script: state. The page state K.S, DOM helpers, the text filler K.t, localStorage with
-// try/catch, and the URL as the state (?q ?sort ?dir ?mine=1 ?favorites=1 ?new=1, written with replaceState).
+// try/catch, and the URL as the state (?q ?sort ?dir ?mine=1 ?favorites=1 ?projekt= ?new=1, written with replaceState).
 // Source text only: SlopdogsKennelsScript calls it with the shared namespace K first.
 function kennelsState(K) {
     var d = document,
@@ -37,6 +37,7 @@ function kennelsState(K) {
         dir: 'asc',
         mine: false,
         fav: false,
+        projekt: '',
         items: [],
         total: 0,
         offset: 0,
@@ -59,7 +60,7 @@ function kennelsState(K) {
     };
     /** The view whose first page is remembered (one per sort, SlopdogsKennelsScriptCache): no search, no filter. */
     K.standardView = function () {
-        return !S.q && !S.mine && !S.fav;
+        return !S.q && !S.mine && !S.fav && !S.projekt;
     };
     /** The sort of the view, as the remembered page is keyed: 'name.asc', 'calls30d.desc', ... */
     K.viewKey = function () {
@@ -76,6 +77,7 @@ function kennelsState(K) {
         if (u.get('dir') === 'asc' || u.get('dir') === 'desc') S.dir = u.get('dir');
         S.mine = u.get('mine') === '1';
         S.fav = u.get('favorites') === '1';
+        S.projekt = (u.get('projekt') || '').trim().toLowerCase();
         return u.get('new') === '1';
     };
     K.writeUrl = function (withNew) {
@@ -87,6 +89,7 @@ function kennelsState(K) {
         }
         if (S.mine) u.set('mine', '1');
         if (S.fav) u.set('favorites', '1');
+        if (S.projekt) u.set('projekt', S.projekt);
         if (withNew) u.set('new', '1');
         var qs = u.toString();
         try {

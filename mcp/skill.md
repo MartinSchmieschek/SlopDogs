@@ -316,7 +316,7 @@ Nutzt du den MCP **nicht nur für einmalige Jagden**, sondern als Infrastruktur 
 
 | Aktion | Endpoint | Inhalt |
 |--------|----------|--------|
-| **Export** | `GET /api/kennels/:id/export` | Bundle: Kennel-Config + alle SerializedDogs/Mimics + `task` / `nodes` / `edges`. Dogs you cannot read are exported as reference stubs (`redacted: true`, no `config`) |
+| **Export** | `GET /api/kennels/:id/export` | Bundle: Kennel-Config (mit `projekt`, wenn gesetzt) + alle SerializedDogs/Mimics + `task` / `nodes` / `edges`. Dogs you cannot read are exported as reference stubs (`redacted: true`, no `config`) |
 | **Import** | `POST /api/kennels/import` | Body = Bundle-JSON; Response: `{ ok, kennelId, idMap }`, plus `hinweise` when reference stubs were skipped (the reference stays) |
 
 Kein separates MCP-Tool — dieselbe API-Basis wie der Gateway (`MCP_BASE_URL` bzw. dein SlopDogs-Host). Pretty-printed JSON ins Projekt schreiben; das Bundle ist dein **offline Datenstand**, nicht der Chat.
@@ -375,6 +375,19 @@ Nach Pack-Änderung in `task` + `nodes[]` schreiben:
 ## Entscheidungen (grob)
 <z.B. Wiki, weil … — eine Zeile pro Wahl>
 ```
+
+Optional dahinter, wenn es etwas zu sagen gibt:
+
+```markdown
+## Stand
+läuft (2026-12-18)
+## Offen
+- <was zu tun ist, ein Punkt pro Zeile>
+```
+
+`## Stand` ist **eine Zeile**: `läuft`, `in Arbeit`, `kaputt` oder `veraltet`, dazu ein Datum. `## Offen` ist eine Liste.
+
+**Projekte:** Kennels eines Projekts tragen `projekt: "<name>"` (Slug, `create_kennel`/`update_kennel`); der Plan-Kennel des Projekts hat den Projektnamen als id. `list_kennels {projekt: "<name>"}` zeigt alle, die du sehen darfst.
 
 **`nodes[]`** — jeder Hund in `dogIds`: `{ id, comment }` mit **einem Satz** (Wunsch-Perspektive, kein JSON-Vertrag).
 

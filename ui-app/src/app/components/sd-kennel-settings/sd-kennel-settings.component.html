@@ -51,6 +51,19 @@
         }
       </div>
 
+      <div class="f">
+        <label class="sd-label" for="sd-ks-projekt">Project</label>
+        @if (editable()) {
+          <input id="sd-ks-projekt" class="sd-field" autocomplete="off" spellcheck="false" maxlength="60" placeholder="e.g. dogpit"
+            [value]="projekt()" (input)="projekt.set($any($event.target).value)" [attr.aria-invalid]="!!projektError()"
+            aria-describedby="sd-ks-projekt-hint" />
+          @if (projektError()) { <span class="sd-hint sd-hint--error">{{ projektError() }}</span> }
+          <span id="sd-ks-projekt-hint" class="sd-hint">Groups kennels in the list: tap the label there to see the whole project. Lowercase a-z, 0-9 and -; anyone may use the same name for their own kennels. Empty = no project.</span>
+        } @else {
+          <p id="sd-ks-projekt" class="text sd-data">{{ projekt() || 'No project.' }}</p>
+        }
+      </div>
+
       <div class="f emoji">
         <span class="sd-label" id="sd-ks-emoji">Emoji</span>
         @if (editable()) {
@@ -302,7 +315,7 @@
 
   @if (editable()) {
     <footer class="foot">
-      <button type="button" class="sd-btn sd-btn--primary" [disabled]="saving() || !!bodyError() || (ttlEditable() && !!ttlError())"
+      <button type="button" class="sd-btn sd-btn--primary" [disabled]="saving() || !!bodyError() || !!projektError() || (ttlEditable() && !!ttlError())"
         [attr.aria-busy]="saving()" (click)="save()">{{ saving() ? 'Saving…' : 'Save' }}</button>
       <button type="button" class="sd-btn" [disabled]="saving()" (click)="requestClose()">Cancel</button>
       <span class="sp"></span>

@@ -136,6 +136,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         if (d.emoji !== undefined) updateData.emoji = d.emoji;
         if (d.task !== undefined) updateData.task = d.task;
         if (d.shellFaehigkeiten !== undefined) updateData.shellFaehigkeiten = d.shellFaehigkeiten;
+        if (d.projekt !== undefined) updateData.projekt = d.projekt;
         if (d.nodes !== undefined) {
             updateData.nodes = typeof d.nodes === 'string' ? d.nodes : JSON.stringify(d.nodes);
         }
@@ -251,6 +252,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 emoji: row.emoji,
                 task: row.task,
                 shellFaehigkeiten: row.shellFaehigkeiten ?? null,
+                projekt: row.projekt ?? null,
                 nodes: row.nodes,
                 edges: row.edges,
                 visibility: row.visibility,
@@ -601,6 +603,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 emoji: r.emoji,
                 task: r.task,
                 shellFaehigkeiten: r.shellFaehigkeiten ?? null,
+                projekt: r.projekt ?? null,
                 nodes: r.nodes,
                 edges: r.edges,
                 visibility: r.visibility,
@@ -841,6 +844,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             emoji: r.emoji ?? null,
             task: r.task ?? null,
             shellFaehigkeiten: r.shellFaehigkeiten ?? null,
+            projekt: r.projekt ?? null,
             nodes: r.nodes ?? null,
             edges: r.edges ?? null,
             visibility: r.visibility ?? null,
@@ -899,6 +903,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                     emoji: r.emoji ?? null,
                     task: r.task ?? null,
                     shellFaehigkeiten: r.shellFaehigkeiten ?? null,
+                    projekt: r.projekt ?? null,
                     nodes: r.nodes ?? null,
                     edges: r.edges ?? null,
                     visibility: r.visibility ?? null,

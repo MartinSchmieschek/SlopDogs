@@ -24,6 +24,7 @@ model Dog {
   emoji                String?
   task                 String?
   shellFaehigkeiten    String?
+  projekt              String?  // Projekt-Name (Slug, services/KennelProjekt.ts) — Konvention, wer den Kennel aendern darf, setzt es. Additiv.
   nodes                String?
   edges                String?
   visibility           String?  // "public" | "run-only" | "private"   (P3.5: run-only neu)
@@ -186,6 +187,7 @@ model KennelKopf {
   ratingSum           Int       @default(0)
   ausgabe             String?                     // zuletzt beobachtete Art der Lead-Ausgabe: html | lobby | markdown | json; null = noch kein Lauf (services/KennelAusgabe.ts)
   ausgabeSeit         DateTime?                   // Zeitpunkt der Erkennung — geschrieben nur, wenn die Art wechselt
+  projekt             String?                     // Dog.projekt der Kopfversion — Filter projekt= und Etikett der Liste
 
   @@index([effectiveVisibility])
   @@index([ownerId])
@@ -194,6 +196,7 @@ model KennelKopf {
   @@index([callsRanked, versionId])
   @@index([callsTotal])
   @@index([ratingCount])
+  @@index([projekt])
   @@index([versionId])
 }
 

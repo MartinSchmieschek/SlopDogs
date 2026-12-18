@@ -30,6 +30,7 @@ import {
   settingsFormOf,
   settingsDirty,
   settingsPayload,
+  projektProblem,
   settingsView,
   type CacheTtlMode,
   type QueryRow,
@@ -100,6 +101,7 @@ export class SdKennelSettingsComponent {
   readonly name = signal('');
   readonly description = signal('');
   readonly emoji = signal('');
+  readonly projekt = signal('');
   readonly emojiOpen = signal(false);
   readonly dogIds = signal<string[]>([]);
   readonly query = signal<QueryRow[]>([]);
@@ -162,6 +164,7 @@ export class SdKennelSettingsComponent {
   readonly lineage = computed(() => this.kennel()?.lineageId || this.kennelId());
   readonly publicPath = computed(() => publicKennelPath(this.lineage()));
   readonly bodyError = computed(() => bodyProblem(this.body()));
+  readonly projektError = computed(() => projektProblem(this.projekt()));
   readonly ttlError = computed(() => {
     const ttl = cacheTtlOf({ ttlMode: this.ttlMode(), ttlSeconds: this.ttlSeconds() });
     return ttl.ok ? null : ttl.error;
@@ -216,6 +219,7 @@ export class SdKennelSettingsComponent {
       name: this.name(),
       description: this.description(),
       emoji: this.emoji(),
+      projekt: this.projekt(),
       dogIds: this.dogIds(),
       query: this.query(),
       body: this.body(),
@@ -229,6 +233,7 @@ export class SdKennelSettingsComponent {
     this.name.set(f.name);
     this.description.set(f.description);
     this.emoji.set(f.emoji);
+    this.projekt.set(f.projekt);
     this.dogIds.set(f.dogIds);
     this.query.set(f.query);
     this.body.set(f.body);

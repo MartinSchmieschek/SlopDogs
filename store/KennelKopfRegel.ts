@@ -32,6 +32,8 @@ export interface KennelKopfQuelle {
     viewers: string | null;
     runners: string | null;
     frozen: boolean;
+    /** Projekt der Kopfversion (services/KennelProjekt.ts) — Filter und Etikett. */
+    projekt: string | null;
     createdAt: Date | null;
     updatedAt: Date | null;
 }
@@ -59,6 +61,7 @@ export interface KennelKopfDaten {
     sortCreatedMs: number;
     sortUpdatedMs: number;
     searchText: string;
+    projekt: string | null;
 }
 
 export type KennelKopfRolle = 'editor' | 'viewer' | 'runner';
@@ -134,6 +137,7 @@ export class KennelKopfRegel {
         const description = kennelForm ? (head.description ?? null) : null;
         const emoji = kennelForm ? (head.emoji ?? null) : null;
         const updatedAt = kennelForm ? (head.updatedAt ?? null) : null;
+        const projekt = kennelForm ? (head.projekt ?? null) : null;
         const createdMs = KennelKopfRegel.timeMs(head.createdAt);
         const updatedMs = updatedAt ? KennelKopfRegel.timeMs(updatedAt) : createdMs;
         return {
@@ -157,7 +161,8 @@ export class KennelKopfRegel {
             sortName: String(name ?? '').toLowerCase(),
             sortCreatedMs: createdMs,
             sortUpdatedMs: updatedMs,
-            searchText: KennelKopfRegel.searchTextOf(name, description, head.lineageId),
+            searchText: KennelKopfRegel.searchTextOf(name, description, head.lineageId, projekt),
+            projekt,
         };
     }
 
@@ -181,10 +186,11 @@ export class KennelKopfRegel {
 
     /**
      * Was die Liste durchsucht (ListQuery: name, displayName, description, lineageId — Kennels tragen keinen
-     * displayName), kleingeschrieben wie dort. lineageId ist die Spalte der Kopfzeile (Altbestand: keine).
+     * displayName), kleingeschrieben wie dort. lineageId ist die Spalte der Kopfzeile (Altbestand: keine). Das Projekt
+     * steht hinten und nur, wenn gesetzt — der Suchtext des Altbestands bleibt gleich.
      */
-    static searchTextOf(name: string | null, description: string | null, lineageId: string | null): string {
-        return [name, description, lineageId]
+    static searchTextOf(name: string | null, description: string | null, lineageId: string | null, projekt: string | null = null): string {
+        return [name, description, lineageId, projekt]
             .filter((v): v is string => typeof v === 'string')
             .map((v) => v.toLowerCase())
             .join(SEARCH_SEPARATOR);

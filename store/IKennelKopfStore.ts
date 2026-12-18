@@ -38,6 +38,8 @@ export interface KennelKopfAbfrage {
     usage: UsageFilter | null;
     /** ausgabe=: nur Kennels, deren zuletzt beobachtete Ausgabe diese Art ist. */
     ausgabe: KennelAusgabeArt | null;
+    /** projekt=: nur Kennels dieses Projekts (KennelKopf.projekt, services/KennelProjekt.ts). */
+    projekt: string | null;
     sortierung: KennelKopfSortierung;
     richtung: 'asc' | 'desc';
     /** usage=top ohne sort: meiste Aufrufe zuerst (gesamt, dann 30 Tage), Gleichstand nach id aufsteigend. */
@@ -73,6 +75,7 @@ export interface KennelListenZeile {
     frozen: boolean;
     resultCacheTtlSec: number | null;
     resultCacheInfinite: boolean;
+    projekt: string | null;
     createdAt: Date | null;
     updatedAt: Date | null;
 }

@@ -109,6 +109,7 @@ const KOPF_SPALTEN = {
     viewers: true,
     runners: true,
     frozen: true,
+    projekt: true,
     createdAt: true,
     updatedAt: true,
 } as const;
@@ -598,7 +599,8 @@ export class KennelKopfTabelle {
             ist.sortName === d.sortName &&
             Number(ist.sortCreatedMs) === d.sortCreatedMs &&
             Number(ist.sortUpdatedMs) === d.sortUpdatedMs &&
-            ist.searchText === d.searchText;
+            ist.searchText === d.searchText &&
+            (ist.projekt ?? null) === d.projekt;
         if (!gleich) return true;
         const zugangSoll = soll.zugang.map((z) => `${z.rolle}\u0000${z.userId}`).sort();
         const sortedIst = [...zugangIst].sort();
@@ -647,6 +649,7 @@ export class KennelKopfTabelle {
         }
         if (a.minCalls !== null) parts.push(Prisma.sql`k."callsRanked" >= ${this.dbl(Prisma.sql`${a.minCalls}`)}`);
         if (a.ausgabe !== null) parts.push(Prisma.sql`k."ausgabe" = ${a.ausgabe}`);
+        if (a.projekt !== null) parts.push(Prisma.sql`k."projekt" = ${a.projekt}`);
         switch (a.usage) {
             case 'top':
                 parts.push(Prisma.sql`k."callsTotal" > 0`);

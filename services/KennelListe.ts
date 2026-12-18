@@ -101,6 +101,7 @@ export class KennelListe {
             nichts: query.provenOnly || query.minReliability !== null,
             usage: query.usage,
             ausgabe: query.ausgabe,
+            projekt: query.projekt,
             sortierung,
             richtung: query.dir,
             nachAufrufen: query.usage === 'top' && !query.sortGiven,

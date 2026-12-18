@@ -1,6 +1,6 @@
 // SlopDogs kennel list · script: row. Fills one row from the template: number, emoji, title link
 // (/k/<ref>?<defaultQuery>, new tab, "opened last"), chips (run only/private, frozen, maintained, yours, last
-// opened), meta, plaque, stars, relative time, favorite flag. Names and texts only via textContent. K.later runs the
+// opened, the project as a button that filters the list by it), meta, plaque, stars, relative time, favorite flag. Names and texts only via textContent. K.later runs the
 // rest of a long row batch in an idle slot (one at a time; a newer batch replaces a waiting one), so the first screen of
 // rows paints without the rows below it.
 function kennelsRow(K) {
@@ -55,6 +55,16 @@ function kennelsRow(K) {
         if (K.maintained(k)) c.appendChild(K.chip(COPY.chip.maintained, 'sd-chip--soft'));
         if (r.own) c.appendChild(K.chip(COPY.chip.yours, 'sd-chip--live'));
         if (current) c.appendChild(K.chip(COPY.chip.last));
+        if (k.projekt) {
+            var tag = K.d.createElement('button');
+            tag.type = 'button';
+            tag.className = 'sd-chip sd-chip--soft tag';
+            tag.dataset.act = 'projekt';
+            tag.dataset.projekt = k.projekt;
+            tag.textContent = k.projekt;
+            tag.title = K.t(COPY.tagTitle, { p: k.projekt });
+            c.appendChild(tag);
+        }
         var meta = [ref];
         if (Array.isArray(k.dogIds)) meta.push(k.dogIds.length + ' dog' + (k.dogIds.length === 1 ? '' : 's'));
         if (k.description && k.description.trim()) meta.push(k.description.trim());

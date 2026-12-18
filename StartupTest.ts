@@ -64,6 +64,7 @@ import { SLOPDOGS_KENNELS_KENNEL_ID, seedSlopdogsKennelsKennel } from './seed-da
 import { MyPagesTests } from './test/startup/myPagesTests';
 import { UserApiCacheTests } from './test/startup/userApiCacheTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
+import { KennelProjektTests } from './test/startup/kennelProjektTests';
 import { KennelListPageTests } from './test/startup/kennelListPageTests';
 import { KennelAusgabeTests } from './test/startup/kennelAusgabeTests';
 import { AnmeldungTests } from './test/startup/anmeldungTests';
@@ -301,6 +302,17 @@ export class StartupTest {
 
             // Kennel-Ausgabe: welche Art der Lead liefert (html, lobby, markdown, json) — Erkennung, Schreibzugriffe, Liste, Filter, MCP.
             await new KennelAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                nodesController,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // Projekte (Stufe 0): Feld projekt, Filter mit Rechten, Export/Import, basisVersion an update_kennel und save_node.
+            await new KennelProjektTests((name, passed, error) => this.addResult(name, passed, error), {
                 nodesStore,
                 kennelsStore: kennelsStore as IStore & IKennelStatsStore,
                 nodesController,

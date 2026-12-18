@@ -228,6 +228,15 @@ export function unknownArgsRefusal(tool: ToolDef, args: unknown): { message: str
     return { message, unknown };
 }
 
+/** Optimistisches Sperren (api/utils/BasisVersion.ts) fuer update_kennel und save_node. */
+export const BASIS_VERSION_FIELD = {
+    basisVersion: {
+        type: 'string',
+        description:
+            'Optional: the version GUID your change is based on (versionId / id from get_kennel, get_node or your last save). If it is no longer the current version, nothing is saved and the error starts with "version_conflict" and names the current version GUID. Omitted = no check.',
+    },
+};
+
 export function ok(payload: unknown): ToolResult {
     // JSON.stringify(undefined) ist undefined — ein Textblock ohne Text verletzt das MCP-Schema.
     const text = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);

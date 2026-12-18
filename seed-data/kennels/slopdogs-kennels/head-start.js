@@ -1,5 +1,5 @@
 // SlopDogs kennel list · head start. A small script for <head>, run before the body is parsed. It reads the view as
-// SlopdogsKennelsScriptState does (saved sort, then ?sort ?dir, ?q ?mine ?favorites) and starts the first page at once,
+// SlopdogsKennelsScriptState does (saved sort, then ?sort ?dir, ?q ?mine ?favorites ?projekt) and starts the first page at once,
 // under the exact path SlopdogsKennelsScriptApi asks for, which takes the answer once (window.__kennelsEarly). The page
 // carries who asks (`ich`) and the own list (`ichListe`), so nothing waits for /auth/me: mine/favorites go out at once
 // too (without a session the server answers them empty, and the page asks again without the filter).
@@ -35,6 +35,8 @@ function kennelsHeadStart(c) {
     if (q) list.set('q', q);
     if (u.get('mine') === '1') list.set('mine', '1');
     if (u.get('favorites') === '1') list.set('favorites', '1');
+    var projekt = (u.get('projekt') || '').trim().toLowerCase();
+    if (projekt) list.set('projekt', projekt);
     function start(path) {
         early[path] = fetch(path, init);
         early[path].catch(function () {});

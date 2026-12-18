@@ -89,6 +89,14 @@ A kennel can keep its lead result and answer repeated calls without a run. The o
 
 The **first** entry in `dogIds` is the **lead**. When the hunt is over and the pack returns, only one voice speaks: the lead's yield is what `GET /k/:id` and `GET /api/kennels/:id/execute` return.
 
+#### Projects
+
+A kennel may carry `projekt`: a lowercase slug (`[a-z0-9][a-z0-9-]{0,59}`, stored lowercased; empty or `null` means none). Set it with `create_kennel`, `update_kennel`, `build_kennel`, `POST`/`PUT /api/kennels` or the kennel settings; owners and editors may set it, like any field. An invalid value gives 400 `invalid_projekt` (MCP: an error with the rule). `?projekt=<name>` on `GET /api/kennels` (MCP `list_kennels` `projekt`) lists the kennels of a project and combines with every other filter, `mine` included. A project is a **label, not a right**: anybody may tag their own kennels with the same name, and the filter shows only what the caller may see anyway (run-only entries carry `projekt`, like their name). The search text includes it. Export and import keep it. Convention: the plan kennel of a project has the project name as id.
+
+#### Version check on save
+
+`save_node`, `update_kennel`, `PUT /api/nodes/:id`, `PUT /api/kennels/:id` and `POST /save` accept an optional `basisVersion`: the version GUID the change is based on. If it is no longer the current head version of the lineage, nothing is saved and the answer is a conflict — REST `409 { error: "version_conflict", error_description, aktuelleVersion }`, MCP an error starting with `version_conflict` and naming the current version. A value that is not a non-empty string gives 400 `invalid_basis_version`. Without the parameter nothing changes (last writer wins). The check and the write are atomic **within one server process** (a lock per lineage around every new version); two instances writing the same lineage at the same moment can still both succeed — that would need a conditional write in the database.
+
 #### Kennel output kind
 
 The lead's yield decides what `GET /k/:id` delivers: `lobby` (`{ snapshot, live }` — browsers get the `live` HTML, API clients the JSON `snapshot`), `html` (a string starting like HTML, `text/html` — a web page), `markdown` (a string with a heading or front matter first, `text/markdown`) or `json` (anything else). The server remembers the kind of the **last observed** successful run with the kennel's **default input** per kennel lineage as `ausgabe` on the `KennelKopf` row (with the time it was detected, `ausgabeSeit`) and shows it on every entry of `GET /api/kennels`, on `GET /api/kennels/:id` and in MCP `list_kennels` / `get_kennel`; `?ausgabe=` (MCP `ausgabe`) filters by it. It is a **hint, not a promise**: another query or body may yield another kind. `null` means no such run has been observed yet. Counted are runs and result-cache hits of `GET /k/:id`, `GET /api/kennels/:id/execute`, `GET /api/kennels/:id/run` and MCP `execute_kennel` / `run_kennel` under the kennel's lineage id, without own query parameters (except `version`, and `format`/`data` when the kind is `lobby` — they only pick HTML or snapshot) and without a body (no POST, no MCP `body`/`query`) — not `?version=`, not a version GUID, not an empty or failed lead and not a file. A run writes only when the kind changes and at most once a minute per kennel (an in-process memo, re-checked every 10 minutes; after a database error the kennel rests 30 s); the response never waits for it. `ausgabe` is visible wherever the entry is (run-only entries included), like its name.
@@ -484,10 +492,10 @@ The MCP server returns **Spuren rules + a pointer to the full guide** as the `in
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| `GET` | `/api/kennels` | Survey all Kennels — every entry carries `stats` {calls, rating}, `favorite` (yours; always false when anonymous) and `ausgabe` (see [Kennel output kind](#kennel-output-kind)); `?q=`, `?mine=1`, `?favorites=1`, `?sort=name|createdAt|updatedAt|calls|calls30d|rating|failures30d&dir=desc`, `?minStars=4`, `?minCalls=20`, `?usage=top|never_used|never_worked|failing|dormant`, `?ausgabe=html|lobby|markdown|json`, `?limit=&offset=` (max 200; with `limit` the envelope adds `total`). Queried in SQL on the `KennelKopf` table (rights, filters, sort, page, `total`); entries are slim — no `task`, `nodes`, `edges`, `defaultBody` (`GET /api/kennels/:id` has them). Names sort by bytes; call filters/sorts see flushed counts. The envelope also says who asks — `ich`: `null` anonymous, `{id, name}` signed in (no mail, no picture), `{lokal: true}` in local mode — and `ichListe`, the lineage id of your own list (account page) or `null`; the kennel list page needs neither `/auth/me` nor the own-list check |
+| `GET` | `/api/kennels` | Survey all Kennels — every entry carries `stats` {calls, rating}, `favorite` (yours; always false when anonymous) and `ausgabe` (see [Kennel output kind](#kennel-output-kind)); `?q=`, `?mine=1`, `?favorites=1`, `?sort=name|createdAt|updatedAt|calls|calls30d|rating|failures30d&dir=desc`, `?minStars=4`, `?minCalls=20`, `?usage=top|never_used|never_worked|failing|dormant`, `?ausgabe=html|lobby|markdown|json`, `?projekt=<slug>` (see [Projects](#projects)), `?limit=&offset=` (max 200; with `limit` the envelope adds `total`). Queried in SQL on the `KennelKopf` table (rights, filters, sort, page, `total`); entries are slim — no `task`, `nodes`, `edges`, `defaultBody` (`GET /api/kennels/:id` has them). Names sort by bytes; call filters/sorts see flushed counts. The envelope also says who asks — `ich`: `null` anonymous, `{id, name}` signed in (no mail, no picture), `{lokal: true}` in local mode — and `ichListe`, the lineage id of your own list (account page) or `null`; the kennel list page needs neither `/auth/me` nor the own-list check |
 | `GET` | `/api/kennels/:id` | Load a Kennel's covenant |
 | `POST` | `/api/kennels` | Forge a new Kennel |
-| `PUT` | `/api/kennels/:id` | Rewrite the covenant |
+| `PUT` | `/api/kennels/:id` | Rewrite the covenant; optional `basisVersion` (see [Version check on save](#version-check-on-save)) |
 | `DELETE` | `/api/kennels/:id` | Dissolve the pack — the kennel id (lineage) takes every version, a version GUID exactly that one; answers `{ok, scope, lineageId, deleted}`, errors as codes (`not_found`, `forbidden`, `frozen`, `locked_landing`, `delete_failed`) |
 | `GET/POST` | `/api/kennels/:id/run` | Unleash the hunt, return Waves + config |
 | `GET/POST` | `/api/kennels/:id/execute` | Unleash the hunt, return the lead's yield |
@@ -526,7 +534,7 @@ The MCP server returns **Spuren rules + a pointer to the full guide** as the `in
 | `POST` | `/api/nodes/:id/unfreeze` | Unfreeze |
 | `POST` | `/api/nodes` | Breed a new SerializedDog |
 | `POST` | `/save?id=:id` | Save code + parents (breeds new version) |
-| `PUT` | `/api/nodes/:id` | Update a dog (creates new version, keeps lineage) |
+| `PUT` | `/api/nodes/:id` | Update a dog (creates new version, keeps lineage); optional `basisVersion` |
 | `PATCH` | `/api/nodes/:id/rename` | Rename a dog across all versions (`{ "displayName": "new-name" }`) |
 | `DELETE` | `/api/nodes/:id` | Put a dog down — lineageId: every version, version GUID: that one (MCP `delete_node`); same answer and codes as for kennels |
 
@@ -730,7 +738,7 @@ The Angular app (`SPA_ROUTES` in `api/routes/routeTable.ts`; Express serves `ind
 
 | Route | Screen |
 |---|---|
-| `/kennels` | Kennel list (side A): `?q=`, `?sort=`, `?dir=`, `?mine=1`, `?favorites=1`, `?new=1`. A click anywhere on a row opens the public page `/k/:id` (with its default query) in a new tab; the flag marks a favourite (signed in; anonymous visitors are sent to the login); `⋯` → Edit opens the kennel page. Signed in with your own list set, the server sends `/kennels` to `/k/<id>` instead |
+| `/kennels` | Kennel list (side A): `?q=`, `?sort=`, `?dir=`, `?mine=1`, `?favorites=1`, `?projekt=`, `?new=1`. A row's project label filters the list by it; the project chip in the toolbar removes the filter. A click anywhere on a row opens the public page `/k/:id` (with its default query) in a new tab; the flag marks a favourite (signed in; anonymous visitors are sent to the login); `⋯` → Edit opens the kennel page. Signed in with your own list set, the server sends `/kennels` to `/k/<id>` instead |
 | `/kennels/:id` | Kennel page: canvas, inspector (`?panel=brief\|versions\|rating\|stats`), run |
 | `/kennels/:id/edit` | The same page with the settings drawer open — name, access, freeze, dog order, defaults (there is no separate edit page) |
 | `/dogs` | Dog browser (side B): `?q=&sort=&group=&pack=&owner=`; `?dog=<lineageId>` opens the preview — a dog is never a page of its own |

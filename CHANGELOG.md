@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 (2026-12-18)
+
+### Added
+- Projects: optional kennel field `projekt`, a lowercase slug (`[a-z0-9][a-z0-9-]{0,59}`, empty or `null` = none), stored as a column on the kennel row and on `KennelKopf` (additive `prisma db push`, SQLite and Postgres). Set by `create_kennel`, `update_kennel`, `build_kennel`, `POST`/`PUT /api/kennels` and the kennel settings (owners and editors); an invalid value gives 400 `invalid_projekt` or an MCP error. Shown by `get_kennel`, `list_kennels`, `GET /api/kennels(/:id)` (run-only entries included), kept by export/import, part of the search text.
+- Filter `projekt=` on `GET /api/kennels` and MCP `list_kennels`: combines with every other filter and `mine`, shows only what the caller may see anyway.
+- Optional `basisVersion` on `save_node`, `update_kennel`, `PUT /api/nodes/:id`, `PUT /api/kennels/:id` and `POST /save`: if it is not the current head version, nothing is saved — REST `409 version_conflict` with `aktuelleVersion`, MCP error `version_conflict`. Atomic within one server process only (a lock per lineage); two instances can still both write. `create_kennel`/`update_kennel` answers carry `versionId`.
+- Kennel list page (`slopdogs-kennels`, needs a reseed or new dog versions live): a row shows its project as a label; a tap filters by it (`?projekt=`, shareable, also from the remembered first page); the project chip in the toolbar removes the filter.
+- Spuren guidance: optional `## Stand` (one line: `läuft`, `in Arbeit`, `kaputt` or `veraltet` plus a date) and `## Offen` blocks in `task`; kennels of a project carry `projekt`, the plan kennel is named like the project.
+
 ## 0.10.0 (2026-12-17)
 
 ### Changed

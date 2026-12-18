@@ -23,7 +23,7 @@ import { canMutateNode } from '../auth/permissions';
 import { LandingKennels } from '../auth/landingKennels';
 import type { AuthCtx } from '../auth/middleware';
 import { ListQuery, USAGE_FILTERS, USAGE_FILTER_HELP } from '../../api/routes/ListQuery';
-import { type ToolDef, ok, fail, resolveTsCode, codeHinweise } from './types';
+import { type ToolDef, ok, fail, resolveTsCode, codeHinweise, BASIS_VERSION_FIELD } from './types';
 import { BesitzBestaetigung } from '../../services/dogAccess';
 import { checkSerializedDogCode, sanitizeLineDocs, selectLineDocs, sliceDogCodeLines } from '@martinschmieschek/slopdogs-core/runtime';
 
@@ -456,7 +456,7 @@ export function getNodeTools(): ToolDef[] {
         {
             name: 'save_node',
             description:
-                'Saves a new version of a Breed (SerializedDog). The owner or an editor can save (referencing a dog in your kennel grants no edit right); not while frozen; a dog without owner (seeded or released, it belongs to the system) only a maintainer — "system_owned", copy it instead. Changing visibility (public | run-only | private) needs the owner. Pass id (lineageId or version GUID), tsCode (or tsCodeBase64) and updated parents. For Mimics, also pass serializedDogConfig with the imitates field intact. Pass "visibility" to flip public/private. Provide EITHER tsCode (raw string) OR tsCodeBase64 (utf8 base64) — the base64 form avoids JSON-escape hell.',
+                'Saves a new version of a Breed (SerializedDog). The owner or an editor can save (referencing a dog in your kennel grants no edit right); not while frozen; a dog without owner (seeded or released, it belongs to the system) only a maintainer — "system_owned", copy it instead. Changing visibility (public | run-only | private) needs the owner. Pass id (lineageId or version GUID), tsCode (or tsCodeBase64) and updated parents. For Mimics, also pass serializedDogConfig with the imitates field intact. Pass "visibility" to flip public/private. Pass `basisVersion` (the version GUID you read) to save only if nobody saved a newer version meanwhile — otherwise you get "version_conflict" with the current version GUID and nothing changes. Provide EITHER tsCode (raw string) OR tsCodeBase64 (utf8 base64) — the base64 form avoids JSON-escape hell.',
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -475,6 +475,7 @@ export function getNodeTools(): ToolDef[] {
                     description: DESCRIPTION_SCHEMA,
                     lineDocs: LINE_DOCS_SCHEMA,
                     visibility: { type: 'string', enum: [...VISIBILITIES] },
+                    ...BASIS_VERSION_FIELD,
                     besitzBestaetigen: {
                         type: 'boolean',
                         description:
@@ -505,9 +506,11 @@ export function getNodeTools(): ToolDef[] {
                 const besitzBestaetigtVon = BesitzBestaetigung.nachSpeichern(besitzer, selbst);
                 if (args.besitzBestaetigen === true && args.tsCode === undefined && args.tsCodeBase64 === undefined) {
                     const lineageId = (existing.data as { lineageId?: string }).lineageId || id;
-                    const bestaetigt = await deps.nodesController.save({ id: lineageId, besitzBestaetigtVon } as unknown as Parameters<
-                        typeof deps.nodesController.save
-                    >[0]);
+                    const bestaetigt = await deps.nodesController.save({
+                        id: lineageId,
+                        besitzBestaetigtVon,
+                        ...(args.basisVersion !== undefined ? { basisVersion: args.basisVersion } : {}),
+                    } as unknown as Parameters<typeof deps.nodesController.save>[0]);
                     if (!bestaetigt.ok) return fail(bestaetigt.error ?? 'confirm failed');
                     return ok({ id: bestaetigt.id, lineageId, besitzBestaetigt: true });
                 }
@@ -540,6 +543,8 @@ export function getNodeTools(): ToolDef[] {
                     ...(args.visibility ? { visibility: args.visibility } : {}),
                     // B1: zuletzt — ein besitzBestaetigtVon aus serializedDogConfig gilt nie.
                     besitzBestaetigtVon,
+                    // Optimistisches Sperren: der Controller prueft und nimmt es aus der Konfig; nie aus serializedDogConfig.
+                    basisVersion: args.basisVersion,
                 };
                 const result = await deps.nodesController.save(input as any);
                 if (!result.ok) return fail(result.error ?? 'save failed');
