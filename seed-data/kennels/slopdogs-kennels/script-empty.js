@@ -1,5 +1,5 @@
-// SlopDogs kennel list · script: empty. The four empty states of the list: no search hit (+ Clear search), no
-// favorites yet (+ Show all), no own kennel (+ Show all), and no tracks at all with + New kennel and the MCP
+// SlopDogs kennel list · script: empty. The empty states of the list: no search hit (+ Clear search), nothing in the
+// project (+ Show all), no favorites yet (+ Show all), no own kennel (+ Show all), and no tracks at all with + New kennel and the MCP
 // command `claude mcp add --transport http slopdogs <origin>/mcp` to copy.
 function kennelsEmpty(K) {
     var S = K.S,
@@ -20,8 +20,9 @@ function kennelsEmpty(K) {
     };
     K.emptyState = function () {
         var box = el('div', 'empty');
-        if (S.q || S.fav || S.mine) {
-            box.appendChild(el('p', '', S.q ? K.t(COPY.emptySearch, { q: S.q }) : S.fav ? COPY.emptyFav : COPY.emptyMine));
+        if (S.q || S.fav || S.mine || S.projekt) {
+            var why = S.projekt ? K.t(COPY.emptyProjekt, { p: S.projekt }) : S.fav ? COPY.emptyFav : COPY.emptyMine;
+            box.appendChild(el('p', '', S.q ? K.t(COPY.emptySearch, { q: S.q }) : why));
             box.appendChild(K.button(S.q ? COPY.clearSearch : COPY.showAll, 'clear'));
             return box;
         }

@@ -37,6 +37,7 @@ function kennelsList(K) {
             // Before the first answer nobody knows who asks: the filter goes out, the answer says (K.takeIch).
             mine: S.mine && (!S.ready || !!S.user),
             favorites: S.fav && (!S.ready || !!S.user),
+            projekt: S.projekt,
         };
         function current() {
             return gen === S.gen;

@@ -17,6 +17,7 @@ return [
     ".name::after{content:'';position:absolute;inset:0}",
     '.name:hover{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}',
     '.name:focus-visible{outline:none;box-shadow:none}',
+    '.tag{position:relative;z-index:1;cursor:pointer;text-transform:none;letter-spacing:.04em}.tag:hover{background:var(--ink);color:var(--paper)}',
     '.name:focus-visible::after{outline:3px solid var(--focus);outline-offset:-3px;box-shadow:inset 0 0 0 5px var(--ink)}',
     '.meta{display:block;margin-top:2px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '.data{grid-area:data;display:flex;align-items:center;gap:var(--s4);color:var(--ink-2);font-size:13px;line-height:19px;white-space:nowrap}',

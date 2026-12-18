@@ -1,6 +1,6 @@
 // SlopDogs kennel list · toolbar. HTML of the chapter band (kicker, title, sort note) and the tool row: sort chips
 // with the phone select and the direction toggle, the filters mine only / favorites and Import (both only signed
-// in, data-auth-only). Labels come from SlopdogsKennelsConfig.sortLabels.
+// in, data-auth-only), and the project filter chip (for everybody, shown while ?projekt= is set; a tap removes it). Labels come from SlopdogsKennelsConfig.sortLabels.
 var labels = SlopdogsKennelsConfig.sortLabels;
 var chips = ['name', 'updatedAt', 'calls30d', 'rating'];
 var flag =
@@ -26,6 +26,8 @@ return [
     '<div class="chips filterg" role="group" aria-label="Filter" data-auth-only hidden>',
     '<button type="button" class="sd-chip sd-chip--outline" id="f-mine" aria-pressed="false">mine only</button>',
     '<button type="button" class="sd-chip sd-chip--outline" id="f-fav" aria-pressed="false">' + flag + 'favorites</button></div>',
+    '<div class="chips projg" id="projg" role="group" aria-label="Project" hidden>',
+    '<button type="button" class="sd-chip sd-chip--outline" id="f-projekt" aria-pressed="true"><span class="pj"></span> ×</button></div>',
     '<button type="button" class="sd-btn sd-btn--sm import" data-act="import" data-auth-only hidden>Import</button>',
     '</div>',
 ].join('');

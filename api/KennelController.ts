@@ -13,6 +13,8 @@ import { generateVersionId } from './utils/versioning';
 import { aclOf, normalizeVisibility, type Visibility } from '../mcp/auth/visibility';
 import { ResultCacheTtl, type ResultCacheTtlValue } from '../services/kennelCache/ResultCacheTtl';
 import { ShellFaehigkeiten } from '../services/shell/ShellFaehigkeiten';
+import { KennelProjekt } from '../services/KennelProjekt';
+import { BasisVersion } from './utils/BasisVersion';
 import { KennelKopfRegel } from '../store/KennelKopfRegel';
 import { BesitzBestaetigung } from '../services/dogAccess';
 import type { KennelKopfTreffer } from '../store/IKennelKopfStore';
@@ -32,6 +34,8 @@ export interface ICreateKennelInput extends ICreateInput {
     task?: string;
     /** Browser-Faehigkeiten, die die Seite ueber die Shell anfragen darf (services/shell/ShellFaehigkeiten); fehlt es, bleibt die gespeicherte. */
     shellFaehigkeiten?: string[] | null;
+    /** Projekt (services/KennelProjekt.ts): Slug, ''/null = keins; fehlt es, bleibt das gespeicherte. */
+    projekt?: string | null;
     nodes?: IKennelNodeAnnotation[];
     edges?: IKennelEdgeAnnotation[];
     visibility?: Visibility;
@@ -77,6 +81,8 @@ export interface ISaveKennelInput extends IUpdateInput {
     task?: string;
     /** Browser-Faehigkeiten, die die Seite ueber die Shell anfragen darf (services/shell/ShellFaehigkeiten); fehlt es, bleibt die gespeicherte. */
     shellFaehigkeiten?: string[] | null;
+    /** Projekt (services/KennelProjekt.ts): Slug, ''/null = keins; fehlt es, bleibt das gespeicherte. */
+    projekt?: string | null;
     nodes?: IKennelNodeAnnotation[];
     edges?: IKennelEdgeAnnotation[];
     visibility?: Visibility;
@@ -86,6 +92,11 @@ export interface ISaveKennelInput extends IUpdateInput {
     runners?: string[] | string | null;
     /** Ergebnis-Cache: 0 (aus), Sekunden oder "unendlich"; fehlt sie, bleibt die gespeicherte. */
     resultCacheTtl?: ResultCacheTtlValue | null;
+    /**
+     * Optimistisches Sperren (api/utils/BasisVersion.ts): die Versions-GUID, auf der der Schreiber aufsetzt. Ist sie nicht mehr
+     * der Kopf der Lineage, wird nichts gespeichert (`version_conflict` mit `aktuelleVersion`). Fehlt sie, wie bisher.
+     */
+    basisVersion?: string;
     /**
      * N1: wer speichert (User.id, null = ohne Nutzer). Setzen die Eingaenge (REST, MCP) — nie aus dem Rumpf. Ist es nicht der
      * Besitzer, nimmt das Speichern \`shellFaehigkeiten\` vom Kopf der Lineage und darf \`token:gemini\` nicht neu setzen. Fehlt es,
@@ -155,6 +166,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
     static readonly TTL_REFUSED = 'result_cache_ttl_refused';
     /** Code der Ablehnung, wenn die ID einem System-Kennel eines Plugins gehoert (Teil 7, M2) — REST antwortet 409. */
     static readonly ID_RESERVED = 'id_reserved';
+    /** Code der Ablehnung eines ungueltigen Projekt-Namens (services/KennelProjekt.ts) — REST antwortet 400. */
+    static readonly PROJEKT_REFUSED = 'invalid_projekt';
     /**
      * IDs der System-Kennels registrierter Plugins (klein geschrieben), z. B. `datei`. Nur der Seed legt sie an
      * (SystemKennels.sorge ueber den Store, nicht ueber create); ohne Plugin ist die Menge leer und nichts gesperrt.
@@ -273,6 +286,9 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 input.shellFaehigkeiten == null ? { ok: true as const, wert: [] } : ShellFaehigkeiten.pruefe(input.shellFaehigkeiten);
             if (!shellEingabe.ok) return { ok: false, error: shellEingabe.error };
             const shellFaehigkeiten = shellEingabe.wert;
+            const projektEingabe = input.projekt === undefined ? { ok: true as const, wert: null } : KennelProjekt.pruefe(input.projekt);
+            if (!projektEingabe.ok) return { ok: false, code: KennelController.PROJEKT_REFUSED, error: projektEingabe.error };
+            const projekt = projektEingabe.wert;
 
             const lineageId = input.id || `kennel-${Date.now()}`;
             const versionId = generateVersionId();
@@ -332,6 +348,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 defaultBody: config.defaultBody ? JSON.stringify(config.defaultBody) : undefined,
                 task: config.task,
                 shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(shellFaehigkeiten),
+                projekt,
                 nodes: config.nodes ? JSON.stringify(config.nodes) : undefined,
                 edges: config.edges ? JSON.stringify(config.edges) : undefined,
                 visibility,
@@ -363,6 +380,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(runners !== undefined ? { runners } : {}),
                 resultCacheTtl: ttl.value,
                 shellFaehigkeiten,
+                projekt,
                 besucherSchluesselVon,
                 besucherSchreibenVon,
                 kennelOrdnerVon,
@@ -398,6 +416,14 @@ export class KennelController extends AbstractController<IKennelConfig> {
             const existing = await this.resolveKennel(input.id);
             if (!existing) {
                 return { ok: false, error: `Kennel with id ${input.id} not found` };
+            }
+            // Optimistisches Sperren: frueh ablehnen (auch, wenn sich nichts aendert); beim Schreiben unter dem Schloss nochmals.
+            const basis = BasisVersion.lies(input.basisVersion);
+            if (!basis.ok) return basis.antwort;
+            const lineageKey: string = (existing as { lineageId?: string }).lineageId || input.id;
+            if (basis.wert !== undefined) {
+                const aktuell = await this.kopfVersionVon(lineageKey);
+                if (aktuell !== basis.wert) return BasisVersion.konflikt(basis.wert, aktuell);
             }
 
             // ACL fields: resolve early so they participate in the change-detection.
@@ -485,7 +511,17 @@ export class KennelController extends AbstractController<IKennelConfig> {
             }
             const shellChanged = JSON.stringify(nextShell) !== JSON.stringify(existingShell);
 
-            const contentChanged = this.hasContentChanged(existing, config) || ttlChanged || shellChanged;
+            // Projekt: fehlt es, bleibt das gespeicherte; eine Aenderung allein ist eine neue Version.
+            const existingProjekt = KennelProjekt.vonKennel(existing);
+            let nextProjekt = existingProjekt;
+            if (input.projekt !== undefined) {
+                const geprueft = KennelProjekt.pruefe(input.projekt);
+                if (!geprueft.ok) return { ok: false, code: KennelController.PROJEKT_REFUSED, error: geprueft.error };
+                nextProjekt = geprueft.wert;
+            }
+            const projektChanged = nextProjekt !== existingProjekt;
+
+            const contentChanged = this.hasContentChanged(existing, config) || ttlChanged || shellChanged || projektChanged;
             // Normalize visibility: null/undefined are equivalent to the default 'public'
             // — a DB-stored null must not look "different" from a freshly-resolved 'public'.
             const visibilityChanged = (nextVisibility ?? 'public') !== (existingVisibility ?? 'public');
@@ -535,7 +571,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
 
             // New incarnation — forge a new version GUID.
             const newVersionId = generateVersionId();
-            const lineageId = (existing as any).lineageId || input.id;
+            const lineageId = lineageKey;
             const parentId = existing.id; // The ancestor from which this incarnation was born
 
             if (isRuntimeLogVerbose()) {
@@ -544,7 +580,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 );
             }
 
-            await this.store.save({
+            const zeile = {
                 id: newVersionId,
                 type: this.KENNEL_TYPE,
                 lineageId,
@@ -557,6 +593,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 defaultBody: config.defaultBody ? JSON.stringify(config.defaultBody) : undefined,
                 task: config.task,
                 shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(nextShell),
+                projekt: nextProjekt,
                 nodes: config.nodes ? JSON.stringify(config.nodes) : undefined,
                 edges: config.edges ? JSON.stringify(config.edges) : undefined,
                 visibility: nextVisibility,
@@ -571,7 +608,14 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 besitzBestaetigtVon: nextBestaetigt,
                 createdAt: new Date().toISOString(),
                 updatedAt: config.updatedAt?.toISOString(),
-            });
+            };
+            const ausgang = await BasisVersion.schreibe(
+                lineageId,
+                basis.wert,
+                () => this.kopfVersionVon(lineageId),
+                () => this.store.save(zeile),
+            );
+            if (!ausgang.geschrieben) return BasisVersion.konflikt(basis.wert as string, ausgang.aktuell);
 
             // Cascade only on public-direction transitions: private/null → public.
             if (nextVisibility === 'public' && existingVisibility !== 'public') {
@@ -598,6 +642,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
                 resultCacheTtl: nextTtl.value,
                 shellFaehigkeiten: nextShell,
+                projekt: nextProjekt,
                 besucherSchluesselVon: nextBesucherVon,
                 besucherSchreibenVon: nextSchreibenVon,
                 kennelOrdnerVon: nextOrdnerVon,
@@ -845,6 +890,12 @@ export class KennelController extends AbstractController<IKennelConfig> {
         return KennelKopfRegel.pick(rows);
     }
 
+    /** Die Versions-GUID des Kopfes einer Lineage (dieselbe Regel wie die Aufloesung per lineageId), null ohne Version. */
+    private async kopfVersionVon(lineageId: string): Promise<string | null> {
+        const rows = await this.store.findByLineage(this.KENNEL_TYPE, lineageId);
+        return rows.length > 0 ? String(this.pickLatestKennelStoreRow(rows).id) : null;
+    }
+
     /**
      * Resolves a kennel by version ID or lineageId.
      * First tries exact match (version GUID), then resolves as lineageId (latest version).
@@ -1019,6 +1070,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                   frozen: Boolean(row.frozen),
                   resultCacheTtlSec: row.resultCacheTtlSec ?? null,
                   resultCacheInfinite: Boolean(row.resultCacheInfinite),
+                  projekt: row.projekt ?? null,
                   besitzBestaetigtVon: row.besitzBestaetigtVon ?? null,
                   lineageId: row.lineageId,
                   parentId: row.parentId,
@@ -1211,6 +1263,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
         if (data.viewers !== undefined) result.viewers = data.viewers;
         if (data.runners !== undefined) result.runners = data.runners;
         result.shellFaehigkeiten = ShellFaehigkeiten.vonKennel(data);
+        // Projekt (services/KennelProjekt.ts): null = keins.
+        result.projekt = KennelProjekt.vonKennel(data);
         result.frozen = Boolean(data.frozen);
         // Teil 6 (H1): Bestaetigung der Besucher-Schluessel (nur am Kopf und nur vom Besitzer wirksam).
         result.besucherSchluesselVon = data.besucherSchluesselVon ?? null;

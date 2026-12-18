@@ -44,6 +44,8 @@ export interface IControllerResponse<T = any> {
     /** Maschinenlesbarer Grund eines Fehlschlags (z. B. `id_taken`), damit REST den Status waehlen kann. */
     code?: string;
     id?: string;
+    /** Bei `version_conflict` (api/utils/BasisVersion.ts): die aktuelle Versions-GUID der Lineage, null ohne Version. */
+    aktuelleVersion?: string | null;
 }
 
 /**

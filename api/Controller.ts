@@ -6,6 +6,7 @@ import { IStore } from '../store/IStore';
 import { generateVersionId, generateLineageId } from './utils/versioning';
 import { aclOf, normalizeVisibility } from '../mcp/auth/visibility';
 import { BesitzBestaetigung } from '../services/dogAccess';
+import { BasisVersion } from './utils/BasisVersion';
 
 /**
  * A generic controller bound to a store — the first mate for any config type.
@@ -190,6 +191,9 @@ export class Controller<
             if (!input.id) {
                 return { ok: false, error: 'id is required for save operation' };
             }
+            // Optimistisches Sperren (api/utils/BasisVersion.ts): basisVersion ist nie Teil der Konfig.
+            const basis = BasisVersion.lies((input as { basisVersion?: unknown }).basisVersion);
+            if (!basis.ok) return basis.antwort as IControllerResponse<T>;
 
             // The new incarnation's GUID — unique across all realms.
             const saveId = this.enableVersioning ? generateVersionId() : input.id;
@@ -228,6 +232,10 @@ export class Controller<
             // (which is what input.id would be when the caller passes a lineage-style reference).
             const parentId = this.enableVersioning ? (existingRow?.id ?? input.id) : null;
             const displayName = input.displayName || existingDisplayName || input.id;
+            if (basis.wert !== undefined) {
+                const aktuell = await this.kopfVersionVon(lineageId);
+                if (aktuell !== basis.wert) return BasisVersion.konflikt(basis.wert, aktuell) as IControllerResponse<T>;
+            }
 
             // Resolve ACL fields BEFORE the change-detection so they participate in it.
             const inputVisibility = (input as any).visibility;
@@ -274,6 +282,8 @@ export class Controller<
                 delete cfg.besitzBestaetigtVon;
                 delete cfg.besitzBestaetigen;
                 delete cfg.anlegerId;
+                // Die Versionspruefung gilt dem Speichern, nie der Konfig.
+                delete cfg.basisVersion;
             }
             const nextCfg = {
                 ...priorCfg,
@@ -308,7 +318,7 @@ export class Controller<
 
             // Seal the merged entity in the store — only the cfg lives in serializedDogConfig,
             // never the Store envelope itself.
-            await this.store.save({
+            const zeile = {
                 id: saveId,
                 type: resolvedType,
                 lineageId,
@@ -322,7 +332,14 @@ export class Controller<
                 ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
                 besitzBestaetigtVon: nextBestaetigt,
                 createdAt: new Date(),
-            });
+            };
+            const ausgang = await BasisVersion.schreibe(
+                lineageId,
+                basis.wert,
+                () => this.kopfVersionVon(lineageId),
+                () => this.store.save(zeile),
+            );
+            if (!ausgang.geschrieben) return BasisVersion.konflikt(basis.wert as string, ausgang.aktuell) as IControllerResponse<T>;
             await this.syncParentRefs(lineageId, nextOwnerId, nextCfg);
 
             return {
@@ -376,6 +393,12 @@ export class Controller<
         } catch (error) {
             return { ok: false, error: String(error), data: null };
         }
+    }
+
+    /** Die Versions-GUID des Kopfes einer Lineage (dieselbe Aufloesung wie save und getById), null ohne Version. */
+    private async kopfVersionVon(lineageId: string): Promise<string | null> {
+        const kopf = (await this.store.findLatestVersionsByType(this.entityType, [lineageId]))[0] as { id?: string } | undefined;
+        return kopf?.id ?? null;
     }
 
     /**

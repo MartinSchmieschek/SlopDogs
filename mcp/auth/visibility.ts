@@ -166,7 +166,7 @@ export function accessOf(k: AclEntity, ctx: AuthCtx | undefined): Access {
 }
 
 /**
- * Was RUN von einer Entitaet sieht (W9, W17): Identitaet, Name, Beschreibung, Icon, die
+ * Was RUN von einer Entitaet sieht (W9, W17): Identitaet, Name, Beschreibung, Projekt, Icon, die
  * Schnittstelle eines Dogs — nie Code, Konfig, Defaults, Task, Layout, dogIds oder ACL-Listen.
  */
 const RUN_VIEW_FIELDS = [
@@ -177,6 +177,8 @@ const RUN_VIEW_FIELDS = [
     'emoji',
     'icon',
     'description',
+    // Projekt (services/KennelProjekt.ts): ein Etikett wie der Name — der Filter projekt= trifft auch run-only-Kennels.
+    'projekt',
     'visibility',
     'type',
     'contextName',

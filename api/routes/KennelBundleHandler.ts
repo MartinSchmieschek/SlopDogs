@@ -18,6 +18,7 @@ import { LandingKennels } from '../../mcp/auth/landingKennels';
 import { DogAclIndex } from '../../services/dogAccess';
 import { ResultCacheTtl } from '../../services/kennelCache/ResultCacheTtl';
 import { ShellFaehigkeiten } from '../../services/shell/ShellFaehigkeiten';
+import { KennelProjekt } from '../../services/KennelProjekt';
 
 /**
  * Export-Scan (P4c, L10): rohe Schluessel-Muster in Dog-Code und Kennel-Defaults. Eine Obermenge von
@@ -188,6 +189,8 @@ export class KennelBundleHandler {
                     ...KennelBundleHandler.ttlField(config),
                     // Shell-Faehigkeiten reisen mit (nur wenn angemeldet).
                     ...(ShellFaehigkeiten.vonKennel(config).length > 0 ? { shellFaehigkeiten: ShellFaehigkeiten.vonKennel(config) } : {}),
+                    // Projekt reist mit (nur wenn gesetzt).
+                    ...(KennelProjekt.vonKennel(config) ? { projekt: KennelProjekt.vonKennel(config) } : {}),
                 },
                 dogs: dogs.map((d: any) => (d.config ? { ...d, config: scan.redact(d.config) } : d)),
                 ...(scan.hits > 0
@@ -409,6 +412,13 @@ export class KennelBundleHandler {
                     }
                 } else hinweise.push(`shellFaehigkeiten not imported: ${geprueft.error}`);
             }
+            // Projekt: ein ungueltiger Name im Bundle laesst den Kennel ohne Projekt entstehen und sagt warum.
+            let projekt: string | null = null;
+            if (bundle.kennel.projekt !== undefined) {
+                const geprueft = KennelProjekt.pruefe(bundle.kennel.projekt);
+                if (geprueft.ok) projekt = geprueft.wert;
+                else hinweise.push(`projekt not imported: ${geprueft.error}`);
+            }
             const kennelInput: ICreateKennelInput = {
                 id: kennelId,
                 name: kennelName,
@@ -417,6 +427,7 @@ export class KennelBundleHandler {
                 dogIds: remappedDogIds,
                 task: bundle.kennel.task,
                 shellFaehigkeiten,
+                projekt,
                 nodes: remappedNodes,
                 edges: remappedEdges,
                 visibility: kennelAcl.visibility,

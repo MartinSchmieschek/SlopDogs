@@ -34,6 +34,7 @@ import { getAclTools } from '../../mcp/tools/acl';
 import type { ToolDeps } from '../../mcp/tools/types';
 import type { ISerializedDogConfig } from '@martinschmieschek/slopdogs-core/runtime';
 import type { TestResultSink } from './packageCandidates';
+import { KennelProjekt } from '../../services/KennelProjekt';
 
 /** Ein Listeneintrag, wie ihn Referenz und Dienst liefern — lose, der Test liest nur. */
 type Eintrag = Record<string, unknown> & { id: string; lineageId?: string };
@@ -688,6 +689,7 @@ export class KennelListeTests {
             visibility: k.visibility ?? 'public',
             updatedAt: k.updatedAt,
             ausgabe: this.ausgabeVon(k),
+            projekt: KennelProjekt.vonKennel(k),
             stats: k.stats,
         }));
         if (!query.isPaged) return kennels;

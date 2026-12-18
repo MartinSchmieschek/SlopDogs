@@ -13,6 +13,8 @@ export interface IKennelConfig {
   defaultBody?: any;
   /** Global mission briefing -- what the kennel is supposed to do */
   task?: string;
+  /** Project this kennel belongs to (lowercase slug, null = none) — a convention; the list filters by it. Missing before 0.11. */
+  projekt?: string | null;
   /** Per-node layout + comment for the wave-view canvas */
   nodes?: IKennelNodeAnnotation[];
   /** Per-edge comment, keyed by (fromId, toId) */

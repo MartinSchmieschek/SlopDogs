@@ -29,6 +29,7 @@ function kennelsCache(K) {
             name: k.name,
             emoji: k.emoji,
             description: k.description,
+            projekt: k.projekt || null,
             visibility: k.visibility,
             frozen: !!k.frozen,
             defaultQuery: runOnly ? undefined : k.defaultQuery,

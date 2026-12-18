@@ -16,6 +16,7 @@
 
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { KennelAusgabe, type KennelAusgabeArt } from '../../services/KennelAusgabe';
+import { KennelProjekt } from '../../services/KennelProjekt';
 
 /**
  * calls/calls30d = ranked usage (`stats.calls.ranked` / `.ranked30d`), rating = Bayes score
@@ -96,6 +97,8 @@ export class ListQuery {
         readonly favoritesOnly: boolean = false,
         /** Kennels only (`ausgabe=`, applied in SQL by KennelListe): last observed output kind, or no filter. apply() ignores it. */
         readonly ausgabe: KennelAusgabeArt | null = null,
+        /** Kennels only (`projekt=`, applied in SQL by KennelListe): trimmed, lowercased project name, or no filter. apply() ignores it. */
+        readonly projekt: string | null = null,
     ) {}
 
     /**
@@ -119,6 +122,7 @@ export class ListQuery {
             ListQuery.parseMinReliability(q.minReliability),
             ListQuery.parseFlag(q.favorites),
             KennelAusgabe.parse(ListQuery.first(q.ausgabe)),
+            KennelProjekt.filterVon(q.projekt),
         );
     }
 

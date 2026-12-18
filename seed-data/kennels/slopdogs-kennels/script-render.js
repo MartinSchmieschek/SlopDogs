@@ -101,6 +101,9 @@ function kennelsRender(K) {
         $('#f-mine').setAttribute('aria-pressed', String(S.mine));
         $('#f-fav').setAttribute('aria-pressed', String(S.fav));
         $('#f-fav .pennant').setAttribute('fill', S.fav ? 'currentColor' : 'none');
+        $('#projg').hidden = !S.projekt;
+        $('#f-projekt .pj').textContent = S.projekt;
+        $('#f-projekt').setAttribute('aria-label', K.t(COPY.projektOff, { p: S.projekt }));
         if ($('#q') !== d.activeElement) $('#q').value = S.q;
         $('#error').hidden = !S.error;
         if (S.error) $('#error-text').textContent = S.error;

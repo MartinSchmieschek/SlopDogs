@@ -66,6 +66,8 @@ export interface SettingsForm {
   name: string;
   description: string;
   emoji: string;
+  /** The project name as typed (trimmed and lowercased on save; empty = no project). */
+  projekt: string;
   dogIds: string[];
   query: QueryRow[];
   body: string;
@@ -76,7 +78,22 @@ export interface SettingsForm {
 
 export type SettingsPayload =
   | { ok: true; patch: Partial<IKennelConfig> }
-  | { ok: false; field: 'body' | 'ttl'; error: string };
+  | { ok: false; field: 'body' | 'ttl' | 'projekt'; error: string };
+
+/** The server's rule for a project name (services/KennelProjekt.ts): a-z, 0-9 and '-', 1-60 characters, not starting with '-'. */
+const PROJEKT_PATTERN = /^[a-z0-9][a-z0-9-]{0,59}$/;
+
+/** The project name the form asks for: trimmed, lowercased, '' = none. */
+export function projektOf(text: string): string {
+  return text.trim().toLowerCase();
+}
+
+/** Why the project name is not allowed, or null. Empty means "no project". */
+export function projektProblem(text: string): string | null {
+  const projekt = projektOf(text);
+  if (!projekt || PROJEKT_PATTERN.test(projekt)) return null;
+  return 'Use a-z, 0-9 and -, up to 60 characters, not starting with -.';
+}
 
 /** The form's TTL fields of a stored value. */
 export function cacheTtlFieldsOf(ttl: KennelResultCacheTtl | undefined | null): { ttlMode: CacheTtlMode; ttlSeconds: string } {
@@ -107,6 +124,7 @@ export function settingsFormOf(cfg: IKennelConfig | null): SettingsForm {
     name: cfg?.name ?? '',
     description: cfg?.description ?? '',
     emoji: cfg?.emoji ?? '',
+    projekt: cfg?.projekt ?? '',
     dogIds: [...(cfg?.dogIds ?? [])],
     query: Object.entries(cfg?.defaultQuery ?? {}).map(([key, value]) => ({ key, value: String(value) })),
     body: cfg?.defaultBody !== undefined && cfg?.defaultBody !== null ? JSON.stringify(cfg.defaultBody, null, 2) : '',
@@ -121,6 +139,7 @@ export function settingsDirty(cfg: IKennelConfig | null, form: SettingsForm): bo
   return stored.name !== form.name
     || stored.description !== form.description
     || stored.emoji !== form.emoji
+    || projektOf(stored.projekt) !== projektOf(form.projekt)
     || stored.dogIds.join('\n') !== form.dogIds.join('\n')
     || rows(stored.query) !== rows(form.query)
     || stored.body.trim() !== form.body.trim()
@@ -148,6 +167,8 @@ export function bodyProblem(body: string): string | null {
 export function settingsPayload(cfg: IKennelConfig | null, form: SettingsForm): SettingsPayload {
   const problem = bodyProblem(form.body);
   if (problem) return { ok: false, field: 'body', error: problem };
+  const projektFehler = projektProblem(form.projekt);
+  if (projektFehler) return { ok: false, field: 'projekt', error: projektFehler };
   const ttl = cacheTtlOf(form);
   if (!ttl.ok) return { ok: false, field: 'ttl', error: ttl.error };
   const ttlChanged = ttl.ttl !== storedTtl(cfg);
@@ -162,6 +183,7 @@ export function settingsPayload(cfg: IKennelConfig | null, form: SettingsForm): 
       name: form.name.trim(),
       description: form.description.trim(),
       emoji: form.emoji.trim(),
+      projekt: projektOf(form.projekt) || null,
       dogIds: [...form.dogIds],
       defaultQuery: Object.keys(defaultQuery).length ? defaultQuery : undefined,
       defaultBody: form.body.trim() ? JSON.parse(form.body) : undefined,

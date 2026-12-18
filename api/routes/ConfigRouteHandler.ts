@@ -26,6 +26,7 @@ import { canMutateNode } from '../../mcp/auth/permissions';
 import { IStore } from '../../store/IStore';
 import { paramString } from '../utils/routeParams';
 import { KennelController } from '../KennelController';
+import { BasisVersion } from '../utils/BasisVersion';
 import { ListQuery } from './ListQuery';
 import {
     BesitzBestaetigung,
@@ -195,6 +196,26 @@ export class ConfigRouteHandler {
         if (!systemOwnedRefuses(entity, req.ctx)) return false;
         res.status(403).json({ error: 'system_owned', error_description: SYSTEM_OWNED_MESSAGE });
         return true;
+    }
+
+    /**
+     * Ein gescheitertes Speichern (PUT, POST /save): `version_conflict` 409 mit der aktuellen Versions-GUID
+     * (api/utils/BasisVersion.ts), Codes der Pruefung (TTL, Projekt, basisVersion) 400 mit Code, sonst 400 mit dem Text.
+     */
+    private static sendSaveRefused(res: Response, result: IControllerResponse): void {
+        if (result.code === BasisVersion.KONFLIKT) {
+            res.status(409).json({
+                error: BasisVersion.KONFLIKT,
+                error_description: result.error,
+                aktuelleVersion: result.aktuelleVersion ?? null,
+            });
+            return;
+        }
+        if (result.code) {
+            res.status(400).json({ error: result.code, error_description: result.error });
+            return;
+        }
+        res.status(400).json({ error: result.error });
     }
 
     /** Die Antwort auf eine verweigerte Mutation: 404 fuer Nicht-Leser, sonst 403 (auch locked_landing, system_owned) bzw. 409 (frozen). */
@@ -443,8 +464,8 @@ export class ConfigRouteHandler {
             } else if (result.code === KennelController.ID_RESERVED) {
                 // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) — gesperrt wie eine vergebene.
                 res.status(409).json({ error: KennelController.ID_RESERVED, error_description: 'That ID belongs to a system kennel.' });
-            } else if (result.code === KennelController.TTL_REFUSED) {
-                res.status(400).json({ error: KennelController.TTL_REFUSED, error_description: result.error });
+            } else if (result.code === KennelController.TTL_REFUSED || result.code === KennelController.PROJEKT_REFUSED) {
+                res.status(400).json({ error: result.code, error_description: result.error });
             } else {
                 res.status(500).json({ error: result.error });
             }
@@ -515,6 +536,8 @@ export class ConfigRouteHandler {
                 ...(req.body.icon !== undefined ? { icon: req.body.icon === '' ? undefined : req.body.icon } : {}),
                 ...(typeof req.body.description === 'string' ? { description: req.body.description } : {}),
                 ...(req.body.lineDocs !== undefined ? { lineDocs: sanitizeLineDocs(req.body.lineDocs) } : {}),
+                // Optimistisches Sperren: nur durchgereicht, der Controller prueft und nimmt es aus der Konfig.
+                ...(req.body.basisVersion !== undefined ? { basisVersion: req.body.basisVersion } : {}),
             };
             // SECURITY (Nira F5): an unknown id makes /save a CREATE. Without the create
             // defaults the new node was stored with no owner and no visibility — i.e.
@@ -539,7 +562,7 @@ export class ConfigRouteHandler {
                     displayName: (result.data as any)?.displayName,
                 });
             } else {
-                res.status(400).json({ error: result.error });
+                ConfigRouteHandler.sendSaveRefused(res, result);
             }
         } catch (e) {
             console.error(`[ConfigRouteHandler.handleSave] Fehler:`, e);
@@ -708,10 +731,8 @@ export class ConfigRouteHandler {
             if (result.ok) {
                 const eigeneDogs = await this.eigeneDogsMitBestaetigen(subpath, besitzSchalterIn === true, result.data, selbstB1);
                 res.status(200).json({ ok: true, id: result.id, data: result.data, ...(eigeneDogs ? { eigeneDogs } : {}) });
-            } else if (result.code === KennelController.TTL_REFUSED) {
-                res.status(400).json({ error: KennelController.TTL_REFUSED, error_description: result.error });
             } else {
-                res.status(400).json({ error: result.error });
+                ConfigRouteHandler.sendSaveRefused(res, result);
             }
         } catch (e) {
             console.error(`[ConfigRouteHandler.handleUpdate] Fehler:`, e);

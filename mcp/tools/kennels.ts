@@ -24,7 +24,17 @@ import {
     type AclEntity,
 } from '../auth/visibility';
 import { LandingKennels } from '../auth/landingKennels';
-import { type BaseDogInfo, type ToolDef, type ToolDeps, ok, fail, resolveTsCode, codeHinweise, McpRunAdmission } from './types';
+import {
+    type BaseDogInfo,
+    type ToolDef,
+    type ToolDeps,
+    ok,
+    fail,
+    resolveTsCode,
+    codeHinweise,
+    McpRunAdmission,
+    BASIS_VERSION_FIELD,
+} from './types';
 import { LeadOutcome } from '../../services/LeadOutcome';
 import { KENNEL_AUSGABEN, KENNEL_AUSGABE_HELP, KennelAusgabe, type KennelAusgabeArt } from '../../services/KennelAusgabe';
 import {
@@ -59,6 +69,7 @@ import { DogReuseAdvisor, type BuiltDog, type ReuseCandidate, type ReuseHint } f
 import { BesucherSchreibenSchalter } from '../../services/schreiben/BesucherSchreibenSchalter';
 import { KennelOrdnerSchalter } from '../../services/schreiben/KennelOrdnerSchalter';
 import { SHELL_FAEHIGKEITEN, ShellFaehigkeiten } from '../../services/shell/ShellFaehigkeiten';
+import { KENNEL_PROJEKT_HELP, KennelProjekt } from '../../services/KennelProjekt';
 
 /** Status notebook — see mcp/skill.md § Spuren & Rechtfertigung */
 const KENNEL_TRACE_NODE_SCHEMA = {
@@ -135,6 +146,16 @@ const SHELL_FAEHIGKEITEN_FIELD = {
     },
 };
 
+/** Projekt (services/KennelProjekt.ts): ein Name, unter dem Kennels zusammengehoeren — Etikett und Filter der Liste. */
+const PROJEKT_FIELD = {
+    projekt: {
+        anyOf: [{ type: 'string' }, { type: 'null' }],
+        description:
+            KENNEL_PROJEKT_HELP +
+            ' The plan kennel of a project carries the project name as its id. On update_kennel: omitted = unchanged.',
+    },
+};
+
 const KENNEL_TRACE_FIELDS = {
     task: {
         type: 'string',
@@ -183,7 +204,7 @@ function spurenReport(task: unknown, nodes: unknown, dogIds: unknown) {
             : {
                   hint:
                       'Spuren unvollstaendig. Bevor du "fertig" meldest: update_kennel mit ' +
-                      (hasTask ? '' : 'task (Wunsch in vier Bloecken) und ') +
+                      (hasTask ? '' : 'task (Wunsch in vier Bloecken, optional ## Stand und ## Offen) und ') +
                       'nodes:[{id, comment}] fuer die oben genannten ids nachreichen.',
               }),
     };
@@ -367,6 +388,7 @@ function leanKennel(k: any, ausgabe: KennelAusgabeArt | null) {
         visibility: k.visibility ?? 'public',
         updatedAt: k.updatedAt,
         ausgabe,
+        projekt: KennelProjekt.vonKennel(k),
     };
 }
 
@@ -383,6 +405,7 @@ function kennelRunHeader(k: any, ctx: AuthCtx, ausgabe: KennelAusgabeArt | null)
         visibility: k.visibility ?? 'public',
         frozen: isFrozen(k),
         ausgabe,
+        projekt: KennelProjekt.vonKennel(k),
         myRights: rightsOf(k, ctx),
     };
 }
@@ -402,6 +425,7 @@ function kennelHeader(k: any, ctx: AuthCtx, ausgabe: KennelAusgabeArt | null) {
         description: k.description,
         emoji: k.emoji,
         ausgabe,
+        projekt: KennelProjekt.vonKennel(k),
         dogIds: Array.isArray(k.dogIds) ? k.dogIds : [],
         visibility: k.visibility ?? 'public',
         ownerId: k.ownerId ?? null,
@@ -462,9 +486,9 @@ export function getKennelTools(): ToolDef[] {
         {
             name: 'list_kennels',
             description:
-                'Lists kennels visible to the current user — every kennel you may run, run-only kennels included. Returns minimal metadata only (id, lineageId, name, emoji, dogCount, visibility, updatedAt, ausgabe) and `stats` {calls: {total, last30d, leadFailed, leadFailed30d, ranked, ranked30d}, rating: {avg, count, score}}. Find kennels by usage and stars: `{search, sort: "rating" | "calls30d", dir: "desc"}`; filter with minStars (raw average) and minCalls (ranked calls). Filter by how they are used with `usage`: "top" (called, most calls first), "never_used" (0 calls), "never_worked" (called, every run failed), "failing" (a failed run in the last 30 days), "dormant" (called once, silent for 30 days) — e.g. `{search: "weather", usage: "top"}` or `{usage: "failing", sort: "failures30d", dir: "desc"}`; exact definitions in the `usage` parameter. WITHOUT limit the result is a bare array (legacy shape); WITH limit an envelope {kennels, total, offset, limit, hasMore}. Use get_kennel for the header, and the get_kennel_* tools for payload fields (they need the read right). ' +
+                'Lists kennels visible to the current user — every kennel you may run, run-only kennels included. Returns minimal metadata only (id, lineageId, name, emoji, dogCount, visibility, updatedAt, ausgabe, projekt) and `stats` {calls: {total, last30d, leadFailed, leadFailed30d, ranked, ranked30d}, rating: {avg, count, score}}. Find kennels by usage and stars: `{search, sort: "rating" | "calls30d", dir: "desc"}`; filter with minStars (raw average) and minCalls (ranked calls). Filter by how they are used with `usage`: "top" (called, most calls first), "never_used" (0 calls), "never_worked" (called, every run failed), "failing" (a failed run in the last 30 days), "dormant" (called once, silent for 30 days) — e.g. `{search: "weather", usage: "top"}` or `{usage: "failing", sort: "failures30d", dir: "desc"}`; exact definitions in the `usage` parameter. WITHOUT limit the result is a bare array (legacy shape); WITH limit an envelope {kennels, total, offset, limit, hasMore}. Use get_kennel for the header, and the get_kennel_* tools for payload fields (they need the read right). ' +
                 KENNEL_AUSGABE_HELP +
-                ' Filter by it with `ausgabe`.',
+                ' Filter by it with `ausgabe`. All kennels of a project: `{projekt: "<name>"}` (combinable with every other filter and mine).',
             inputSchema: {
                 type: 'object',
                 additionalProperties: false,
@@ -495,6 +519,10 @@ export function getKennelTools(): ToolDef[] {
                         enum: [...KENNEL_AUSGABEN],
                         description: 'keep kennels whose last observed output is of this kind (html = web page, json = data)',
                     },
+                    projekt: {
+                        type: 'string',
+                        description: 'keep kennels of this project (exact name, case-insensitive) — only those you may run anyway',
+                    },
                     limit: {
                         type: 'number',
                         minimum: 1,
@@ -518,6 +546,7 @@ export function getKennelTools(): ToolDef[] {
                     minCalls: args.minCalls,
                     usage: args.usage,
                     ausgabe: args.ausgabe,
+                    projekt: args.projekt,
                     limit: args.limit,
                     offset: args.offset,
                 });
@@ -675,6 +704,7 @@ export function getKennelTools(): ToolDef[] {
                     visibility: { type: 'string', enum: [...VISIBILITIES] },
                     ...RESULT_CACHE_TTL_FIELD,
                     ...SHELL_FAEHIGKEITEN_FIELD,
+                    ...PROJEKT_FIELD,
                     ...KENNEL_TRACE_FIELDS,
                 },
             },
@@ -697,12 +727,14 @@ export function getKennelTools(): ToolDef[] {
                     ...(pflicht.ergaenzt.length ? { ergaenzt: pflicht.ergaenzt } : {}),
                     id: result.id,
                     lineageId: d?.lineageId,
+                    versionId: d?.id,
                     name: d?.name,
                     dogCount: Array.isArray(d?.dogIds) ? d.dogIds.length : 0,
                     visibility: d?.visibility ?? 'public',
                     spuren: spurenReport(d?.task, d?.nodes, d?.dogIds),
                     resultCacheTtl: ResultCacheTtl.fromValue(d?.resultCacheTtl).value,
                     shellFaehigkeiten: ShellFaehigkeiten.vonKennel(d),
+                    projekt: KennelProjekt.vonKennel(d),
                     ...(await cacheClassOf(d, ctx, deps)),
                 });
             },
@@ -732,6 +764,7 @@ export function getKennelTools(): ToolDef[] {
                     defaultBody: {},
                     ...RESULT_CACHE_TTL_FIELD,
                     ...SHELL_FAEHIGKEITEN_FIELD,
+                    ...PROJEKT_FIELD,
                     ...KENNEL_TRACE_FIELDS,
                     dogs: {
                         type: 'array',
@@ -825,7 +858,7 @@ export function getKennelTools(): ToolDef[] {
         {
             name: 'update_kennel',
             description:
-                'Updates an existing kennel — creates a new version. The owner or a user with the edit right (editor) can update; changing visibility (public | run-only | private) needs the owner; a frozen kennel takes no update until the owner unfreezes it; a kennel without owner (seeded or released, it belongs to the system) takes updates only from a maintainer — "system_owned", copy it instead; a landing kennel (listed in the server env LANDING_KENNEL_IDS) takes none from anyone — "locked_landing". Pass only the fields you want to change; others are preserved. Newly added dogIds must be dogs you can run; run-only foreign dogs are pinned to a version. **Spuren:** `task` + `nodes[]` — User-Wunsch festhalten, nicht JSON-Vertrag (mcp/skill.md § Spuren & Rechtfertigung). Use refresh_kennel_snapshot afterwards to see the run state.',
+                'Updates an existing kennel — creates a new version. The owner or a user with the edit right (editor) can update; changing visibility (public | run-only | private) needs the owner; a frozen kennel takes no update until the owner unfreezes it; a kennel without owner (seeded or released, it belongs to the system) takes updates only from a maintainer — "system_owned", copy it instead; a landing kennel (listed in the server env LANDING_KENNEL_IDS) takes none from anyone — "locked_landing". Pass only the fields you want to change; others are preserved. Pass `basisVersion` (the version GUID you read) to save only if nobody saved a newer version meanwhile — otherwise you get "version_conflict" with the current version GUID and nothing changes. Newly added dogIds must be dogs you can run; run-only foreign dogs are pinned to a version. **Spuren:** `task` + `nodes[]` — User-Wunsch festhalten, nicht JSON-Vertrag (mcp/skill.md § Spuren & Rechtfertigung). Use refresh_kennel_snapshot afterwards to see the run state.',
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -872,6 +905,8 @@ export function getKennelTools(): ToolDef[] {
                     },
                     ...RESULT_CACHE_TTL_FIELD,
                     ...SHELL_FAEHIGKEITEN_FIELD,
+                    ...PROJEKT_FIELD,
+                    ...BASIS_VERSION_FIELD,
                     ...KENNEL_TRACE_FIELDS,
                 },
             },
@@ -998,12 +1033,14 @@ export function getKennelTools(): ToolDef[] {
                     ...(pflicht.ergaenzt.length ? { ergaenzt: pflicht.ergaenzt } : {}),
                     id: result.id,
                     lineageId: d?.lineageId,
+                    versionId: d?.id,
                     name: d?.name,
                     dogCount: Array.isArray(d?.dogIds) ? d.dogIds.length : 0,
                     visibility: d?.visibility ?? 'public',
                     spuren: spurenReport(d?.task, d?.nodes, d?.dogIds),
                     resultCacheTtl: ResultCacheTtl.fromValue(d?.resultCacheTtl).value,
                     shellFaehigkeiten: ShellFaehigkeiten.vonKennel(d),
+                    projekt: KennelProjekt.vonKennel(d),
                     besucherSchreiben: !!d?.ownerId && d?.besucherSchreibenVon === d?.ownerId,
                     kennelOrdnerLesen: !!d?.ownerId && d?.kennelOrdnerVon === d?.ownerId,
                     besitzBestaetigt: BesitzBestaetigung.bestaetigt(d),
@@ -1363,6 +1400,10 @@ async function buildKennel(args: Record<string, any>, ctx: AuthCtx, deps: ToolDe
         const shell = ShellFaehigkeiten.pruefe(args.shellFaehigkeiten);
         if (!shell.ok) return fail(shell.error);
     }
+    if (args.projekt !== undefined) {
+        const projekt = KennelProjekt.pruefe(args.projekt);
+        if (!projekt.ok) return fail(projekt.error);
+    }
     const rawDogs = Array.isArray(args.dogs) ? (args.dogs as DogSpec[]) : null;
     if (!rawDogs || rawDogs.length === 0) {
         return fail('dogs array is required and must be non-empty');
@@ -1538,6 +1579,7 @@ async function buildKennel(args: Record<string, any>, ctx: AuthCtx, deps: ToolDe
         if (typeof args.task === 'string') kennelInput.task = args.task;
         if (args.resultCacheTtl !== undefined) kennelInput.resultCacheTtl = args.resultCacheTtl;
         if (args.shellFaehigkeiten !== undefined) kennelInput.shellFaehigkeiten = args.shellFaehigkeiten;
+        if (args.projekt !== undefined) kennelInput.projekt = args.projekt;
         // Spuren-ids aufloesen: bei build_kennel entstehen die Hunde ERST in diesem Aufruf -- der
         // Agent kann ihre lineageIds unmoeglich kennen, sein einziger Griff ist der displayName
         // (wie bei parentsRequired auch, dort per "@Name"). Ohne diese Aufloesung landen die
@@ -1719,6 +1761,7 @@ async function buildKennel(args: Record<string, any>, ctx: AuthCtx, deps: ToolDe
             ...(pflicht.ergaenzt.length ? { ergaenzt: pflicht.ergaenzt } : {}),
             kennelId,
             kennelLineageId,
+            projekt: KennelProjekt.vonKennel(kennelData),
             publicUrl: publicKennelPath(kennelId),
             docsUrl: publicKennelDocsPath(kennelId),
             openapiUrl: publicKennelOpenApiPath(kennelId),

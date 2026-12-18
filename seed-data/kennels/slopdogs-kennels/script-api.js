@@ -73,6 +73,7 @@ function kennelsApi(K) {
             if (p.q) u.set('q', p.q);
             if (p.mine) u.set('mine', '1');
             if (p.favorites) u.set('favorites', '1');
+            if (p.projekt) u.set('projekt', p.projekt);
             return withWake(function () {
                 return call(CFG.api + '?' + u);
             }, isCurrent);
