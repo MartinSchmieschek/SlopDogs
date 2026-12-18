@@ -392,7 +392,7 @@ export class KennelListPage {
         const entry: KennelListMemo = { html, at: this.now(), fingerprint, kennelVersion: code.kennelVersion };
         // Keine Ausgabe (Kennel privat, fuer Anonyme gesperrt, Lead leer): auch der Dauer-Eintrag faellt.
         if (!html) await this.dropSaved();
-        else if (epoch === this.epoch && !code.foreign) this.saving = this.save({ html, fingerprint, kennelVersion: code.kennelVersion });
+        else if (epoch === this.epoch && !code.foreign) void this.save({ html, fingerprint, kennelVersion: code.kennelVersion });
         return this.commit(epoch, entry);
     }
 
@@ -465,8 +465,7 @@ export class KennelListPage {
             return;
         }
         if (!keep) return;
-        this.saving = this.save(keep);
-        await this.saving;
+        await this.save(keep);
     }
 
     private async loadSaved(): Promise<SavedOutput | null> {
@@ -486,7 +485,17 @@ export class KennelListPage {
         }
     }
 
-    private async save(output: SavedOutput): Promise<void> {
+    /**
+     * Schreibt hintereinander, in der Reihenfolge der Aufrufe: zwei Stufen (DB, dann RAM) ueberholen sich sonst, und ein
+     * aelteres Schreiben ueberschreibt die neuere Ausgabe (Befund: lauf-3 nie gemerkt, wenn Lauf 2 und 3 dicht folgen).
+     */
+    private save(output: SavedOutput): Promise<void> {
+        const written = (this.saving ?? Promise.resolve()).then(() => this.write(output));
+        this.saving = written;
+        return written;
+    }
+
+    private async write(output: SavedOutput): Promise<void> {
         if (!this.store) return;
         const value = JSON.stringify(output);
         const now = this.now();

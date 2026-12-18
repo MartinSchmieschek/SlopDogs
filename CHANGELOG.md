@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1 (2026-12-18)
+
+### Fixed
+
+- /kennels: Schreibvorgaenge des Dauer-Eintrags laufen jetzt in Aufrufreihenfolge. Vorher konnte nach schnell aufeinanderfolgenden Aenderungen eine aeltere Ausgabe die neuere ueberschreiben (DB vor RAM in TieredCacheStore), und die veraltete Seite blieb gespeichert.
+
 ## 0.11.0 (2026-12-18)
 
 ### Added
