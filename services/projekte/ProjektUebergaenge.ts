@@ -233,6 +233,8 @@ export class ProjektUebergaenge {
                 return this.fertig(p, f, leser);
             case 'zuruecksetzen':
                 return this.zuruecksetzen(p, f, leser);
+            case 'zurueckweisen':
+                return this.zurueckweisen(p, f, leser);
             default:
                 return this.wechsel(op, p, f, leser);
         }
@@ -485,6 +487,17 @@ export class ProjektUebergaenge {
         });
     }
 
+    /**
+     * Abnahme → rueckfrage mit einer Kind-Frage aus Kurz- und Langtext des Zurueckweisenden — sonst stuende die Aufgabe in
+     * `rueckfrage`, aber in `wartet mensch` fehlte sie (Aufgaben in rueckfrage tragen dort ihre Fragen).
+     */
+    private async zurueckweisen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
+        const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, f.ver, 'abnahme');
+        const kurz = f.kurz ?? kappe(f.text ?? '', GRENZE_KURZ);
+        const frage: NeueFrage = { titel: kappe(`Zurueckgewiesen: ${k.titel}`, GRENZE_TITEL), kurz, text: f.text ?? '' };
+        return this.rueckfrage(p, k, 'zurueckweisen', 'zurueckgewiesen', { kurz: f.kurz ?? '', text: f.text ?? null }, [frage]);
+    }
+
     private async zuruecksetzen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, undefined, 'in_arbeit');
         const status = k.freigabeVer === k.ver ? 'freigegeben' : 'pruefung';
@@ -592,16 +605,6 @@ export class ProjektUebergaenge {
             case 'abnehmen':
                 brauche(['aufgabe'], ['abnahme']);
                 return { nach: 'erledigt', wartetAuf: '', ereignis: 'abgenommen', rueckfall: false, kurz: f.kurz };
-            case 'zurueckweisen':
-                brauche(['aufgabe'], ['abnahme']);
-                return {
-                    nach: 'rueckfrage',
-                    wartetAuf: 'mensch',
-                    ereignis: 'zurueckgewiesen',
-                    rueckfall: false,
-                    kurz: f.kurz,
-                    text: f.text ?? null,
-                };
             default:
                 throw new Abgelehnt(abbruch('ungueltig', 'op'));
         }

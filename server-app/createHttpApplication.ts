@@ -107,6 +107,7 @@ import type { PluginSpeicherAblage } from '../services/plugins/PluginSpeicher';
 import { PluginRegistry } from '../services/plugins/PluginRegistry';
 import { PluginFreigabenAnbieter } from '../services/plugins/PluginFreigabenAnbieter';
 import { KennelAblageTor } from '../services/schreiben/KennelAblageTor';
+import { PROJEKT_PAKET, ProjektDienst, ProjektKennelWelt } from '../services/projekte/ProjektDienst';
 import { DateiGrenzen, type DateiGrenzenPrisma } from '../services/dateien/DateiGrenzen';
 import { SystemKennels } from '../services/plugins/SystemKennels';
 
@@ -370,8 +371,31 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         eigeneHand: async (kennel, nutzerId) =>
             eigeneHandLuecke !== null && (await eigeneHandLuecke(kennel as unknown as IKennelConfig, nutzerId)) === null,
     });
+    // Projekt-Dog: der Dienst hinter der Andockstelle `projekt` (Kennel-Laeufe) und hinter dem Plugin `projekt` (Verwaltung).
+    // Ohne Projekt-Ablage in der App-Config bleibt beides aus. Der KennelController entsteht erst weiter unten — die
+    // Kennel-Welt fragt ihn erst bei einem Aufruf (wie die Shell-Auskunft).
+    const projekte = input.projekte;
+    const projektKennels = projekte
+        ? new ProjektKennelWelt(
+              {
+                  getVersionHead: (id) => kennelsController.getVersionHead(id),
+                  getById: (id) => kennelsController.getById(id),
+              },
+              input.prismaClients.store(),
+              projekte,
+          )
+        : null;
+    const projektKlasse = (klasse: unknown): boolean => packs.packageOf(klasse)?.name === PROJEKT_PAKET;
+    const projektDienst = projekte && projektKennels ? new ProjektDienst({ store: projekte, kennels: projektKennels }) : null;
+    console.log(
+        projektDienst
+            ? `[projekte] Projekt-Dog an: Ablage ${projekte!.name}, Plugin projekt und Lauf-Andockstelle fuer ${PROJEKT_PAKET}`
+            : '[projekte] Projekt-Dog aus: keine Projekt-Ablage in der App-Config (keine /api/projekt-Verwaltung, kein Projekt im Lauf)',
+    );
     const pluginHost = new ServerPluginHost({
         shellAuskunft,
+        // Nur das Plugin `projekt` bekommt die Verwaltung (host.projekte).
+        ...(projektDienst ? { projekte: projektDienst } : {}),
         google: googleVerbindungen,
         freigaben: new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
         grenzen: dateiGrenzen,
@@ -450,7 +474,6 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     const nodesController = new Controller<ISerializedDogConfig>(nodesStore, SerializedDog.name, true, { refIndex: input.refIndex });
     const kennelsController = new KennelController(kennelsStore, { refIndex: input.refIndex });
     // Projekt-Dog: jede Neuanlage einer Kennel-ID bekommt einen neuen Geburtsstempel — alte Bindungen derselben ID sterben.
-    const projekte = input.projekte;
     if (projekte) {
         kennelsController.setLineageGeburt({
             neu: async (lineageId) => {
@@ -560,6 +583,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             input.userPageStore,
             kennelResultStore,
             input.cacheStore,
+            projekte && projektKennels ? { store: projekte, kennels: projektKennels, klasseErlaubt: projektKlasse } : undefined,
         );
     };
     const runStartupTests = async (): Promise<void> => {
@@ -670,6 +694,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     kennelRunHandler.useLaufErweiterungen({
         freigaben: PluginFreigabenAnbieter.erweiterung(plugins, (dog) => packs.packageOf(dog)),
         ...(ablageTor ? { ablage: (ctx: AblageLaufKontext) => ablageTor.anbieter(ctx) } : {}),
+        // Projekt-Dog: ein Projekt im Lauf bekommen nur Dog-Klassen aus dem Paket dogs-projekt.
+        ...(projektDienst ? { projekt: projektDienst.laufErweiterung(projektKlasse) } : {}),
     });
     // Ergebnis-Cache P2: jede angefragte TTL wird gegen die Cache-Klasse der Crew geprueft (REST, MCP, Import).
     kennelsController.setResultCacheTtlGate(kennelRunHandler.cacheClasses);
@@ -892,6 +918,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
 
     const startePlugins = (): void => plugins.starte();
     const warmPages = (): Promise<void> => kennelListPage.warm();
+    // Projekte eines geloeschten Kontos bleiben bewusst stehen: Projektdaten verschwinden nur ueber „Delete project“
+    // (ProjektDienst.loeschen), nie nebenbei.
     const vergissNutzer = async (nutzerId: string): Promise<void> => {
         await plugins.vergissNutzer(nutzerId);
         await dateiGrenzen

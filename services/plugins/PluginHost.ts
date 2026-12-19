@@ -9,9 +9,11 @@
 //   - fetch: nach aussen ohne Cookies (das globale `fetch`, zur Aufrufzeit gelesen; Tests reichen ihr eigenes).
 //   - core 0.3.9, nur am Host eines Plugins (`fuerPlugin`): speicher/speicherGlobal (PluginSpeicher, Dog-Code kommt nicht
 //     dran) und schluessel (Klartext NUR der eigenen, vom eigenen Paket deklarierten Aliase, nur des Nutzers selbst).
+//   - core 0.3.10, nur am Host des Plugins `projekt`: projekte (Verwaltung der Projekte: anlegen, einstellen, binden, loeschen).
 import type {
     IPluginFreigaben,
     IPluginHost,
+    IPluginProjekte,
     IPluginSpeicher,
     IVerbindung,
     PluginDateiGrenzen,
@@ -63,6 +65,8 @@ export interface PluginHostOptionen {
     plugin?: PluginIdentitaet;
     /** Kennel-Shell-Prototyp: Auskunft ueber Faehigkeiten, Besitz und Gemini-Key eines Kennels (nur fuer die Plugins `shell` und `gemini`). */
     shellAuskunft?: ShellKennelAuskunft;
+    /** Projekt-Dog (core 0.3.10): die Verwaltung der Projekte (nur fuer das Plugin `projekt`). Ohne: keine Projekte. */
+    projekte?: IPluginProjekte;
 }
 
 export class ServerPluginHost implements IPluginHost {
@@ -97,6 +101,8 @@ export class ServerPluginHost implements IPluginHost {
      * ohne Karte noch (ShellKennelAuskunft.startPruefen, frisch)?
      */
     readonly shellStartPruefen?: (kennelId: string, nutzerId: string | null, pruefung: ShellStartPruefung) => Promise<ShellStartUrteil>;
+    /** Nur am Host des Plugins `projekt` (core 0.3.10): Projekte anlegen, einstellen, binden, loeschen — jede Rolle rechnet der Server. */
+    readonly projekte?: IPluginProjekte;
     private readonly optionen: PluginHostOptionen;
 
     constructor(optionen: PluginHostOptionen) {
@@ -136,6 +142,7 @@ export class ServerPluginHost implements IPluginHost {
             this.schluesselFuerKennel = (kennelId, nutzerId) => auskunft.geminiSchluessel(kennelId, nutzerId);
             this.kennelEigenSicher = (kennelId, nutzerId) => auskunft.geminiEigenSicher(kennelId, nutzerId);
         }
+        if (optionen.projekte && plugin?.name === 'projekt') this.projekte = optionen.projekte;
         const quelle = optionen.schluesselQuelle;
         if (plugin && quelle) this.schluessel = (nutzerId, alias) => ServerPluginHost.eigenerSchluessel(quelle, plugin, nutzerId, alias);
     }

@@ -328,7 +328,7 @@ test('freigeben → uebernehmen → fertig (versionen im Ereignis) → abnahme �
     await nein(MENSCH, pid, { op: 'verwerfen', knoten: nr, ver: 1 }, 'konflikt', 'status');
 });
 
-test('zurueckweisen: abnahme → rueckfrage (wartet mensch); Aenderung danach → pruefung', async () => {
+test('zurueckweisen: abnahme → rueckfrage (wartet mensch) mit Kind-Frage; sichtbar in wartet mensch; Aenderung danach → pruefung', async () => {
     const pid = await neuesProjekt();
     const nr = await bereiteAufgabe(pid);
     await ok(MENSCH, pid, { op: 'freigeben', knoten: nr, ver: 1 });
@@ -336,8 +336,21 @@ test('zurueckweisen: abnahme → rueckfrage (wartet mensch); Aenderung danach �
     await ok(WORKER, pid, { op: 'fertig', knoten: nr, ver: 1, ergebnis: 'erledigt' });
     const z = await ok(MENSCH, pid, { op: 'zurueckweisen', knoten: nr, ver: 1, kurz: 'falsche Farbe', text: 'bitte blau' });
     assert.deepEqual([z.status, z.wartetAuf], ['rueckfrage', 'mensch']);
-    const [e] = await store.ereignisse(pid, { grenze: 1, mitText: true });
-    assert.deepEqual([e.art, e.kurz, e.text], ['zurueckgewiesen', 'falsche Farbe', 'bitte blau']);
+    assert.equal(z.angelegt?.length, 1);
+    const [angelegt, e] = await store.ereignisse(pid, { grenze: 2, mitText: true });
+    assert.deepEqual([e.knotenNr, e.art, e.kurz, e.text], [nr, 'zurueckgewiesen', 'falsche Farbe', 'bitte blau']);
+    assert.deepEqual([angelegt.knotenNr, angelegt.art], [z.angelegt![0], 'angelegt']);
+    const frage = await knoten(pid, z.angelegt![0]);
+    assert.deepEqual(
+        [frage.art, frage.elternNr, frage.titel, frage.kurz, frage.text, frage.status, frage.wartetAuf],
+        ['frage', nr, 'Zurueckgewiesen: Aufgabe', 'falsche Farbe', 'bitte blau', 'offen', 'mensch'],
+    );
+    // Die Aufgabe bleibt ueber ihre Frage in `wartet mensch` sichtbar (Aufgaben in rueckfrage tragen dort ihre Fragen).
+    const wartet = await new ProjektAnsichten(store, { pid, titel: 'P' }).wartet('mensch');
+    assert.ok(
+        wartet.zeilen.some((zeile) => zeile.nr === frage.nr && zeile.pfad?.some((p) => p.nr === nr)),
+        'Frage mit Pfad zur Aufgabe in wartet mensch',
+    );
     const d = await ok(MENSCH, pid, { op: 'aendern', knoten: nr, ver: 1, text: 'Farbe: blau' });
     assert.deepEqual([d.status, d.wartetAuf, d.ver], ['pruefung', 'worker', 2]);
 });

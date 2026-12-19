@@ -1,102 +1,27 @@
 // Projekt-Dog (0.13.0): Typen und Konstanten des Dienstes.
 //
-// Teil 1 ist ein Spiegel von core 0.3.10 `src/projekte.ts` (Typen ProjektWeg, ProjektRolle, ProjektBindungsArt,
-// ProjektFehler, ProjektEinstellung, Konstanten PROJEKT_OPS, PROJEKT_EREIGNIS_ARTEN, PROJEKT_EINSTELLUNG_STANDARD),
-// Feld fuer Feld gleich. Der Server baut noch gegen eine aeltere core-Version; Void stellt auf Import um, sobald 0.3.10
-// installiert ist. Teil 2 spiegelt die Datenformen aus `dogs-projekt` (`src/Projekt/typen.ts`, Teil 2): der Dienst baut
-// sie, das Paket macht daraus Text. Teil 3 ist die Ordnung der Rollen, die alle Projekt-Klassen teilen.
+// Teil 1 kommt aus core 0.3.10 (`src/projekte.ts`): Typen ProjektWeg, ProjektRolle, ProjektBindungsArt, ProjektFehler,
+// ProjektEinstellung und die Konstanten PROJEKT_OPS, PROJEKT_EREIGNIS_ARTEN, PROJEKT_EINSTELLUNG_STANDARD — hier nur
+// weitergereicht, damit die Projekt-Klassen eine Stelle haben. Teil 2 spiegelt die Datenformen aus `dogs-projekt`
+// (`src/Projekt/typen.ts`, Teil 2): der Dienst baut sie, das Paket macht daraus Text. Teil 3 ist die Ordnung der Rollen,
+// die alle Projekt-Klassen teilen.
 
 // ---------------------------------------------------------------------------------------------------------------
-//  Teil 1: Spiegel von core 0.3.10 src/projekte.ts
+//  Teil 1: aus core 0.3.10 src/projekte.ts
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Auf welchem Weg ein Lauf angestossen wurde (vom Server je Eingang gesetzt, nie aus dem Body). */
-export type ProjektWeg = 'mcp' | 'bearer' | 'sitzung' | 'anonym' | 'shell' | 'lauscher';
+import type { ProjektFehler, ProjektRolle } from '@martinschmieschek/slopdogs-core';
 
-/** Rolle eines Nutzers im Projekt oder in einem Lauf. */
-export type ProjektRolle = 'besitzer' | 'editor' | 'leser' | 'anonym';
-
-/** Wie ein Kennel ans Projekt gebunden ist. */
-export type ProjektBindungsArt = 'voll' | 'lesen' | 'eingang' | 'gemini' | 'lauscher';
-
-/** Die festen Fehler eines Projekt-Aufrufs. */
-export type ProjektFehler =
-    | 'keine_rechte'
-    | 'eingefroren'
-    | 'konflikt'
-    | 'ungueltig'
-    | 'nicht_gefunden'
-    | 'lauf_nicht_eigen'
-    | 'kein_anfrage_body'
-    | 'bindung_tot'
-    | 'kein_projekt';
-
-/** Alle `op`-Namen im Body eines Projekt-Laufs (ohne `op` = Ansicht). */
-export const PROJEKT_OPS: readonly string[] = Object.freeze([
-    'anlegen',
-    'aendern',
-    'vorlegen',
-    'antworten',
-    'verwerfen',
-    'erledigen',
-    'einwerfen',
-    'eingang_uebernehmen',
-    'freigeben',
-    'pruefen',
-    'uebernehmen',
-    'fertig',
-    'abnehmen',
-    'zurueckweisen',
-    'zuruecksetzen',
-]);
-
-/** Die festen Ereignis-Arten (auch fuer den Lauscher-Filter). */
-export const PROJEKT_EREIGNIS_ARTEN: readonly string[] = Object.freeze([
-    'angelegt',
-    'geaendert',
-    'beantwortet',
-    'vorgelegt',
-    'geprueft_bereit',
-    'geprueft_fragen',
-    'freigegeben',
-    'uebernommen',
-    'gebaut',
-    'gescheitert',
-    'rueckfall',
-    'verworfen',
-    'eingang',
-    'erledigt',
-    'abgenommen',
-    'zurueckgewiesen',
-    'einstellung',
-    'bindung',
-]);
-
-/** Die Einstellung eines Projekts (nur der Besitzer aendert sie). */
-export interface ProjektEinstellung {
-    readonly einwerfen: 'anonym' | 'leser' | 'editor' | 'besitzer';
-    readonly schreiben: 'leser' | 'editor' | 'besitzer';
-    readonly freigeben: 'editor' | 'besitzer';
-    readonly freigebenGemini: boolean;
-    readonly worker: 'leser' | 'editor' | 'besitzer';
-    readonly abnahme: 'editor' | 'besitzer';
-    readonly binden: 'editor' | 'besitzer';
-    readonly besucher: boolean;
-    readonly lauscherSchreiben: boolean;
-}
-
-/** Die Standard-Einstellung eines neuen Projekts. */
-export const PROJEKT_EINSTELLUNG_STANDARD: ProjektEinstellung = Object.freeze({
-    einwerfen: 'leser',
-    schreiben: 'editor',
-    freigeben: 'besitzer',
-    freigebenGemini: false,
-    worker: 'besitzer',
-    abnahme: 'besitzer',
-    binden: 'editor',
-    besucher: false,
-    lauscherSchreiben: false,
-});
+export {
+    PROJEKT_EINSTELLUNG_STANDARD,
+    PROJEKT_EREIGNIS_ARTEN,
+    PROJEKT_OPS,
+    type ProjektBindungsArt,
+    type ProjektEinstellung,
+    type ProjektFehler,
+    type ProjektRolle,
+    type ProjektWeg,
+} from '@martinschmieschek/slopdogs-core';
 
 // ---------------------------------------------------------------------------------------------------------------
 //  Teil 2: Spiegel der Datenformen aus dogs-projekt src/Projekt/typen.ts (Teil 2)

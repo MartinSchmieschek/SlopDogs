@@ -44,6 +44,12 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/telegram/hook/:hookId',
     '/api/gemini/token',
     '/api/gemini/token/besucher',
+    // core 0.3.10: dogs-projekt (Plugin `projekt`) — Verwaltung der Projekte, nur Browser-Sitzung.
+    '/api/projekt',
+    '/api/projekt/:pid',
+    '/api/projekt/:pid/bindungen',
+    '/api/projekt/:pid/bindungen/:kennel',
+    '/api/projekt/:pid/bindungen/:kennel/neu',
 ] as const;
 
 /** Buehne: Angular-Routen (`/dogs` seit P6 U5; `/account`, `/login` seit U7; kein `/dogs/:id`, 8.21). */

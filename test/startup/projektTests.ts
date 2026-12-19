@@ -1,0 +1,770 @@
+/**
+ * Projekt-Dog (0.13.0): der Dienst hinter der Andockstelle `projekt` und hinter dem Plugin `projekt`, ueber echte Wege.
+ *
+ *   - A (execute_kennel, P1/P3, Uebergaenge): anlegen, Frage → Antwort → pruefung, pruefen bereit bei offener Frage
+ *     abgelehnt, freigeben → uebernehmen → fertig (versionen) → abnehmen, alter ver → konflikt; ohne Body, mit defaultBody,
+ *     auf einer alten Version schreibt nichts; Editor im reinen Base-Dog-Kennel ja, mit Dog des Besitzers nein; Besucher
+ *     nur mit Einstellung und Freigabe am Kennel, nie freigeben; Herkunft agent; eine pid im Body zaehlt nicht.
+ *   - B (/k/ und Cache): Bearer-POST → agent; anonym nur an eine Eingangs-Bindung mit einwerfen = anonym (→ eingang);
+ *     Sitzungs-POST schreibt nicht; TTL am Kennel mit ProjektDog abgelehnt; gleicher Body zweimal = zwei Ereignisse.
+ *   - Bindungen: mehrere Kennels je Projekt, lesen schreibt nie, tote Bindung (Kennel geloescht, gleiche ID neu angelegt),
+ *     deleteVersion aendert nichts, Projekt ohne Bindung bleibt, Rollen-Obergrenzen, Rechte zum Binden, Entzug, ein
+ *     Kennel nur einmal exklusiv.
+ *   - Routen (Plugin `projekt` aus dem Paket): 401, 403 mit Token, Origin null, Liste bis Delete project.
+ *
+ * Kennels, Dogs und die Projekte der Test-Nutzer raeumt die Suite wieder ab. Die Geburtsstempel (KennelGeburt) ihrer Kennels
+ * bleiben stehen: sie ueberleben ein Loeschen absichtlich, und die Ablage hat kein Loeschen dafuer.
+ */
+import { randomBytes } from 'crypto';
+import express from 'express';
+import type { ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
+import { ProjektDog } from '@martinschmieschek/slopdogs-dogs-projekt';
+import type { KennelController } from '../../api/KennelController';
+import { KennelRunHandler, type IKennelRunDeps, type ProjektLaufKontext } from '../../api/routes/KennelRunHandler';
+import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
+import type { IProjektStore, ProjektEreignisZeile, ProjektKnotenZeile } from '../../config/projekte/IProjektStore';
+import type { AuthCtx } from '../../mcp/auth/middleware';
+import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
+import { getKennelTools } from '../../mcp/tools/kennels';
+import type { ToolDeps } from '../../mcp/tools/types';
+import { KennelCallCounter } from '../../services/KennelCallCounter';
+import { KennelFingerprints } from '../../services/kennelCache/KennelFingerprint';
+import { KennelResultCache } from '../../services/kennelCache/KennelResultCache';
+import { ServerPluginHost } from '../../services/plugins/PluginHost';
+import { PluginRegistry } from '../../services/plugins/PluginRegistry';
+import { PROJEKT_PAKET, ProjektDienst, type ProjektKennelVerzeichnis } from '../../services/projekte/ProjektDienst';
+import type { IKennelStatsStore } from '../../store/IKennelStatsStore';
+import type { IStore } from '../../store/IStore';
+import { MemoryKennelResultStore } from './kennelResultCacheTests';
+import { MiniHttp } from './miniHttp';
+import type { TestResultSink } from './packageCandidates';
+import { TestKennels } from './testKennels';
+
+/** Was die App der Suite gibt: ihre Projekt-Ablage, ihre Kennel-Welt und die Paket-Pruefung der Dog-Klassen. */
+export interface ProjektTestKontext {
+    store: IProjektStore;
+    kennels: ProjektKennelVerzeichnis;
+    klasseErlaubt: (klasse: unknown) => boolean;
+}
+
+export interface ProjektTestDeps {
+    nodesStore: IStore;
+    kennelsController: KennelController;
+    baseDogsMap: IKennelRunDeps['baseDogsMap'];
+    projekte: ProjektTestKontext;
+    toolDepsFor: (handler: KennelRunHandler) => ToolDeps;
+}
+
+/** Die Antwort des ProjektDog (Lead des Kennels). */
+interface Antwort {
+    projekt?: string | null;
+    ok?: boolean;
+    text?: string;
+    fehler?: string;
+    grund?: string;
+}
+
+/** Ein Test-Kennel: Lineage und die Versions-GUID der ersten Version. */
+interface Kennel {
+    id: string;
+    versionId: string;
+}
+
+type Art = 'voll' | 'lesen' | 'eingang' | 'gemini' | 'lauscher';
+
+const PREFIX = 'prj-';
+/** Der Kennel jedes Falls: Lead ProjektDog, sein Body kommt vom BodyRetriever. */
+const DOGS = ['base:ProjektDog', 'base:BodyRetriever'];
+/** Ein Stats-Store, der nichts schreibt. */
+const NO_STATS = {
+    incrementKennelCalls: async () => {},
+    readKennelCallAggregates: async () => [],
+    deleteKennelStats: async () => {},
+} as unknown as IKennelStatsStore;
+
+export class ProjektTests {
+    /** Je Lauf eigene Kennel-IDs, damit ein abgebrochener Lauf nichts stehen laesst, worauf der naechste stoesst. */
+    private readonly lauf = randomBytes(3).toString('hex');
+    private readonly O = `${PREFIX}besitzer`;
+    private readonly E = `${PREFIX}editor`;
+    private readonly L = `${PREFIX}leser`;
+    private readonly F = `${PREFIX}fremd`;
+    private readonly nutzer = [this.O, this.E, this.L, this.F];
+    private dienst!: ProjektDienst;
+    private readonly meldungen: string[] = [];
+    private kennels!: TestKennels;
+    private laufHandler!: KennelRunHandler;
+    private toolDeps!: ToolDeps;
+
+    constructor(
+        private readonly addResult: TestResultSink,
+        private readonly deps: ProjektTestDeps,
+    ) {}
+
+    private get store(): IProjektStore {
+        return this.deps.projekte.store;
+    }
+
+    async run(): Promise<void> {
+        this.kennels = new TestKennels(this.deps.nodesStore, this.deps.kennelsController);
+        this.dienst = new ProjektDienst({
+            store: this.store,
+            kennels: this.deps.projekte.kennels,
+            beiAenderung: (pid) => {
+                this.meldungen.push(pid);
+            },
+        });
+        this.laufHandler = this.handler();
+        this.toolDeps = this.deps.toolDepsFor(this.laufHandler);
+        try {
+            await this.projekteAufraeumen();
+            await this.fall(
+                'Projekte A: execute_kennel — Frage, Antwort, pruefen, freigeben, uebernehmen, fertig, abnehmen, konflikt',
+                () => this.ablaufFall(),
+            );
+            await this.fall(
+                'Projekte A: ohne Body, defaultBody (execute_kennel, GET /k/), alte Version schreiben nicht; pid im Body zaehlt nicht',
+                () => this.bodyFall(),
+            );
+            await this.fall('Projekte A: Editor schreibt im reinen Base-Dog-Kennel, mit Dog des Besitzers nur der Besitzer', () =>
+                this.editorFall(),
+            );
+            await this.fall('Projekte A: Besucher nur mit besucher + Freigabe am Kennel, nie freigeben', () => this.besucherFall());
+            await this.fall('Projekte B: /k/ — Bearer schreibt (agent), Sitzung nicht; anonym nur an Eingang mit einwerfen anonym', () =>
+                this.kFall(),
+            );
+            await this.fall('Projekte B: TTL am Kennel mit ProjektDog abgelehnt; gleicher Body zweimal = zwei Ereignisse', () =>
+                this.cacheFall(),
+            );
+            await this.fall('Projekte Bindungen: zwei Kennels, oeffentlich lesen + privat voll, lesen schreibt nie', () =>
+                this.mehrereFall(),
+            );
+            await this.fall(
+                'Projekte Bindungen: Kennel geloescht → tot, gleiche ID neu → tot, entfernbar; Projekt bleibt in der Liste',
+                () => this.totFall(),
+            );
+            await this.fall('Projekte Bindungen: deleteVersion einer alten Version aendert nichts; eingefroren liest, schreibt nicht', () =>
+                this.versionFall(),
+            );
+            await this.fall('Projekte Bindungen: Rollen-Obergrenze, Rechte zum Binden, Entzug, ein Kennel nur einmal', () =>
+                this.rollenFall(),
+            );
+            await this.fall(
+                'Projekte Bindungen: Lauscher nur mit Vorgabe des Melders, meldet ab Bindung; fremde Dog-Klassen bekommen nichts',
+                () => this.lauscherFall(),
+            );
+            await this.fall('Projekte Routen: 401, 403 mit Token, Origin null, Liste bis Delete project (4 Tabellen leer)', () =>
+                this.routenFall(),
+            );
+        } finally {
+            await this.kennels.cleanup();
+            await this.projekteAufraeumen().catch(() => undefined);
+        }
+    }
+
+    // ------------------------------------------------------------------ A: execute_kennel
+
+    private async ablaufFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Ablauf');
+        const k = (await this.kennel('a1', { ownerId: this.O })).id;
+        await this.binde(this.O, pid, k, 'voll');
+
+        const a = await this.schreibe(k, this.O, { op: 'anlegen', art: 'aufgabe', titel: 'Bauen', text: 'Ein Haus' });
+        const aufgabe = await this.letzterKnoten(pid);
+        ProjektTests.erwarte(a.ok === true && a.projekt === pid && aufgabe.status === 'entwurf', `anlegen: ${JSON.stringify(a)}`);
+        ProjektTests.erwarte((await this.letztesEreignis(pid)).vonArt === 'agent', 'Herkunft agent');
+        await this.ok(k, this.O, { op: 'vorlegen', knoten: aufgabe.nr, ver: 1 });
+        await this.ok(k, this.O, { op: 'pruefen', knoten: aufgabe.nr, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Welche Farbe?' }] });
+        const frage = await this.letzterKnoten(pid);
+        ProjektTests.erwarte((await this.knoten(pid, aufgabe.nr)).status === 'rueckfrage', 'rueckfrage nach pruefen fragen');
+        await this.ok(k, this.O, { op: 'antworten', knoten: frage.nr, ver: 1, text: 'Blau' });
+        ProjektTests.erwarte((await this.knoten(pid, aufgabe.nr)).status === 'pruefung', 'Antwort → Aufgabe pruefung');
+        // Eine offene Kind-Frage haelt pruefen bereit auf.
+        await this.ok(k, this.O, { op: 'anlegen', art: 'frage', titel: 'Wie hoch?', eltern: aufgabe.nr });
+        const offen = await this.letzterKnoten(pid);
+        await this.nein(k, this.O, { op: 'pruefen', knoten: aufgabe.nr, ver: 1, ergebnis: 'bereit' });
+        await this.ok(k, this.O, { op: 'antworten', knoten: offen.nr, ver: 1, text: 'Zwei Stockwerke' });
+        await this.ok(k, this.O, { op: 'pruefen', knoten: aufgabe.nr, ver: 1, ergebnis: 'bereit' });
+        await this.ok(k, this.O, { op: 'freigeben', knoten: aufgabe.nr, ver: 1 });
+        await this.ok(k, this.O, { op: 'uebernehmen', knoten: aufgabe.nr, ver: 1 });
+        const versionen = [{ lineageId: k, versionId: 'v-1' }];
+        await this.ok(k, this.O, { op: 'fertig', knoten: aufgabe.nr, ver: 1, ergebnis: 'erledigt', versionen });
+        const gebaut = await this.letztesEreignis(pid);
+        ProjektTests.erwarte(
+            gebaut.art === 'gebaut' && (JSON.parse(gebaut.versionen ?? '[]') as { lineageId: string }[])[0]?.lineageId === k,
+            'versionen im Ereignis',
+        );
+        // Alter Stand: konflikt, nichts geschrieben.
+        const vorher = (await this.store.kopf(pid))!.ereignisNr;
+        const alt = await this.schreibe(k, this.O, { op: 'abnehmen', knoten: aufgabe.nr, ver: 7 });
+        ProjektTests.erwarte(
+            alt.fehler === 'konflikt' && (await this.store.kopf(pid))!.ereignisNr === vorher,
+            `alter ver: ${JSON.stringify(alt)}`,
+        );
+        await this.ok(k, this.O, { op: 'abnehmen', knoten: aufgabe.nr, ver: 1 });
+        ProjektTests.erwarte((await this.knoten(pid, aufgabe.nr)).status === 'erledigt', 'abgenommen → erledigt');
+        ProjektTests.erwarte(this.meldungen.includes(pid), 'beiAenderung nach dem Schreiben');
+    }
+
+    private async bodyFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Body');
+        const anderes = await this.projekt(this.O, 'Anderes');
+        const vorgabe = { op: 'anlegen', art: 'frage', titel: 'aus defaultBody' };
+        const kd = (await this.kennel('b1', { ownerId: this.O, defaultBody: vorgabe })).id;
+        await this.binde(this.O, pid, kd, 'voll');
+        const stand = (await this.store.kopf(pid))!.ereignisNr;
+        // execute_kennel ohne `body`: es laeuft der defaultBody — der kam nicht vom Aufrufer.
+        await this.nein(kd, this.O, undefined, 'kein_anfrage_body');
+        // GET /k/ mit defaultBody, auch per Bearer: kein Body des Aufrufers.
+        await this.mitApp(async (http) => {
+            const r = await http.request('GET', `/k/${kd}`, ProjektTests.kopf(this.O, 'bearer'));
+            const a = JSON.parse(r.body) as Antwort;
+            ProjektTests.erwarte(r.status === 200 && a.fehler === 'kein_anfrage_body', `GET /k/: ${r.status} ${r.body}`);
+        });
+        ProjektTests.erwarte((await this.store.kopf(pid))!.ereignisNr === stand, 'ohne Body wurde geschrieben');
+
+        // Eine alte Version (Versions-GUID) schreibt nicht.
+        const kv = await this.kennel('b2', { ownerId: this.O });
+        await this.binde(this.O, pid, kv.id, 'voll');
+        ProjektTests.erwarte((await this.deps.kennelsController.save({ id: kv.id, description: 'zweite Version' })).ok, 'zweite Version');
+        await this.nein(kv.versionId, this.O, { op: 'anlegen', art: 'frage', titel: 'alt' }, 'lauf_nicht_eigen', 'keine_kopfversion');
+        await this.ok(kv.id, this.O, { op: 'anlegen', art: 'frage', titel: 'Kopf' });
+
+        // Eine pid im Body (oder `projekt`) zaehlt nicht: geschrieben wird ins Projekt der Bindung.
+        const a = await this.ok(kd, this.O, { op: 'anlegen', art: 'frage', titel: 'mit pid', pid: anderes, projekt: anderes });
+        ProjektTests.erwarte(a.projekt === pid, `Projekt der Antwort: ${a.projekt}`);
+        ProjektTests.erwarte((await this.store.kopf(anderes))!.ereignisNr === 0, 'ins Projekt aus dem Body geschrieben');
+    }
+
+    private async editorFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Editor');
+        const kb = (await this.kennel('e1', { ownerId: this.O, editors: [this.E] })).id;
+        await this.binde(this.O, pid, kb, 'voll');
+        await this.ok(kb, this.E, { op: 'anlegen', art: 'frage', titel: 'vom Editor' });
+        const e = await this.letztesEreignis(pid);
+        ProjektTests.erwarte(e.vonArt === 'agent' && e.von === this.E, `Herkunft: ${e.vonArt}/${e.von}`);
+        // Ein eigener Dog des Besitzers im Kennel: der Editor liefe fremden Code — kein P1; der Besitzer schon.
+        const dog = await this.kennels.codeDog('ProjektBesitzerDog', 'return 1;', { visibility: 'public', ownerId: this.O });
+        const km = (await this.kennel('e2', { ownerId: this.O, editors: [this.E] }, [...DOGS, dog.lineageId])).id;
+        await this.binde(this.O, pid, km, 'voll');
+        await this.nein(km, this.E, { op: 'anlegen', art: 'frage', titel: 'Editor mit fremdem Dog' }, 'lauf_nicht_eigen', 'fremde_dogs');
+        await this.ok(km, this.O, { op: 'anlegen', art: 'frage', titel: 'Besitzer mit eigenem Dog' });
+    }
+
+    private async besucherFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Besucher');
+        const kv = (await this.kennel('v1', { ownerId: this.O, viewers: [this.L] })).id;
+        await this.binde(this.O, pid, kv, 'voll');
+        const frage = { op: 'anlegen', art: 'frage', titel: 'vom Besucher' };
+        await this.nein(kv, this.L, frage, 'lauf_nicht_eigen');
+        ProjektTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { besucher: true, schreiben: 'leser' } }), 'besucher an');
+        // Ohne die Freigabe am Kennel (besucherSchreibenVon = Besitzer) bleibt es zu.
+        await this.nein(kv, this.L, frage, 'lauf_nicht_eigen');
+        ProjektTests.erwarte((await this.deps.kennelsController.save({ id: kv, besucherSchreibenVon: this.O })).ok, 'Freigabe am Kennel');
+        await this.ok(kv, this.L, frage);
+        const e = await this.letztesEreignis(pid);
+        ProjektTests.erwarte(e.vonArt === 'agent' && e.von === this.L, `Herkunft: ${e.vonArt}/${e.von}`);
+        // Freigeben nie als Besucher — auch wenn die Einstellung es zuliesse.
+        ProjektTests.daten(
+            await this.dienst.aendern(this.O, pid, { einstellung: { freigeben: 'editor', worker: 'leser' } }),
+            'freigeben editor',
+        );
+        await this.ok(kv, this.O, { op: 'anlegen', art: 'aufgabe', titel: 'Aufgabe' });
+        const aufgabe = await this.letzterKnoten(pid);
+        await this.ok(kv, this.O, { op: 'vorlegen', knoten: aufgabe.nr, ver: 1 });
+        await this.ok(kv, this.L, { op: 'pruefen', knoten: aufgabe.nr, ver: 1, ergebnis: 'bereit' });
+        await this.nein(kv, this.L, { op: 'freigeben', knoten: aufgabe.nr, ver: 1 }, 'lauf_nicht_eigen', 'nicht_fuer_besucher');
+        // Ein Fremder ohne Leserecht kommt gar nicht an den Kennel.
+        ProjektTests.erwarte((await this.roh(kv, this.F, frage)).isError, 'Fremder ohne Leserecht hat den Kennel ausgefuehrt');
+    }
+
+    // ------------------------------------------------------------------ B: /k/ und Cache
+
+    private async kFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Weg');
+        const kb = (await this.kennel('k1', { ownerId: this.O })).id;
+        await this.binde(this.O, pid, kb, 'voll');
+        const ke = (await this.kennel('k2', { ownerId: this.O, visibility: 'public' })).id;
+        await this.binde(this.O, pid, ke, 'eingang');
+        const kp = (await this.kennel('k3', { ownerId: this.O })).id;
+        await this.binde(this.O, pid, kp, 'eingang');
+        await this.mitApp(async (http) => {
+            const post = async (kennel: string, kopf: Record<string, string>, body: unknown): Promise<{ status: number; a: Antwort }> => {
+                const r = await http.request('POST', `/k/${kennel}`, kopf, body);
+                let a: Antwort = {};
+                try {
+                    a = JSON.parse(r.body) as Antwort;
+                } catch {
+                    a = {};
+                }
+                return { status: r.status, a };
+            };
+            const frage = { op: 'anlegen', art: 'frage', titel: 'per HTTP' };
+            const bearer = await post(kb, ProjektTests.kopf(this.O, 'bearer'), frage);
+            ProjektTests.erwarte(bearer.status === 200 && bearer.a.ok === true, `Bearer: ${bearer.status} ${JSON.stringify(bearer.a)}`);
+            const e = await this.letztesEreignis(pid);
+            ProjektTests.erwarte(e.vonArt === 'agent' && e.von === this.O, `Bearer-Herkunft: ${e.vonArt}`);
+            const stand = (await this.store.kopf(pid))!.ereignisNr;
+            const sitzung = await post(kb, ProjektTests.kopf(this.O, 'session'), frage);
+            ProjektTests.erwarte(
+                sitzung.a.ok === false && sitzung.a.fehler === 'lauf_nicht_eigen' && sitzung.a.grund === 'weg_sitzung',
+                `Sitzung: ${JSON.stringify(sitzung.a)}`,
+            );
+            // Anonym an den Eingang: nur mit einwerfen = anonym.
+            const einwurf = { op: 'einwerfen', titel: 'Feedback', text: 'gut' };
+            const zu = await post(ke, {}, einwurf);
+            ProjektTests.erwarte(zu.a.ok === false && zu.a.fehler === 'keine_rechte', `anonym ohne Einstellung: ${JSON.stringify(zu.a)}`);
+            ProjektTests.erwarte((await this.store.kopf(pid))!.ereignisNr === stand, 'abgelehnt, aber geschrieben');
+            ProjektTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { einwerfen: 'anonym' } }), 'einwerfen anonym');
+            const offen = await post(ke, {}, einwurf);
+            ProjektTests.erwarte(offen.a.ok === true, `anonym an den Eingang: ${offen.status} ${JSON.stringify(offen.a)}`);
+            const eingang = await this.letztesEreignis(pid);
+            ProjektTests.erwarte(
+                eingang.vonArt === 'eingang' && eingang.von === '' && eingang.art === 'eingang',
+                `Eingang: ${JSON.stringify(eingang)}`,
+            );
+            // Der Eingang ist zum Einwerfen da — lesen geht dort nicht.
+            const lesen = await post(ke, {}, { ansicht: 'ueberblick' });
+            ProjektTests.erwarte(lesen.a.ok === false && lesen.a.fehler === 'keine_rechte', `Eingang lesen: ${JSON.stringify(lesen.a)}`);
+            const nachEinwurf = (await this.store.kopf(pid))!.ereignisNr;
+            // Privater Eingangs-Kennel: anonym kommt nicht hin.
+            const privat = await post(kp, {}, einwurf);
+            ProjektTests.erwarte(privat.a.ok !== true, `privater Eingang anonym: ${privat.status}`);
+            ProjektTests.erwarte((await this.store.kopf(pid))!.ereignisNr === nachEinwurf, 'privater Eingang hat geschrieben');
+        });
+    }
+
+    private async cacheFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Cache');
+        const kc = (await this.kennel('c1', { ownerId: this.O })).id;
+        await this.binde(this.O, pid, kc, 'voll');
+        const ttl = await this.deps.kennelsController.save({ id: kc, resultCacheTtl: 60 });
+        ProjektTests.erwarte(
+            !ttl.ok && (ttl as { code?: string }).code === 'result_cache_ttl_refused',
+            `TTL: ${ttl.ok} ${(ttl as { code?: string }).code ?? ''} ${ttl.error ?? ''}`,
+        );
+        const vorher = (await this.store.kopf(pid))!.ereignisNr;
+        const body = { op: 'anlegen', art: 'frage', titel: 'zweimal' };
+        await this.ok(kc, this.O, body);
+        await this.ok(kc, this.O, body);
+        const kopf = (await this.store.kopf(pid))!;
+        ProjektTests.erwarte(kopf.ereignisNr === vorher + 2 && kopf.knotenNr === 2, `zwei Laeufe: ${kopf.ereignisNr - vorher} Ereignisse`);
+    }
+
+    // ------------------------------------------------------------------ Bindungen
+
+    private async mehrereFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Mehrere');
+        const kv = (await this.kennel('m1', { ownerId: this.O })).id;
+        const kl = (await this.kennel('m2', { ownerId: this.O, visibility: 'public' })).id;
+        await this.binde(this.O, pid, kv, 'voll');
+        await this.binde(this.O, pid, kl, 'lesen');
+        await this.ok(kv, this.O, { op: 'anlegen', art: 'bereich', titel: 'Sichtbar' });
+        // Anonym liest ueber den oeffentlichen Lesen-Kennel.
+        const blick = await this.schreibe(kl, null);
+        ProjektTests.erwarte(
+            blick.ok === true && blick.projekt === pid && String(blick.text).includes('Sichtbar'),
+            `anonym lesen: ${JSON.stringify(blick)}`,
+        );
+        await this.nein(kl, null, { op: 'anlegen', art: 'frage', titel: 'anonym' }, 'lauf_nicht_eigen');
+        // Auch der Besitzer schreibt nie ueber eine Lesen-Bindung.
+        await this.nein(kl, this.O, { op: 'anlegen', art: 'frage', titel: 'ueber lesen' }, 'keine_rechte', 'bindung_lesen');
+        // Der private Voll-Kennel bleibt fuer Anonyme zu.
+        ProjektTests.erwarte((await this.roh(kv, null)).isError, 'privater Kennel anonym gelaufen');
+        const sicht = ProjektTests.daten(await this.dienst.sicht(this.O, pid), 'sicht');
+        ProjektTests.erwarte(sicht.bindungen.length === 2 && sicht.bindungen.every((b) => b.lebt), 'zwei lebende Bindungen');
+    }
+
+    private async totFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Tot');
+        const kt = (await this.kennel('t1', { ownerId: this.O })).id;
+        await this.binde(this.O, pid, kt, 'voll');
+        await this.ok(kt, this.O, { op: 'anlegen', art: 'frage', titel: 'vor dem Loeschen' });
+        const knoten = (await this.store.kopf(pid))!.knotenNr;
+        ProjektTests.erwarte((await this.deps.kennelsController.delete(kt)).ok, 'Kennel loeschen');
+        ProjektTests.erwarte((await this.store.kopf(pid))?.knotenNr === knoten, 'Projekt nach Kennel-Loeschen weg');
+        let sicht = ProjektTests.daten(await this.dienst.sicht(this.O, pid), 'sicht');
+        ProjektTests.erwarte(
+            sicht.bindungen[0]?.lebt === false && sicht.bindungen[0]?.grund === 'kennel_fehlt',
+            `tot: ${JSON.stringify(sicht.bindungen)}`,
+        );
+        // Ein anderer Nutzer legt dieselbe ID neu an: die alte Bindung gibt ihm nichts.
+        await this.kennels.kennel({ id: kt, name: 'neu', dogIds: DOGS, visibility: 'private', ownerId: this.F } as never);
+        await this.nein(kt, this.F, { op: 'anlegen', art: 'frage', titel: 'geerbt?' }, 'bindung_tot', 'neu_angelegt');
+        await this.nein(kt, this.F, {}, 'bindung_tot');
+        sicht = ProjektTests.daten(await this.dienst.sicht(this.O, pid), 'sicht');
+        ProjektTests.erwarte(
+            sicht.bindungen[0]?.grund === 'neu_angelegt' && sicht.bindungen[0]?.kennelName === null,
+            `neu: ${JSON.stringify(sicht.bindungen)}`,
+        );
+        ProjektTests.erwarte((await this.store.kopf(pid))?.knotenNr === knoten, 'tote Bindung hat geschrieben');
+        // Neu binden darf der Projekt-Besitzer hier nicht (fremder Kennel), entfernen schon.
+        const neu = await this.dienst.neuBinden(this.O, pid, kt);
+        ProjektTests.erwarte(!neu.ok && neu.fehler === 'nicht_gefunden', `neu binden fremd: ${JSON.stringify(neu)}`);
+        ProjektTests.daten(await this.dienst.loesen(this.O, pid, kt), 'tote Bindung entfernen');
+        const liste = ProjektTests.daten(await this.dienst.liste(this.O), 'liste');
+        const eintrag = liste.find((p) => p.pid === pid);
+        ProjektTests.erwarte(
+            eintrag?.rolle === 'besitzer' && eintrag.bindungen === 0,
+            `Projekt ohne Bindung in der Liste: ${JSON.stringify(eintrag)}`,
+        );
+    }
+
+    private async versionFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Version');
+        const k = await this.kennel('d1', { ownerId: this.O });
+        await this.binde(this.O, pid, k.id, 'voll');
+        ProjektTests.erwarte((await this.deps.kennelsController.save({ id: k.id, description: 'v2' })).ok, 'zweite Version');
+        const weg = await this.deps.kennelsController.deleteRef(k.versionId);
+        ProjektTests.erwarte(weg.ok && weg.scope === 'version', `deleteVersion: ${JSON.stringify(weg)}`);
+        const sicht = ProjektTests.daten(await this.dienst.sicht(this.O, pid), 'sicht');
+        ProjektTests.erwarte(sicht.bindungen[0]?.lebt === true, 'Bindung nach deleteVersion tot');
+        await this.ok(k.id, this.O, { op: 'anlegen', art: 'frage', titel: 'nach deleteVersion' });
+        // Eingefroren: die Bindung lebt und liest, geschrieben wird nicht — auch nicht vom Besitzer.
+        ProjektTests.erwarte((await this.deps.kennelsController.setFrozen(k.id, true)).ok, 'einfrieren');
+        const stand = (await this.store.kopf(pid))!.ereignisNr;
+        await this.nein(k.id, this.O, { op: 'anlegen', art: 'frage', titel: 'eingefroren' }, 'eingefroren');
+        ProjektTests.erwarte((await this.schreibe(k.id, this.O)).ok === true, 'eingefroren lesen');
+        ProjektTests.erwarte((await this.store.kopf(pid))!.ereignisNr === stand, 'eingefroren geschrieben');
+        ProjektTests.erwarte((await this.deps.kennelsController.setFrozen(k.id, false)).ok, 'auftauen');
+    }
+
+    private async rollenFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Rollen');
+        const ko = (await this.kennel('r1', { ownerId: this.O, editors: [this.E] })).id;
+        await this.binde(this.O, pid, ko, 'voll');
+        ProjektTests.erwarte(
+            ProjektTests.daten(await this.dienst.liste(this.E), 'liste E').some((p) => p.pid === pid && p.rolle === 'editor'),
+            'Editor findet das Projekt in seiner Liste',
+        );
+        // Der Editor bindet seinen eigenen Kennel (binden = editor): gebunden als editor.
+        const ke = (await this.kennel('r2', { ownerId: this.E, viewers: [this.L] })).id;
+        await this.binde(this.E, pid, ke, 'voll');
+        const sicht = ProjektTests.daten(await this.dienst.sicht(this.E, pid), 'sicht E');
+        ProjektTests.erwarte(sicht.bindungen.find((b) => b.kennel === ke)?.gebundenAls === 'editor', 'gebundenAls editor');
+        ProjektTests.erwarte((await this.rolleImLauf(ke, this.L)) === 'leser', 'Leser seines Kennels hoechstens leser');
+        ProjektTests.erwarte((await this.rolleImLauf(ke, this.E)) === 'editor', 'der Editor selbst hoechstens editor');
+        ProjektTests.erwarte((await this.rolleImLauf(ko, this.O)) === 'besitzer', 'Besitzer ueber seine Bindung');
+        // Ohne canMutate kein Binden: ein Kennel, an dem der Editor nur Leser ist.
+        const kr = (await this.kennel('r3', { ownerId: this.F, viewers: [this.E] })).id;
+        const fremd = await this.dienst.binden(this.E, pid, { kennel: kr, art: 'voll' });
+        ProjektTests.erwarte(!fremd.ok && fremd.fehler === 'keine_rechte', `ohne canMutate: ${JSON.stringify(fremd)}`);
+        // binden = besitzer: der Editor nicht mehr.
+        ProjektTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { binden: 'besitzer' } }), 'binden besitzer');
+        const ke2 = (await this.kennel('r4', { ownerId: this.E })).id;
+        const zu = await this.dienst.binden(this.E, pid, { kennel: ke2, art: 'voll' });
+        ProjektTests.erwarte(!zu.ok && zu.fehler === 'keine_rechte', `binden besitzer, Editor: ${JSON.stringify(zu)}`);
+        ProjektTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { binden: 'editor' } }), 'binden editor');
+        // Ein Kennel hat hoechstens eine exklusive Bindung ueber alle Projekte.
+        const zweites = await this.projekt(this.O, 'Zweites');
+        const doppelt = await this.dienst.binden(this.O, zweites, { kennel: ko, art: 'voll' });
+        ProjektTests.erwarte(!doppelt.ok && doppelt.fehler === 'konflikt', `zweimal voll: ${JSON.stringify(doppelt)}`);
+        // Entzug: E nicht mehr Editor am Besitzer-Kennel — seine Bindung gibt nur noch, was er jetzt hat (nichts).
+        ProjektTests.erwarte((await this.deps.kennelsController.save({ id: ko, editors: [] })).ok, 'Editor entziehen');
+        ProjektTests.erwarte((await this.rolleImLauf(ke, this.L)) === 'keine', 'Leser nach Entzug');
+        ProjektTests.erwarte((await this.rolleImLauf(ke, this.E)) === 'keine', 'Editor nach Entzug');
+        const weg = await this.dienst.sicht(this.E, pid);
+        ProjektTests.erwarte(!weg.ok && weg.fehler === 'nicht_gefunden', 'Sicht nach Entzug');
+        ProjektTests.erwarte(
+            !ProjektTests.daten(await this.dienst.liste(this.E), 'liste E').some((p) => p.pid === pid),
+            'Liste nach Entzug',
+        );
+    }
+
+    private async lauscherFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Lauscher');
+        const kv = (await this.kennel('l1', { ownerId: this.O })).id;
+        await this.binde(this.O, pid, kv, 'voll');
+        await this.ok(kv, this.O, { op: 'anlegen', art: 'frage', titel: 'vor dem Lauscher' });
+        const kl = (await this.kennel('l2', { ownerId: this.O })).id;
+        const arten = await this.dienst.binden(this.O, pid, { kennel: kl, art: 'voll', arten: ['angelegt'] });
+        ProjektTests.erwarte(!arten.ok && arten.fehler === 'ungueltig', 'arten nur fuer Lauscher');
+        ProjektTests.daten(
+            await this.dienst.binden(this.O, pid, { kennel: kl, art: 'lauscher', arten: ['angelegt', 'wartet_mensch'] }),
+            'Lauscher',
+        );
+        // Ein neuer Lauscher meldet ab seiner Bindung (das Bindungs-Ereignis eingeschlossen), nicht die ganze Geschichte.
+        const zeile = await this.store.zugang(pid, kl);
+        ProjektTests.erwarte(zeile?.gemeldetBis === (await this.store.kopf(pid))!.ereignisNr, `gemeldetBis: ${zeile?.gemeldetBis}`);
+        // Das Projekt eines Lauscher-Laufs kommt nur aus der Vorgabe des Melders, und nur auf dem Weg `lauscher`.
+        const lauf = (weg: 'mcp' | 'lauscher', vorgabe: string | null) =>
+            this.dienst
+                .laufAnbieter({ ...this.laufKontext(kl, this.O), weg, projektVorgabe: vorgabe })
+                .projekt({ dog: 'ProjektDog', klasse: ProjektDog });
+        ProjektTests.erwarte((await lauf('mcp', null)) === null, 'Lauscher-Kennel ohne Vorgabe hat ein Projekt');
+        ProjektTests.erwarte((await lauf('mcp', pid)) === null, 'Vorgabe ausserhalb des Lauscher-Wegs');
+        ProjektTests.erwarte((await lauf('lauscher', pid))?.art === 'lauscher', 'Lauscher-Lauf mit Vorgabe');
+        ProjektTests.erwarte((await lauf('lauscher', 'gibtsnicht00')) === null, 'Vorgabe ohne Bindung');
+        ProjektTests.erwarte(
+            (await this.dienst
+                .laufAnbieter({ ...this.laufKontext(kv, this.O), weg: 'lauscher', projektVorgabe: pid })
+                .projekt({ dog: 'ProjektDog', klasse: ProjektDog })) === null,
+            'Vorgabe an einer Voll-Bindung',
+        );
+        // Nur Klassen aus dem Paket dogs-projekt bekommen ein Projekt — fremde auch keine Luecke.
+        class FremderDog {}
+        ProjektTests.erwarte(
+            this.deps.projekte.klasseErlaubt(ProjektDog) && !this.deps.projekte.klasseErlaubt(FremderDog),
+            'Paket-Pruefung',
+        );
+        const erweitert = this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt)(this.laufKontext(kv, this.O));
+        ProjektTests.erwarte((await erweitert.projekt({ dog: 'FremderDog', klasse: FremderDog })) === null, 'fremde Klasse mit Projekt');
+        ProjektTests.erwarte((await erweitert.luecke?.({ dog: 'FremderDog', klasse: FremderDog })) === null, 'fremde Klasse mit Luecke');
+        ProjektTests.erwarte(
+            (await erweitert.projekt({ dog: 'ProjektDog', klasse: ProjektDog }))?.projekt === pid,
+            'ProjektDog ohne Projekt',
+        );
+    }
+
+    // ------------------------------------------------------------------ Routen (Plugin `projekt`)
+
+    private async routenFall(): Promise<void> {
+        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });
+        const registry = PluginRegistry.ausBaseDogs([ProjektDog], () => ({ name: PROJEKT_PAKET }), host, {
+            hostFuer: (p) => host.fuerPlugin(p),
+        });
+        ProjektTests.erwarte(registry.namen.includes('projekt'), `Plugin projekt fehlt: ${registry.namen.join(',')}`);
+        const app = express();
+        app.use(express.json());
+        app.use(MiniHttp.identity());
+        new PluginRouteHandler(registry, new SameOriginGuard(() => undefined)).registerRoutes(app);
+        const http = await MiniHttp.start(app);
+        try {
+            const O = ProjektTests.kopf(this.O, 'session');
+            const json = (r: { body: string }): Record<string, unknown> => JSON.parse(r.body) as Record<string, unknown>;
+            ProjektTests.erwarte((await http.request('GET', '/api/projekt')).status === 401, 'ohne Sitzung');
+            const token = await http.request('GET', '/api/projekt', ProjektTests.kopf(this.O, 'bearer'));
+            ProjektTests.erwarte(token.status === 403 && json(token).error === 'sitzung_noetig', `Bearer: ${token.status}`);
+            const rahmen = await http.request('POST', '/api/projekt', { ...O, origin: 'null' }, { titel: 'aus dem Rahmen' });
+            ProjektTests.erwarte(rahmen.status === 403 && json(rahmen).error === 'cross_origin_refused', `Origin null: ${rahmen.status}`);
+
+            const neu = await http.request('POST', '/api/projekt', O, { titel: 'Routen' });
+            ProjektTests.erwarte(neu.status === 200, `anlegen: ${neu.status} ${neu.body}`);
+            const pid = String(json(neu).pid);
+            ProjektTests.erwarte(/^[a-z0-9]{12}$/.test(pid), `pid: ${pid}`);
+            const liste = JSON.parse((await http.request('GET', '/api/projekt', O)).body) as { pid: string; rolle: string }[];
+            ProjektTests.erwarte(
+                liste.some((p) => p.pid === pid && p.rolle === 'besitzer'),
+                'Liste',
+            );
+            const einstellen = await http.request('PUT', `/api/projekt/${pid}`, O, { einstellung: { schreiben: 'leser', unbekannt: 1 } });
+            ProjektTests.erwarte(
+                einstellen.status === 200 && (json(einstellen).einstellung as Record<string, unknown>).schreiben === 'leser',
+                `einstellen: ${einstellen.status} ${einstellen.body}`,
+            );
+            const kaputt = await http.request('PUT', `/api/projekt/${pid}`, O, { einstellung: { schreiben: 'jeder' } });
+            ProjektTests.erwarte(kaputt.status === 400, `ungueltige Einstellung: ${kaputt.status}`);
+
+            // Binden ueber eine Versions-GUID bindet die Lineage; neu binden; entfernen; wieder binden.
+            const k = await this.kennel('w1', { ownerId: this.O, editors: [this.E] });
+            const bindungen = (r: { body: string }) => json(r).bindungen as { kennel: string; lebt: boolean; kennelName: string | null }[];
+            const gebunden = await http.request('POST', `/api/projekt/${pid}/bindungen`, O, { kennel: k.versionId, art: 'voll' });
+            ProjektTests.erwarte(
+                gebunden.status === 200 && bindungen(gebunden)[0]?.kennel === k.id && bindungen(gebunden)[0]?.kennelName === 'Projekt w1',
+                `binden: ${gebunden.status} ${gebunden.body}`,
+            );
+            const neuGebunden = await http.request('POST', `/api/projekt/${pid}/bindungen/${k.id}/neu`, O);
+            ProjektTests.erwarte(
+                neuGebunden.status === 200 && bindungen(neuGebunden)[0]?.lebt === true,
+                `neu binden: ${neuGebunden.status}`,
+            );
+            const geloest = await http.request('DELETE', `/api/projekt/${pid}/bindungen/${k.id}`, O);
+            ProjektTests.erwarte(geloest.status === 200 && bindungen(geloest).length === 0, `loesen: ${geloest.status} ${geloest.body}`);
+            const wieder = await http.request('POST', `/api/projekt/${pid}/bindungen`, O, { kennel: k.id, art: 'voll' });
+            ProjektTests.erwarte(wieder.status === 200, `wieder binden: ${wieder.status}`);
+            await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: 'Inhalt' });
+
+            // Nicht-Besitzer: der Editor (ueber die Bindung) sieht, aendert und loescht aber nicht; ein Fremder sieht nichts.
+            const E = ProjektTests.kopf(this.E, 'session');
+            ProjektTests.erwarte((await http.request('GET', `/api/projekt/${pid}`, E)).status === 200, 'Editor sieht');
+            ProjektTests.erwarte(
+                (await http.request('PUT', `/api/projekt/${pid}`, E, { titel: 'gekapert' })).status === 403,
+                'Editor aendert',
+            );
+            ProjektTests.erwarte(
+                (await http.request('DELETE', `/api/projekt/${pid}`, E, { titel: 'Routen' })).status === 403,
+                'Editor loescht',
+            );
+            const F = ProjektTests.kopf(this.F, 'session');
+            ProjektTests.erwarte((await http.request('GET', `/api/projekt/${pid}`, F)).status === 404, 'Fremder sieht');
+            ProjektTests.erwarte(
+                (await http.request('PUT', `/api/projekt/${pid}`, F, { titel: 'gekapert' })).status === 404,
+                'Fremder aendert',
+            );
+
+            // Delete project: nur mit dem genauen Titel; danach alle vier Tabellen leer, der Kennel bleibt.
+            const falsch = await http.request('DELETE', `/api/projekt/${pid}`, O, { titel: 'routen' });
+            ProjektTests.erwarte(falsch.status === 400 && (await this.store.kopf(pid)) !== null, `falscher Titel: ${falsch.status}`);
+            const geloescht = await http.request('DELETE', `/api/projekt/${pid}`, O, { titel: 'Routen' });
+            ProjektTests.erwarte(geloescht.status === 200, `loeschen: ${geloescht.status} ${geloescht.body}`);
+            ProjektTests.erwarte((await this.store.kopf(pid)) === null, 'Kopf noch da');
+            ProjektTests.erwarte((await this.store.schlank(pid)).length === 0, 'Knoten noch da');
+            ProjektTests.erwarte((await this.store.ereignisseAb(pid, 0, 10)).length === 0, 'Ereignisse noch da');
+            ProjektTests.erwarte((await this.store.zugaenge(pid)).length === 0, 'Bindungen noch da');
+            ProjektTests.erwarte((await this.deps.kennelsController.getById(k.id)).ok, 'Kennel mit geloescht');
+            ProjektTests.erwarte((await http.request('GET', `/api/projekt/${pid}`, O)).status === 404, 'Sicht nach dem Loeschen');
+        } finally {
+            await http.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ Hilfen
+
+    /** Ein Lauf-Handler mit der Andockstelle `projekt` (Paket-Pruefung der App) und einem Ergebnis-Cache im Speicher. */
+    private handler(): KennelRunHandler {
+        const handler = new KennelRunHandler({
+            kennelsController: this.deps.kennelsController,
+            nodesStore: this.deps.nodesStore,
+            baseDogsMap: this.deps.baseDogsMap,
+            callCounter: new KennelCallCounter(NO_STATS, { flushIntervalMs: 0 }),
+        });
+        handler.useLaufErweiterungen({ projekt: this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt) });
+        handler.useResultCache(
+            new KennelResultCache(new MemoryKennelResultStore(), new KennelFingerprints(handler.cacheClasses, () => 'projekt-test', 0)),
+        );
+        return handler;
+    }
+
+    /** Ein Projekt des Nutzers (ueber den Dienst). */
+    private async projekt(nutzer: string, titel: string): Promise<string> {
+        return ProjektTests.daten(await this.dienst.anlegen(nutzer, { titel }), `anlegen ${titel}`).pid;
+    }
+
+    /** Ein Kennel aus ProjektDog und BodyRetriever (privat, vom Besitzer bestaetigt). */
+    private async kennel(name: string, extra: Record<string, unknown>, dogIds: string[] = DOGS): Promise<Kennel> {
+        const id = `${PREFIX}${this.lauf}-${name}`;
+        const k = await this.kennels.kennel({ id, name: `Projekt ${name}`, dogIds, visibility: 'private', ...extra } as never);
+        return { id, versionId: k.versionId };
+    }
+
+    private async binde(nutzer: string, pid: string, kennel: string, art: Art): Promise<void> {
+        ProjektTests.daten(await this.dienst.binden(nutzer, pid, { kennel, art }), `binden ${kennel} als ${art}`);
+    }
+
+    /** execute_kennel mit Body (oder ohne: `body` undefined) als dieser Nutzer (null = anonym). */
+    private async schreibe(kennel: string, nutzer: string | null, body?: unknown): Promise<Antwort> {
+        const r = await this.roh(kennel, nutzer, body);
+        if (r.isError) throw new Error(`execute_kennel ${kennel}: ${r.text}`);
+        return JSON.parse(r.text) as Antwort;
+    }
+
+    private async roh(kennel: string, nutzer: string | null, body?: unknown): Promise<{ isError: boolean; text: string }> {
+        const tool = getKennelTools().find((t) => t.name === 'execute_kennel')!;
+        const args: Record<string, unknown> = { id: kennel };
+        if (body !== undefined) args.body = body;
+        const r = await tool.handler(args, ProjektTests.als(nutzer), this.toolDeps);
+        return { isError: !!r.isError, text: r.content[0]?.text ?? '' };
+    }
+
+    private async ok(kennel: string, nutzer: string | null, body: Record<string, unknown>): Promise<Antwort> {
+        const a = await this.schreibe(kennel, nutzer, body);
+        ProjektTests.erwarte(a.ok === true, `${String(body.op)} als ${nutzer}: ${a.fehler}/${a.grund ?? ''} ${a.text ?? ''}`);
+        return a;
+    }
+
+    private async nein(
+        kennel: string,
+        nutzer: string | null,
+        body: Record<string, unknown> | undefined,
+        fehler?: string,
+        grund?: string,
+    ): Promise<Antwort> {
+        const a = await this.schreibe(kennel, nutzer, body);
+        const was = `${String(body?.op)} als ${nutzer}`;
+        ProjektTests.erwarte(a.ok === false, `${was} haette abgelehnt werden muessen: ${JSON.stringify(a)}`);
+        if (fehler !== undefined) ProjektTests.erwarte(a.fehler === fehler, `${was}: ${a.fehler}/${a.grund ?? ''}`);
+        if (grund !== undefined) ProjektTests.erwarte(a.grund === grund, `${was}: grund ${a.grund}`);
+        return a;
+    }
+
+    /** Die Rolle eines Nutzers im Lauf eines Kennels, wie der Dienst sie dem ProjektDog meldet ('keine' ohne Projekt). */
+    private async rolleImLauf(kennel: string, nutzer: string): Promise<string> {
+        const lauf = await this.dienst.laufAnbieter(this.laufKontext(kennel, nutzer)).projekt({ dog: 'ProjektDog', klasse: ProjektDog });
+        return lauf?.rolle ?? 'keine';
+    }
+
+    /** Ein Lauf-Kontext wie aus dem Lauf-Handler (MCP mit Body, Kopfversion). */
+    private laufKontext(kennel: string, nutzer: string): ProjektLaufKontext {
+        return {
+            kennelId: kennel,
+            versionId: kennel,
+            nutzerId: nutzer,
+            superUser: false,
+            weg: 'mcp',
+            anfrageBody: true,
+            projektVorgabe: null,
+            shellKennel: null,
+            eigeneDogs: false,
+            eigeneDogsLuecke: null,
+            besitzerDogs: true,
+            kopfVersion: true,
+            laufEnde: new AbortController().signal,
+        };
+    }
+
+    /** Eine Mini-App mit den /k/-Routen des Lauf-Handlers. */
+    private async mitApp(f: (http: MiniHttp) => Promise<void>): Promise<void> {
+        const app = express();
+        app.use(express.json());
+        app.use(MiniHttp.identity());
+        this.laufHandler.registerRoutes(app);
+        const http = await MiniHttp.start(app);
+        try {
+            await f(http);
+        } finally {
+            await http.close();
+        }
+    }
+
+    private async letztesEreignis(pid: string): Promise<ProjektEreignisZeile> {
+        const [e] = await this.store.ereignisse(pid, { grenze: 1 });
+        ProjektTests.erwarte(e, 'kein Ereignis');
+        return e;
+    }
+
+    /** Der zuletzt angelegte Knoten (hoechste Nummer). */
+    private async letzterKnoten(pid: string): Promise<ProjektKnotenZeile> {
+        const kopf = await this.store.kopf(pid);
+        return this.knoten(pid, kopf!.knotenNr);
+    }
+
+    private async knoten(pid: string, nr: number): Promise<ProjektKnotenZeile> {
+        const [k] = await this.store.knoten(pid, [nr], false);
+        ProjektTests.erwarte(k, `Knoten ${nr} fehlt`);
+        return k;
+    }
+
+    /** Alle Projekte der Test-Nutzer weg (vor und nach dem Lauf). */
+    private async projekteAufraeumen(): Promise<void> {
+        for (const nutzer of this.nutzer) for (const kopf of await this.store.koepfeVonBesitzer(nutzer)) await this.store.loesche(kopf.pid);
+    }
+
+    /** Test-Kopfzeilen: angemeldet als Nutzer ueber Sitzung oder Bearer. */
+    private static kopf(nutzer: string, via: 'session' | 'bearer'): Record<string, string> {
+        return { [MiniHttp.USER]: nutzer, [MiniHttp.VIA]: via, accept: 'application/json' };
+    }
+
+    private static als(nutzer: string | null): AuthCtx {
+        return nutzer
+            ? { user: { id: nutzer, email: `${nutzer}@test.invalid`, name: null }, isSuperUser: false }
+            : { user: null, isSuperUser: false };
+    }
+
+    private static daten<T>(r: ProjektVerwaltungsErgebnis<T>, was: string): T {
+        if (!r.ok) throw new Error(`${was}: ${r.fehler} ${r.text}`);
+        return r.daten;
+    }
+
+    private async fall(name: string, f: () => Promise<void>): Promise<void> {
+        try {
+            await f();
+            this.addResult(name, true);
+        } catch (error) {
+            this.addResult(name, false, error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    private static erwarte(bedingung: unknown, text: string): asserts bedingung {
+        if (!bedingung) throw new Error(text);
+    }
+}

@@ -76,6 +76,7 @@ import { EigeneHandTests } from './test/startup/eigeneHandTests';
 import { LueckeTests } from './test/startup/lueckeTests';
 import { PluginHostTests } from './test/startup/pluginHostTests';
 import { ShellTests } from './test/startup/shellTests';
+import { ProjektTests, type ProjektTestKontext } from './test/startup/projektTests';
 import { KennelOrdnerTests } from './test/startup/kennelOrdnerTests';
 import { GrenzenTests } from './test/startup/grenzenTests';
 import { DateiAusgabeTests } from './test/startup/dateiAusgabeTests';
@@ -179,6 +180,8 @@ export class StartupTest {
         resultStore?: IKennelResultStore,
         /** Der Cache-Speicher der App-Config (Default: RAM vor Cache-DB) — fuer den Vertragstest. */
         cacheStore?: ICacheStore,
+        /** Projekt-Dog: Ablage und Kennel-Welt der App — ohne (keine Projekt-Ablage in der Config) laeuft `projekte` nicht. */
+        projekte?: ProjektTestKontext,
     ): Promise<TestResult[]> {
         if (isRuntimeLogVerbose()) {
             console.log('\n🧪 Starte Startup-Tests...\n');
@@ -505,6 +508,26 @@ export class StartupTest {
                         trustRunHandler,
                     ),
                 }).run();
+            }
+
+            // Projekt-Dog: Lauf ueber die Bindung (execute_kennel, /k/), Tore und Uebergaenge, Bindungen, Plugin-Routen /api/projekt.
+            if (this.nur('projekte')) {
+                // Ohne Projekt-Ablage (z. B. local.config) ist der Projekt-Dog bewusst aus: dann nur ein Hinweis — es sei denn,
+                // STARTUP_NUR verlangt den Block ausdruecklich.
+                if (!projekte && this.nurBloecke?.has('projekte')) {
+                    this.addResult('Projekte: Projekt-Ablage in der App-Config', false, 'createHttpApplication ohne input.projekte');
+                } else if (!projekte) {
+                    console.log('[startup] Projekte uebersprungen: keine Projekt-Ablage in der App-Config');
+                } else {
+                    await new ProjektTests((name, passed, error) => this.addResult(name, passed, error), {
+                        nodesStore,
+                        kennelsController: kennelsController as KennelController,
+                        baseDogsMap,
+                        projekte,
+                        toolDepsFor: (handler) =>
+                            this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                    }).run();
+                }
             }
 
             // Teil 5 + Teil 8 Punkt 4: Kennel-Ordner-Verbindung fuer die Haende, Zaehlen gegen den Besitzer, /k/datei.

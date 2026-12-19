@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.0 (2026-12-19)
+
+### Added
+- Projects as their own unit: a project (12-character id, owner, settings, a tree of entries with an event log) lives in four new tables, apart from any kennel; a fifth table keeps a birth stamp per kennel lineage (additive `prisma db push`, SQLite and Postgres). Kennels reach it through bindings — `voll`, `lesen`, `eingang`, `gemini`, `lauscher` (with an event filter; delivering events to listeners comes later); several kennels per project (at most 20 bindings plus 5 listeners), at most one exclusive binding per kennel. Whoever may change a kennel and has the project role the setting `binden` asks for may bind it. A binding counts only while its kennel exists under the same birth and its binder keeps that right; deleting a kennel or a version leaves the project as it is. Project data goes only with "Delete project".
+- `ProjektDog` (`@martinschmieschek/slopdogs-dogs-projekt`): as the lead of a bound kennel it reads the project and changes it (create, ask and answer, review, release, take over, finish, accept, reject, drop in feedback). A write needs the head version, a body sent by the caller, a run through MCP or a bearer token (not a browser session), no dogs of others in the kennel, and the project role the settings ask for; anonymous callers only drop into an `eingang` binding when the project allows it. A kennel with the `ProjektDog` refuses a result-cache TTL.
+- Run options `weg` (how a run came in: `mcp`, `bearer`, `sitzung`, `anonym`) and `anfrageBody` (whether the caller sent the body) on every run entry; runs without them only read.
+- Plugin `projekt` under `/api/projekt` (session only): list, create, settings, bind, rebind, unbind and delete projects; errors `{ fehler, text }` with 400, 403, 404 or 409.
+- Account page: tab Projects.
+
+### Changed
+- Pins `@martinschmieschek/slopdogs-core` 0.3.10 and adds `@martinschmieschek/slopdogs-dogs-projekt` 0.1.0.
+
 ## 0.12.0 (2026-12-19)
 
 ### Added

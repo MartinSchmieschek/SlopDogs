@@ -10,6 +10,7 @@
  *   - Plugin-Seiten: Typ und CSP setzt der Server; jede Plugin-Anfrage traegt die Quelle (Drossel).
  *   - keys.list blendet reservierte Aliase aus (Nira C7).
  *   - Kein stilles Fehlen (Nira A3): Ausfaelle mit Grund, Warnung, Startzeile und Health.
+ *   - core 0.3.10: host.projekte (Verwaltung der Projekte) nur am Host des Plugins `projekt`, kein anderes Plugin bekommt sie.
  *   - Gemini-Notbremse (dogs-gemini 0.3.0) ueber den echten Router: Einstellung im Plugin-Speicher, Schreiben nur Sitzung und eigener
  *     Origin (auch ohne beide Koepfe 403), entriegeln nur den eigenen Eimer.
  *
@@ -17,7 +18,7 @@
  */
 import { randomBytes } from 'crypto';
 import express from 'express';
-import type { IDogPlugin, IPluginHost, PluginRoute } from '@martinschmieschek/slopdogs-core';
+import type { IDogPlugin, IPluginHost, IPluginProjekte, PluginRoute } from '@martinschmieschek/slopdogs-core';
 import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import type { VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
 import { HealthRouteHandler } from '../../api/routes/HealthRouteHandler';
@@ -105,6 +106,9 @@ export class PluginHostTests {
             );
             await this.fall('Plugin-Host: Registry reserviert die apiKey-Aliase der Plugin-Pakete, je Plugin ein eigener Host', () =>
                 this.registryFall(),
+            );
+            await this.fall('Plugin-Host: host.projekte nur am Host des Plugins projekt, kein anderes Plugin bekommt sie', () =>
+                this.projekteFall(),
             );
             await this.fall('Plugin-Host: host.schluessel — nur eigener Alias, nur eigener Nutzer, nie Dog-Identitaet', () =>
                 this.schluesselFall(),
@@ -441,6 +445,33 @@ export class PluginHostTests {
         PluginHostTests.erwarte((await b!.speicher!(this.A).get('x')) === undefined, 'Speicher zwischen Plugins geteilt');
         await a!.speicher!(this.A).leere();
         PluginHostTests.erwarte(PluginRegistry.leer().schluesselSperre.aliase.length === 0, 'leere Registry reserviert');
+    }
+
+    private async projekteFall(): Promise<void> {
+        // Eine Attrappe genuegt: geprueft wird nur, an welchen Host sie geht (die Verwaltung selbst testet `projekte`).
+        const projekte = { liste: async () => ({ ok: true, daten: [] }) } as unknown as IPluginProjekte;
+        const gesehen = new Map<string, IPluginHost>();
+        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte });
+        const registry = PluginRegistry.ausBaseDogs(
+            [PluginHostTests.mitPlugin(plugin('projekt', gesehen)), PluginHostTests.mitPlugin(plugin('phxp', gesehen))],
+            () => ({ name: '@test/phx-p' }),
+            host,
+            { hostFuer: (p) => host.fuerPlugin(p) },
+        );
+        PluginHostTests.erwarte(
+            registry.namen.includes('projekt') && registry.namen.includes('phxp'),
+            `Plugins: ${registry.namen.join(',')}`,
+        );
+        PluginHostTests.erwarte(gesehen.get('projekt')?.projekte === projekte, 'Plugin projekt ohne host.projekte');
+        PluginHostTests.erwarte(gesehen.get('phxp')?.projekte === undefined, 'anderes Plugin bekommt host.projekte');
+        PluginHostTests.erwarte(host.projekte === undefined, 'der allgemeine Host traegt host.projekte');
+    }
+
+    /** Eine Klasse mit `static plugin` — wie ein Base-Dog, der ein Plugin mitbringt. */
+    private static mitPlugin(p: IDogPlugin): unknown {
+        return class {
+            static readonly plugin = p;
+        };
     }
 
     private async schluesselFall(): Promise<void> {
