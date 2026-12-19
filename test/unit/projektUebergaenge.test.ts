@@ -1092,7 +1092,10 @@ test('Nira F7: Gemini legt nichts unter in_arbeit oder abnahme an (ganze Kette);
         'gesperrt_gemini',
     );
     // Ein Agent darf all das (Kinder unter in_arbeit bleiben erlaubt).
-    await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'Agent', eltern: bereich.knoten });
+    const agentFrage = await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'Agent', eltern: bereich.knoten });
+    // Vorhandene Kinder darunter: Gemini aendert und beantwortet sie nicht.
+    await nein(GEMINI, pid, { op: 'aendern', knoten: bereich.knoten, ver: 1, titel: 'Neu' }, 'keine_rechte', 'gesperrt_gemini');
+    await nein(GEMINI, pid, { op: 'antworten', knoten: agentFrage.knoten, ver: 1, text: 'Tu das' }, 'keine_rechte', 'gesperrt_gemini');
     await ok(WORKER, pid, { op: 'pruefen', knoten: unter, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] });
 
     // abnahme: anlegen darunter nein (die Aufgabe bleibt in abnahme); zurueckweisen ja — die Aufgabe selbst geht nach

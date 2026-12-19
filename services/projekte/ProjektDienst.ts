@@ -499,7 +499,13 @@ export class ProjektDienst implements IPluginProjekte {
         if (!zugriff.ok) return zugriff;
         if (typeof kennelEingabe !== 'string' || !kennelEingabe) return ProjektDienst.fehler('ungueltig', 'A kennel is required.');
         // Auch eine tote Bindung (Kennel geloescht) muss entfernbar bleiben: ohne Kopf gilt die Eingabe als Lineage.
-        const kennel = await this.kennels.kopf(kennelEingabe);
+        // Der Projekt-Besitzer entfernt auch bei einem Lesefehler (dann gilt die Eingabe als Lineage); andere brauchen den Kopf.
+        let kennel: Awaited<ReturnType<typeof this.kennels.kopf>> = null;
+        try {
+            kennel = await this.kennels.kopf(kennelEingabe);
+        } catch (err) {
+            if (zugriff.wert.rolle !== 'besitzer') throw err;
+        }
         const lineageId = kennel?.lineageId ?? kennelEingabe;
         const zugang = zugriff.wert.zugaenge.find((z) => z.kennelId === lineageId);
         if (!zugang) return ProjektDienst.fehler('nicht_gefunden', 'This kennel is not bound to the project.');

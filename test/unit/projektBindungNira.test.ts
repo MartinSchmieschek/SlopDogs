@@ -284,6 +284,26 @@ test('F1: Lesefehler beim Beurteilen → Binden bricht ab, die fremde Bindung bl
     assert.equal(await store.zugang(pe, k), null);
 });
 
+test('F1: Lesefehler beim Loesen → der Projekt-Besitzer entfernt trotzdem, ein Editor nicht', async () => {
+    const O = id('o'),
+        E = id('e');
+    const pid = await projekt(O, 'Loesen lesefehler');
+    const k1 = id('ll-k1'),
+        k2 = id('ll-k2');
+    await welt.anlegen(k1, { ownerId: O, editors: [E] });
+    await welt.anlegen(k2, { ownerId: O, editors: [E] });
+    daten(await dienst.binden(O, pid, { kennel: k1, art: 'voll' }), 'O bindet k1');
+    daten(await dienst.binden(O, pid, { kennel: k2, art: 'lesen' }), 'O bindet k2');
+    // Ein Editor (Rolle ueber k1) entfernt k2 bei einem Lesefehler nicht: Abbruch, die Bindung bleibt.
+    welt.kaputtNach.set(k2, 0);
+    await assert.rejects(dienst.loesen(E, pid, k2), ProjektKennelLesefehler);
+    assert.notEqual(await store.zugang(pid, k2), null, 'Editor hat trotz Lesefehler entfernt');
+    // Der Besitzer entfernt; die Sicht danach darf am selben Lesefehler scheitern, die Bindung ist trotzdem weg.
+    await dienst.loesen(O, pid, k2).catch((err: unknown) => assert.ok(err instanceof ProjektKennelLesefehler));
+    welt.kaputtNach.delete(k2);
+    assert.equal(await store.zugang(pid, k2), null, 'Besitzer konnte nicht entfernen');
+});
+
 test('F1: Lesefehler im Lauf und im Lauscher → Abbruch (wirft), nie „tot“; die Bindungen bleiben', async () => {
     const P = id('p');
     const pid = await projekt(P, 'Lesefehler Lauf');

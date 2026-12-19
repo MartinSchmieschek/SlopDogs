@@ -323,6 +323,8 @@ export class ProjektUebergaenge {
         if (ABGESCHLOSSEN.has(k.status)) throw new Abgelehnt(abbruch('konflikt', 'status', k));
         // Auch der Halter nicht: sonst baute er eine Version, die niemand freigegeben hat.
         if (k.art === 'aufgabe' && INHALT_GESPERRT.has(k.status)) throw new Abgelehnt(abbruch('konflikt', 'gesperrt', k));
+        // Gemini schreibt auch vorhandene Kinder einer gebauten oder abzunehmenden Aufgabe nicht um (Freigabe-Sperre).
+        if (k.elternNr !== null) this.pruefeGeminiOrt(await leser.vorfahren(k.nr));
         const ver = k.ver + 1;
         const faellt = k.art === 'aufgabe' && RUECKFALL_STATUS.has(k.status);
         const status = faellt ? 'pruefung' : k.status;
@@ -567,6 +569,8 @@ export class ProjektUebergaenge {
     /** Die einfachen Statuswechsel: ein Knoten, ein Ereignis, ggf. Rueckfall der Vorfahrin. */
     private async wechsel(op: ProjektOp, p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.knoten(leser, f.knoten!, f.ver);
+        // Eine Antwort ist neuer Inhalt fuer den Bau: Gemini antwortet nicht unter einer gebauten/abzunehmenden Aufgabe.
+        if (op === 'antworten' && k.elternNr !== null) this.pruefeGeminiOrt(await leser.vorfahren(k.nr));
         const w = this.regelFuer(op, k, f);
         p.aendere(k, { status: w.nach, wartetAuf: w.wartetAuf, ...(w.setze ?? {}) });
         const ereignis = p.ereignis({
