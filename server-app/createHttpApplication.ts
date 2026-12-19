@@ -109,6 +109,8 @@ import { PluginRegistry } from '../services/plugins/PluginRegistry';
 import { PluginFreigabenAnbieter } from '../services/plugins/PluginFreigabenAnbieter';
 import { KennelAblageTor } from '../services/schreiben/KennelAblageTor';
 import { PROJEKT_PAKET, ProjektDienst, ProjektKennelWelt } from '../services/projekte/ProjektDienst';
+import { ProjektLauscherLauf } from '../services/projekte/ProjektLauscherLauf';
+import { ProjektMelder } from '../services/projekte/ProjektMelder';
 import { DateiGrenzen, type DateiGrenzenPrisma } from '../services/dateien/DateiGrenzen';
 import { SystemKennels } from '../services/plugins/SystemKennels';
 
@@ -181,7 +183,10 @@ export type CreateHttpApplicationResult = {
      * Ausloeser aus `--reseed` bzw. SLOPDOGS_RESEED; ohne Ausloeser tut es nichts.
      */
     reseed: (trigger: ReseedTrigger | null) => Promise<ReseedOutcome>;
-    /** Plugins (Teil 7.8): `start()` jedes Plugins — main.ts ruft es nach listen(), nicht abgewartet. Wirft nie. */
+    /**
+     * Plugins (Teil 7.8): `start()` jedes Plugins — main.ts ruft es nach listen(), nicht abgewartet. Wirft nie. Dazu die Startrunde
+     * des Projekt-Melders (liegengebliebene Lauscher-Meldungen).
+     */
     startePlugins: () => void;
     /**
      * Spur K: fuellt das Memo von `/kennels` aus der gemerkten Ausgabe (sonst ein Lauf, hoechstens 10 s) — main.ts ruft es vor
@@ -387,7 +392,32 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
           )
         : null;
     const projektKlasse = (klasse: unknown): boolean => packs.packageOf(klasse)?.name === PROJEKT_PAKET;
-    const projektDienst = projekte && projektKennels ? new ProjektDienst({ store: projekte, kennels: projektKennels }) : null;
+    // Projekt-Dog Phase 6: der Aenderungs-Lauscher. Der Dienst stoesst den Melder nach jeder erfolgreichen Aenderung an (nach dem
+    // Commit); der Melder laesst die Lauscher-Kennels als ihr Besitzer laufen (ProjektLauscherLauf). Lauf-Handler und Zulassung
+    // kommen weiter unten (verbinde); bis dahin scheitert eine Pruefung mit `nicht_bereit` und der Melder versucht es spaeter.
+    const projektLauscher = projekte && projektKennels ? new ProjektLauscherLauf({ store: projekte, kennels: projektKennels }) : null;
+    const projektMelder =
+        projekte && projektLauscher
+            ? new ProjektMelder({
+                  store: projekte,
+                  pruefe: (zugang) => projektLauscher.pruefe(zugang),
+                  laufe: (zugang, ausfuehrender, body, signal) => projektLauscher.laufe(zugang, ausfuehrender, body, signal),
+              })
+            : null;
+    // Nach Loesen, Neu-Binden und Loeschen vergisst der Dienst die Kopien eines Kennels (Ergebnis-Cache und Landing-Memo) — beide
+    // entstehen erst weiter unten.
+    let projektKopienVergessen: ((lineageId: string) => Promise<void>) | null = null;
+    const projektDienst =
+        projekte && projektKennels
+            ? new ProjektDienst({
+                  store: projekte,
+                  kennels: projektKennels,
+                  beiAenderung: (pid) => projektMelder?.angestossen(pid),
+                  vergiss: async (lineageId) => {
+                      await projektKopienVergessen?.(lineageId);
+                  },
+              })
+            : null;
     console.log(
         projektDienst
             ? `[projekte] Projekt-Dog an: Ablage ${projekte!.name}, Plugin projekt und Lauf-Andockstelle fuer ${PROJEKT_PAKET}`
@@ -681,6 +711,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     });
     eigeneHandLuecke = (config, nutzerId) => kennelRunHandler.eigeneHandLuecke(config, nutzerId);
     shellLauf.verbinde(kennelRunHandler, runGates);
+    // Projekt-Dog Phase 6: Lauscher-Laeufe ueber denselben Lauf-Handler und dieselbe Zulassung wie MCP.
+    projektLauscher?.verbinde(kennelRunHandler, runGates);
     // Teil 7: die Freigabe-Tabelle im Lauf — nur fuer Dog-Klassen aus einem Paket, das ein registriertes Plugin stellt.
     // Teil 7.9: Schreiben im Lauf — die Ablage des (ersten) Plugins, das eine stellt. Stufe, Freigabe am Kennel,
     // Tageslimit und Log prueft das Tor; schreiben duerfen nur Dog-Klassen aus dem Paket dieses Plugins.
@@ -722,6 +754,11 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         },
         forgetResults: (lineageId) => resultCache.forgetKennel(lineageId),
     });
+    projektKopienVergessen = async (lineageId) => {
+        landingPage.forget(lineageId);
+        if (lineageId === kennelListPage.kennelId) kennelListPage.forget();
+        await resultCache.forgetKennel(lineageId);
+    };
     landingPage.useRunner(kennelRunHandler);
     // Spur K: der Fingerabdruck von /kennels = Hash des Kennel-Codes ohne Server-Stand (codeOf: dieselbe Aufloesung wie der
     // Ergebnis-Cache, wenige IN-Abfragen) plus der Server-Stempel, den die Seite dazunimmt. Die letzte Ausgabe liegt dauerhaft
@@ -917,12 +954,20 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Jeder Disconnect fuer sich gekapselt: ein sterbender Pool darf den naechsten
     // nicht mit in die Tiefe ziehen. Geliehene Store-Clients bleiben verbunden (release trennt nur eigene).
     const disconnect = async (): Promise<void> => {
+        // Zuerst der Melder (Timer weg, laufende Lauscher-Laeufe abgebrochen): er schreibt noch in die Projekt-Ablage, die
+        // main.ts erst danach mit dem Store trennt.
+        await projektMelder?.schliesse().catch(() => undefined);
         await Promise.allSettled([storeCacheHandler.disconnect(), authLease.release()]);
     };
 
     const reseed = (trigger: ReseedTrigger | null): Promise<ReseedOutcome> => seedReseed.run(trigger);
 
-    const startePlugins = (): void => plugins.starte();
+    const startePlugins = (): void => {
+        plugins.starte();
+        // Projekt-Dog Phase 6: was vor dem Neustart liegen blieb, meldet der Melder jetzt (nicht abgewartet, wirft nie). Hier und
+        // nicht beim Aufbau: die Startup-Suite bootet ohne startePlugins und bekommt so keine Lauscher-Laeufe dazwischen.
+        if (projektMelder) void projektMelder.startRunde();
+    };
     const warmPages = (): Promise<void> => kennelListPage.warm();
     // Projekte eines geloeschten Kontos bleiben bewusst stehen: Projektdaten verschwinden nur ueber „Delete project“
     // (ProjektDienst.loeschen), nie nebenbei.

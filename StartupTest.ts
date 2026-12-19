@@ -76,6 +76,7 @@ import { EigeneHandTests } from './test/startup/eigeneHandTests';
 import { LueckeTests } from './test/startup/lueckeTests';
 import { PluginHostTests } from './test/startup/pluginHostTests';
 import { ShellTests } from './test/startup/shellTests';
+import { ProjektLauscherTests } from './test/startup/projektLauscherTests';
 import { ProjektTests, type ProjektTestKontext } from './test/startup/projektTests';
 import { ShellLaufTests } from './test/startup/shellLaufTests';
 import { KennelOrdnerTests } from './test/startup/kennelOrdnerTests';
@@ -520,14 +521,17 @@ export class StartupTest {
                 } else if (!projekte) {
                     console.log('[startup] Projekte uebersprungen: keine Projekt-Ablage in der App-Config');
                 } else {
-                    await new ProjektTests((name, passed, error) => this.addResult(name, passed, error), {
+                    const projektDeps = {
                         nodesStore,
                         kennelsController: kennelsController as KennelController,
                         baseDogsMap,
                         projekte,
-                        toolDepsFor: (handler) =>
+                        toolDepsFor: (handler: KennelRunHandler) =>
                             this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-                    }).run();
+                    };
+                    await new ProjektTests((name, passed, error) => this.addResult(name, passed, error), projektDeps).run();
+                    // Block D (Phase 6): der Aenderungs-Lauscher — Melder mit Uhrwerk, Lauscher-Laeufe als Besitzer.
+                    await new ProjektLauscherTests((name, passed, error) => this.addResult(name, passed, error), projektDeps).run();
                 }
             }
 

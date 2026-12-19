@@ -9,7 +9,10 @@
 // - Verwaltung: jede Rolle rechnet der Dienst je Aufruf (ProjektRollen); Binden braucht die Projektrolle laut Einstellung
 //   UND canMutate am Kopf des Kennels (ohne Super-User-Sonderweg). Projektdaten verschwinden nur ueber `loeschen`.
 // - Nach jeder erfolgreichen Aenderung `beiAenderung(pid)` (fuer den Melder): nach dem Commit, nicht abgewartet,
-//   Fehler geschluckt.
+//   Fehler geschluckt. Nach Loesen, Neu-Binden und Loeschen `vergiss(kennel)` (Ergebnis-Cache, Landing-Kopien).
+// - Im Verlauf nennen Bindungs-Ereignisse nur die Art, nie die Kennel-ID (jeder Leser sieht den Verlauf).
+// - Eine tote exklusive Bindung in einem fremden Projekt blockiert einen Kennel nicht: `binden` entfernt sie und versucht es
+//   noch einmal (toteExklusiveLoesen).
 
 import { randomInt } from 'crypto';
 import {
@@ -30,7 +33,12 @@ import type { PrismaClient } from '@prisma/client';
 import type { IKennelConfig } from '@martinschmieschek/slopdogs-core/runtime';
 import type { ProjektLaufKontext } from '../../api/routes/KennelRunHandler';
 import type { KennelController } from '../../api/KennelController';
-import type { IProjektStore, ProjektKopfZeile, ProjektZugangZeile } from '../../config/projekte/IProjektStore';
+import {
+    EXKLUSIVE_ZUGANG_ARTEN,
+    type IProjektStore,
+    type ProjektKopfZeile,
+    type ProjektZugangZeile,
+} from '../../config/projekte/IProjektStore';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { aclOf, canMutate, canRead, isCommunityOwned, isFrozen, parseList, type AclEntity } from '../../mcp/auth/visibility';
 import { ProjektAnsichten } from './ProjektAnsichten';
@@ -122,6 +130,11 @@ export interface ProjektDienstOptionen {
     uhr?: () => number;
     /** Nach jeder erfolgreichen Aenderung eines Projekts (Melder): nach dem Commit, nicht abgewartet, Fehler geschluckt. */
     beiAenderung?: (pid: string) => void | Promise<void>;
+    /**
+     * Nach Loesen, Neu-Binden und Loeschen: den Ergebnis-Cache (und gemerkte Landing-Kopien) des Kennels vergessen, damit keine
+     * Kopie Projektinhalte nach dem Ende der Bindung weiter zeigt. Fehler werden geschluckt.
+     */
+    vergiss?: (lineageId: string) => void | Promise<void>;
 }
 
 /** Was ein Lauf ueber seine Bindung weiss — frisch gelesen, nur fuer einen Aufruf. */
@@ -150,12 +163,14 @@ export class ProjektDienst implements IPluginProjekte {
     private readonly kennels: ProjektKennelVerzeichnis;
     private readonly uhr: () => number;
     private readonly beiAenderung?: (pid: string) => void | Promise<void>;
+    private readonly vergiss?: (lineageId: string) => void | Promise<void>;
 
     constructor(optionen: ProjektDienstOptionen) {
         this.store = optionen.store;
         this.kennels = optionen.kennels;
         this.uhr = optionen.uhr ?? (() => Date.now());
         this.beiAenderung = optionen.beiAenderung;
+        this.vergiss = optionen.vergiss;
     }
 
     // ================================================================== Lauf (Andockstelle `projekt`)
@@ -247,7 +262,7 @@ export class ProjektDienst implements IPluginProjekte {
         if (anfrage.op === undefined) {
             const lesen = ProjektRegeln.pruefeLesen(tor);
             if (!lesen.ok) return nein(lesen.fehler, lesen.grund);
-            const ansicht = await new ProjektAnsichten(this.store, stand.kopf).zeige(anfrage);
+            const ansicht = await new ProjektAnsichten(this.store, stand.kopf, ctx.nutzerId).zeige(anfrage);
             return ansicht.ok ? { ok: true, projekt: pid, daten: ansicht.daten } : nein(ansicht.fehler, ansicht.grund, ansicht.aktuell);
         }
 
@@ -390,18 +405,23 @@ export class ProjektDienst implements IPluginProjekte {
         if (!kennel.ok) return kennel;
         const lineageId = kennel.wert.lineageId;
         const geburt = await this.store.geburtSichern(lineageId);
-        const ergebnis = await this.store.binde(
-            {
-                pid,
-                kennelId: lineageId,
-                art,
-                geburt,
-                gebundenVon: nutzerId,
-                gebundenAls: zugriff.wert.rolle,
-                arten: arten === null ? null : JSON.stringify(arten),
-            },
-            { art: 'bindung', vonArt: 'nutzer', von: nutzerId, kurz: `Bound ${lineageId} (${art})` },
-        );
+        // Im Verlauf steht keine Kennel-ID (jeder Leser saehe sie): nur die Art.
+        const binde = () =>
+            this.store.binde(
+                {
+                    pid,
+                    kennelId: lineageId,
+                    art,
+                    geburt,
+                    gebundenVon: nutzerId,
+                    gebundenAls: zugriff.wert.rolle,
+                    arten: arten === null ? null : JSON.stringify(arten),
+                },
+                { art: 'bindung', vonArt: 'nutzer', von: nutzerId, kurz: `Kennel bound (${art})` },
+            );
+        let ergebnis = await binde();
+        // Eine tote exklusive Bindung in einem fremden Projekt haelt den Kennel nicht fest: sie faellt, dann ein zweiter Versuch.
+        if (ergebnis === 'vergeben' && (await this.toteExklusiveLoesen(pid, lineageId, nutzerId))) ergebnis = await binde();
         switch (ergebnis) {
             case 'angelegt':
                 break;
@@ -434,9 +454,10 @@ export class ProjektDienst implements IPluginProjekte {
             pid,
             lineageId,
             { geburt, gebundenVon: nutzerId, gebundenAls: zugriff.wert.rolle },
-            { art: 'bindung', vonArt: 'nutzer', von: nutzerId, kurz: `Rebound ${lineageId} (${zugang.art})` },
+            { art: 'bindung', vonArt: 'nutzer', von: nutzerId, kurz: `Kennel rebound (${zugang.art})` },
         );
         if (!neu) return ProjektDienst.fehler('nicht_gefunden', 'This kennel is not bound to the project.');
+        await this.vergessen([lineageId]);
         // Ein neu gebundener Lauscher meldet erst, was ab jetzt geschieht — nicht den Rueckstand der toten Zeit.
         if (zugang.art === 'lauscher') await this.lauscherAbJetzt(pid, lineageId);
         this.melde(pid);
@@ -463,9 +484,10 @@ export class ProjektDienst implements IPluginProjekte {
             art: 'bindung',
             vonArt: 'nutzer',
             von: nutzerId,
-            kurz: `Removed ${lineageId} (${zugang.art})`,
+            kurz: `Kennel unbound (${zugang.art})`,
         });
         if (!geloest) return ProjektDienst.fehler('nicht_gefunden', 'This kennel is not bound to the project.');
+        await this.vergessen([lineageId]);
         this.melde(pid);
         return this.sicht(nutzerId, pid);
     }
@@ -478,7 +500,10 @@ export class ProjektDienst implements IPluginProjekte {
         if (typeof titel !== 'string' || titel.trim() !== kopf.titel) {
             return ProjektDienst.fehler('ungueltig', 'Type the exact title of the project to delete it.');
         }
+        // Die Kennels vor dem Loeschen merken: danach kennt sie niemand mehr.
+        const kennels = zugriff.wert.zugaenge.map((z) => z.kennelId);
         if (!(await this.store.loesche(pid))) return ProjektDienst.nichtGefunden();
+        await this.vergessen(kennels);
         return { ok: true, daten: { geloescht: true } };
     }
 
@@ -530,6 +555,46 @@ export class ProjektDienst implements IPluginProjekte {
     /** canMutate am Kopf ohne Super-User-Sonderweg (eingefroren und gepflegt: nein). */
     private static inDerHand(kennel: ProjektKennelAcl, nutzerId: string): boolean {
         return canMutate({ ...kennel.acl, lineageId: kennel.acl.lineageId ?? kennel.lineageId }, ProjektDienst.ctx(nutzerId));
+    }
+
+    /**
+     * Die exklusive Bindung des Kennels in einem anderen Projekt, wenn sie tot ist (gleiche Pruefung wie ueberall:
+     * ProjektRollen.lebt), entfernen — sonst koennte niemand den Kennel je wieder binden: sein Besitzer sieht das fremde
+     * Projekt nicht und kann sie dort nicht loesen. Das Ereignis im fremden Projekt nennt weder Kennel noch Projekt.
+     * true = eine tote Bindung ist weg (dann lohnt ein zweiter Versuch); eine lebende bleibt.
+     */
+    private async toteExklusiveLoesen(pid: string, lineageId: string, nutzerId: string): Promise<boolean> {
+        const fremd = (await this.store.zugaengeVonKennel(lineageId)).find((z) => z.pid !== pid && EXKLUSIVE_ZUGANG_ARTEN.includes(z.art));
+        if (!fremd) return false;
+        const kopf = await this.store.kopf(fremd.pid);
+        // Ohne Kopf gibt es das Projekt nicht mehr: die Zeile ist ein Rest und zaehlt wie tot.
+        if (kopf) {
+            const stand = await new ProjektRollen(this.kennels, kopf.besitzerId, [fremd]).lebt(fremd);
+            if (stand.lebt) return false;
+        }
+        const geloest = await this.store.loese(fremd.pid, lineageId, {
+            art: 'bindung',
+            vonArt: 'nutzer',
+            von: nutzerId,
+            kurz: `Dead binding removed (${fremd.art})`,
+        });
+        if (!geloest) return false;
+        await this.vergessen([lineageId]);
+        this.melde(fremd.pid);
+        return true;
+    }
+
+    /** Ergebnis-Cache und Landing-Kopien dieser Kennels vergessen; ein Fehler dort aendert nichts am Ergebnis. */
+    private async vergessen(lineageIds: readonly string[]): Promise<void> {
+        const vergiss = this.vergiss;
+        if (!vergiss) return;
+        for (const lineageId of new Set(lineageIds)) {
+            try {
+                await vergiss(lineageId);
+            } catch {
+                // Der Cache ist nur eine Kopie — die Aenderung steht.
+            }
+        }
     }
 
     /** Der Lauscher meldet ab dem heutigen Stand (das Bindungs-Ereignis eingeschlossen). */

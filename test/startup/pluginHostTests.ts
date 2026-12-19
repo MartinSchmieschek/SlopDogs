@@ -10,7 +10,8 @@
  *   - Plugin-Seiten: Typ und CSP setzt der Server; jede Plugin-Anfrage traegt die Quelle (Drossel).
  *   - keys.list blendet reservierte Aliase aus (Nira C7).
  *   - Kein stilles Fehlen (Nira A3): Ausfaelle mit Grund, Warnung, Startzeile und Health.
- *   - core 0.3.10: host.projekte (Verwaltung der Projekte) nur am Host des Plugins `projekt`, kein anderes Plugin bekommt sie.
+ *   - core 0.3.10: host.projekte (Verwaltung der Projekte) nur am Host des Plugins `projekt` aus dem Paket dogs-projekt (Name UND
+ *     Paket), kein anderes Plugin bekommt sie — auch kein gleichnamiges aus einem anderen Paket.
  *   - Gemini-Notbremse (dogs-gemini 0.3.0) ueber den echten Router: Einstellung im Plugin-Speicher, Schreiben nur Sitzung und eigener
  *     Origin (auch ohne beide Koepfe 403), entriegeln nur den eigenen Eimer.
  *
@@ -32,6 +33,7 @@ import { ServerPluginHost } from '../../services/plugins/PluginHost';
 import { PluginRegistry } from '../../services/plugins/PluginRegistry';
 import { PluginSchluesselSperre } from '../../services/plugins/PluginSchluesselSperre';
 import { PluginSpeicher } from '../../services/plugins/PluginSpeicher';
+import { PROJEKT_PAKET } from '../../services/projekte/ProjektDienst';
 import { BaseDogSchluessel } from '../../services/schluessel/BaseDogSchluessel';
 import { ServerVersion } from '../../services/ServerVersion';
 import { SecurityHeaders } from '../../server-app/SecurityHeaders';
@@ -107,8 +109,9 @@ export class PluginHostTests {
             await this.fall('Plugin-Host: Registry reserviert die apiKey-Aliase der Plugin-Pakete, je Plugin ein eigener Host', () =>
                 this.registryFall(),
             );
-            await this.fall('Plugin-Host: host.projekte nur am Host des Plugins projekt, kein anderes Plugin bekommt sie', () =>
-                this.projekteFall(),
+            await this.fall(
+                'Plugin-Host: host.projekte nur am Host des Plugins projekt aus dogs-projekt, kein anderes Plugin (auch kein gleichnamiges)',
+                () => this.projekteFall(),
             );
             await this.fall('Plugin-Host: host.schluessel — nur eigener Alias, nur eigener Nutzer, nie Dog-Identitaet', () =>
                 this.schluesselFall(),
@@ -452,12 +455,12 @@ export class PluginHostTests {
         const projekte = { liste: async () => ({ ok: true, daten: [] }) } as unknown as IPluginProjekte;
         const gesehen = new Map<string, IPluginHost>();
         const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte });
-        const registry = PluginRegistry.ausBaseDogs(
-            [PluginHostTests.mitPlugin(plugin('projekt', gesehen)), PluginHostTests.mitPlugin(plugin('phxp', gesehen))],
-            () => ({ name: '@test/phx-p' }),
-            host,
-            { hostFuer: (p) => host.fuerPlugin(p) },
-        );
+        // Das Plugin `projekt` aus dem Paket dogs-projekt bekommt die Verwaltung; ein anderes Plugin desselben Pakets nicht.
+        const echtes = PluginHostTests.mitPlugin(plugin('projekt', gesehen));
+        const nachbar = PluginHostTests.mitPlugin(plugin('phxp', gesehen));
+        const registry = PluginRegistry.ausBaseDogs([echtes, nachbar], () => ({ name: PROJEKT_PAKET }), host, {
+            hostFuer: (p) => host.fuerPlugin(p),
+        });
         PluginHostTests.erwarte(
             registry.namen.includes('projekt') && registry.namen.includes('phxp'),
             `Plugins: ${registry.namen.join(',')}`,
@@ -465,6 +468,22 @@ export class PluginHostTests {
         PluginHostTests.erwarte(gesehen.get('projekt')?.projekte === projekte, 'Plugin projekt ohne host.projekte');
         PluginHostTests.erwarte(gesehen.get('phxp')?.projekte === undefined, 'anderes Plugin bekommt host.projekte');
         PluginHostTests.erwarte(host.projekte === undefined, 'der allgemeine Host traegt host.projekte');
+
+        // N3: ein Plugin namens `projekt` aus einem anderen Paket bekommt sie nicht — der Name allein reicht nicht.
+        const fremd = new Map<string, IPluginHost>();
+        const fremdRegistry = PluginRegistry.ausBaseDogs(
+            [PluginHostTests.mitPlugin(plugin('projekt', fremd))],
+            () => ({ name: '@test/phx-p' }),
+            host,
+            { hostFuer: (p) => host.fuerPlugin(p) },
+        );
+        PluginHostTests.erwarte(fremdRegistry.namen.includes('projekt'), `fremdes projekt: ${fremdRegistry.namen.join(',')}`);
+        PluginHostTests.erwarte(fremd.get('projekt')?.projekte === undefined, 'Plugin projekt aus fremdem Paket bekommt host.projekte');
+        // Ohne Paket in der Identitaet (fuerPlugin von Hand): auch nicht.
+        PluginHostTests.erwarte(
+            host.fuerPlugin({ name: 'projekt', aliase: new Map() }).projekte === undefined,
+            'Plugin projekt ohne Paket bekommt host.projekte',
+        );
     }
 
     /** Eine Klasse mit `static plugin` — wie ein Base-Dog, der ein Plugin mitbringt. */

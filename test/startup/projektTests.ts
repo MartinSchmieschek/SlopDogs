@@ -9,7 +9,8 @@
  *     Sitzungs-POST schreibt nicht; TTL am Kennel mit ProjektDog abgelehnt; gleicher Body zweimal = zwei Ereignisse.
  *   - Bindungen: mehrere Kennels je Projekt, lesen schreibt nie, tote Bindung (Kennel geloescht, gleiche ID neu angelegt),
  *     deleteVersion aendert nichts, Projekt ohne Bindung bleibt, Rollen-Obergrenzen, Rechte zum Binden, Entzug, ein
- *     Kennel nur einmal exklusiv.
+ *     Kennel nur einmal exklusiv; eine tote exklusive Bindung in einem fremden Projekt blockiert den Kennel nicht (Ex-Editor,
+ *     Neuanlage); Bindungs-Ereignisse ohne Kennel-ID; Loesen und Neu-Binden vergessen die Kopien des Kennels.
  *   - Routen (Plugin `projekt` aus dem Paket): 401, 403 mit Token, Origin null, Liste bis Delete project.
  *
  * Kennels, Dogs und die Projekte der Test-Nutzer raeumt die Suite wieder ab. Die Geburtsstempel (KennelGeburt) ihrer Kennels
@@ -92,6 +93,8 @@ export class ProjektTests {
     private readonly nutzer = [this.O, this.E, this.L, this.F];
     private dienst!: ProjektDienst;
     private readonly meldungen: string[] = [];
+    /** Kennels, deren Kopien (Ergebnis-Cache, Landing) der Dienst vergessen hat. */
+    private readonly vergessen: string[] = [];
     private kennels!: TestKennels;
     private laufHandler!: KennelRunHandler;
     private toolDeps!: ToolDeps;
@@ -112,6 +115,9 @@ export class ProjektTests {
             kennels: this.deps.projekte.kennels,
             beiAenderung: (pid) => {
                 this.meldungen.push(pid);
+            },
+            vergiss: (lineageId) => {
+                this.vergessen.push(lineageId);
             },
         });
         this.laufHandler = this.handler();
@@ -148,6 +154,10 @@ export class ProjektTests {
             );
             await this.fall('Projekte Bindungen: Rollen-Obergrenze, Rechte zum Binden, Entzug, ein Kennel nur einmal', () =>
                 this.rollenFall(),
+            );
+            await this.fall(
+                'Projekte Bindungen: tote exklusive Bindung im fremden Projekt blockiert nicht (Ex-Editor, Neuanlage); Verlauf ohne Kennel-ID',
+                () => this.totExklusivFall(),
             );
             await this.fall(
                 'Projekte Bindungen: Lauscher nur mit Vorgabe des Melders, meldet ab Bindung; fremde Dog-Klassen bekommen nichts',
@@ -469,6 +479,66 @@ export class ProjektTests {
             !ProjektTests.daten(await this.dienst.liste(this.E), 'liste E').some((p) => p.pid === pid),
             'Liste nach Entzug',
         );
+    }
+
+    private async totExklusivFall(): Promise<void> {
+        // Ex-Editor: E bindet den Kennel von O (E ist Editor) an sein eigenes Projekt; solange E das Recht hat, haelt die Bindung.
+        const pe = await this.projekt(this.E, 'Ex-Editor');
+        const k = (await this.kennel('x1', { ownerId: this.O, editors: [this.E] })).id;
+        await this.binde(this.E, pe, k, 'voll');
+        const po = await this.projekt(this.O, 'Zurueckgeholt');
+        const besetzt = await this.dienst.binden(this.O, po, { kennel: k, art: 'voll' });
+        ProjektTests.erwarte(!besetzt.ok && besetzt.fehler === 'konflikt', `lebende Bindung: ${JSON.stringify(besetzt)}`);
+        ProjektTests.erwarte((await this.store.zugaenge(pe)).length === 1, 'lebende Bindung entfernt');
+        // O entzieht E das Recht: Es Bindung ist tot, O bindet seinen Kennel an sein eigenes Projekt.
+        ProjektTests.erwarte((await this.deps.kennelsController.save({ id: k, editors: [] })).ok, 'Editor entziehen');
+        await this.binde(this.O, po, k, 'voll');
+        ProjektTests.erwarte((await this.store.zugaenge(pe)).length === 0, 'tote Bindung im Projekt von E steht noch');
+        const sichtE = ProjektTests.daten(await this.dienst.sicht(this.E, pe), 'sicht E');
+        ProjektTests.erwarte(sichtE.bindungen.length === 0, `Es Projekt zeigt die Bindung: ${JSON.stringify(sichtE.bindungen)}`);
+        const entfernt = await this.letztesEreignis(pe);
+        ProjektTests.erwarte(
+            entfernt.art === 'bindung' && entfernt.kurz === 'Dead binding removed (voll)',
+            `Ereignis im Projekt von E: ${entfernt.art} ${entfernt.kurz}`,
+        );
+        ProjektTests.erwarte(this.vergessen.includes(k), 'Kopien des Kennels nicht vergessen');
+        await this.ok(k, this.O, { op: 'anlegen', art: 'frage', titel: 'zurueck beim Besitzer' });
+        ProjektTests.erwarte((await this.store.kopf(po))!.knotenNr === 1, 'nicht ins Projekt von O geschrieben');
+
+        // Neuanlage: Kennel geloescht, dieselbe ID von F neu angelegt — F bindet sie an sein Projekt.
+        const pn = await this.projekt(this.O, 'Vor der Neuanlage');
+        const kn = (await this.kennel('x2', { ownerId: this.O })).id;
+        await this.binde(this.O, pn, kn, 'voll');
+        ProjektTests.erwarte((await this.deps.kennelsController.delete(kn)).ok, 'Kennel loeschen');
+        await this.kennels.kennel({ id: kn, name: 'neu', dogIds: DOGS, visibility: 'private', ownerId: this.F } as never);
+        const pf = await this.projekt(this.F, 'Nach der Neuanlage');
+        await this.binde(this.F, pf, kn, 'voll');
+        ProjektTests.erwarte((await this.store.zugaenge(pn)).length === 0, 'tote Bindung nach Neuanlage steht noch');
+        await this.ok(kn, this.F, { op: 'anlegen', art: 'frage', titel: 'neuer Besitzer' });
+        ProjektTests.erwarte((await this.store.kopf(pf))!.knotenNr === 1, 'nicht ins Projekt von F geschrieben');
+
+        // Bindungs-Ereignisse nennen nie die Kennel-ID (jeder Leser sieht den Verlauf); Loesen und Neu-Binden vergessen Kopien.
+        this.vergessen.length = 0;
+        ProjektTests.daten(await this.dienst.neuBinden(this.F, pf, kn), 'neu binden');
+        ProjektTests.erwarte(this.vergessen.includes(kn), 'neu binden vergisst die Kopien nicht');
+        this.vergessen.length = 0;
+        ProjektTests.daten(await this.dienst.loesen(this.F, pf, kn), 'loesen');
+        ProjektTests.erwarte(this.vergessen.includes(kn), 'loesen vergisst die Kopien nicht');
+        for (const pid of [pe, po, pn, pf]) {
+            const verlauf = await this.store.ereignisse(pid, { grenze: 50 });
+            const mitId = verlauf.filter((e) => e.art === 'bindung' && (e.kurz.includes(k) || e.kurz.includes(kn)));
+            ProjektTests.erwarte(mitId.length === 0, `Kennel-ID im Verlauf: ${mitId.map((e) => e.kurz).join(' | ')}`);
+        }
+        const arten = (await this.store.ereignisse(pf, { grenze: 50 })).filter((e) => e.art === 'bindung').map((e) => e.kurz);
+        ProjektTests.erwarte(
+            arten.includes('Kennel bound (voll)') && arten.includes('Kennel rebound (voll)') && arten.includes('Kennel unbound (voll)'),
+            `Bindungs-Ereignisse: ${arten.join(' | ')}`,
+        );
+        // Delete project vergisst die Kopien aller Kennels, die noch gebunden waren.
+        this.vergessen.length = 0;
+        const titel = (await this.store.kopf(po))!.titel;
+        ProjektTests.daten(await this.dienst.loeschen(this.O, po, titel), 'Delete project');
+        ProjektTests.erwarte(this.vergessen.includes(k), 'loeschen vergisst die Kopien nicht');
     }
 
     private async lauscherFall(): Promise<void> {

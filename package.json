@@ -50,7 +50,7 @@
     "format:check": "node scripts/format-check.cjs",
     "format:baseline": "node scripts/format-check.cjs --update",
     "test": "npm run typecheck && npm run check:integration-dogs && npm run check:dog-packs && npm run check:env-catalog && npm run check:prisma-schemas && npm run lint:docs && npm run lint && npm run format:check && npm run test:unit",
-    "test:unit": "node -r ts-node/register --test test/unit/heavyRequestLimiterLease.test.ts test/unit/versionsZeit.test.ts test/unit/schalterArgumente.test.ts test/unit/kennelListeProjekt.test.ts test/unit/lineageZuordnung.test.ts test/unit/versionenSchlank.test.ts test/unit/projektStore.test.ts test/unit/projektRegeln.test.ts test/unit/projektRollen.test.ts test/unit/projektUebergaenge.test.ts",
+    "test:unit": "node -r ts-node/register --test test/unit/heavyRequestLimiterLease.test.ts test/unit/versionsZeit.test.ts test/unit/schalterArgumente.test.ts test/unit/kennelListeProjekt.test.ts test/unit/lineageZuordnung.test.ts test/unit/versionenSchlank.test.ts test/unit/projektStore.test.ts test/unit/projektRegeln.test.ts test/unit/projektRollen.test.ts test/unit/projektUebergaenge.test.ts test/unit/projektMelder.test.ts",
     "test:startup": "node scripts/run-startup-tests.cjs",
     "test:mcp:integration": "node mcp/integration/mcp-gateway.integration.cjs",
     "test:mcp:integration:int": "cross-env NODE_ENV=integration node -r ./scripts/load-env.cjs mcp/integration/mcp-gateway.integration.cjs"

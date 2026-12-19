@@ -9,7 +9,8 @@
 //   - fetch: nach aussen ohne Cookies (das globale `fetch`, zur Aufrufzeit gelesen; Tests reichen ihr eigenes).
 //   - core 0.3.9, nur am Host eines Plugins (`fuerPlugin`): speicher/speicherGlobal (PluginSpeicher, Dog-Code kommt nicht
 //     dran) und schluessel (Klartext NUR der eigenen, vom eigenen Paket deklarierten Aliase, nur des Nutzers selbst).
-//   - core 0.3.10, nur am Host des Plugins `projekt`: projekte (Verwaltung der Projekte: anlegen, einstellen, binden, loeschen).
+//   - core 0.3.10, nur am Host des Plugins `projekt` aus dem Paket dogs-projekt (Name UND Paket): projekte (Verwaltung der
+//     Projekte: anlegen, einstellen, binden, loeschen).
 //   - Projekt-Dog Phase 5, nur am Host des Plugins `shell`: shellLauf (Faehigkeit `kennel_lauf`, services/shell/ShellKennelLauf.ts).
 import type {
     IPluginFreigaben,
@@ -35,15 +36,21 @@ import type {
     ShellStartUrteil,
 } from '../shell/ShellKennelAuskunft';
 import type { ShellKennelLauf, ShellLaufAnfrage, ShellLaufErgebnis } from '../shell/ShellKennelLauf';
+import { PROJEKT_PAKET } from '../projekte/ProjektDienst';
 import { PluginSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
 
 /** Was `host.schluessel` vom Key-Store braucht. */
 export type PluginSchluesselQuelle = Pick<KeyStoreService, 'enabled' | 'eigenerFuerDog' | 'decrypt' | 'touch'>;
 
-/** Wem ein Host gehoert (core 0.3.9): Name des Plugins und die Aliase seines Pakets samt Domains. */
+/** Wem ein Host gehoert (core 0.3.9): Name des Plugins, die Aliase seines Pakets samt Domains und das Paket selbst. */
 export interface PluginIdentitaet {
     readonly name: string;
     readonly aliase: ReadonlyMap<string, readonly string[]>;
+    /**
+     * Das npm-Paket, aus dem das Plugin kommt (PluginRegistry: Paket der Klasse). Dienste, die nur einem bestimmten Paket
+     * gehoeren (`projekte`), haengen an Name UND Paket; fehlt es, bekommt das Plugin sie nicht.
+     */
+    readonly paket?: string;
 }
 
 export interface PluginHostOptionen {
@@ -151,7 +158,8 @@ export class ServerPluginHost implements IPluginHost {
             this.schluesselFuerKennel = (kennelId, nutzerId) => auskunft.geminiSchluessel(kennelId, nutzerId);
             this.kennelEigenSicher = (kennelId, nutzerId) => auskunft.geminiEigenSicher(kennelId, nutzerId);
         }
-        if (optionen.projekte && plugin?.name === 'projekt') this.projekte = optionen.projekte;
+        // Nur das Plugin `projekt` aus dem Paket dogs-projekt: ein gleichnamiges Plugin eines anderen Pakets bekommt nichts.
+        if (optionen.projekte && plugin?.name === 'projekt' && plugin.paket === PROJEKT_PAKET) this.projekte = optionen.projekte;
         const shellLauf = optionen.shellLauf;
         if (shellLauf && plugin?.name === 'shell')
             this.shellLauf = (kennelId, nutzerId, anfrage) => shellLauf.lauf(kennelId, nutzerId, anfrage);
@@ -161,7 +169,10 @@ export class ServerPluginHost implements IPluginHost {
 
     /** Der Host fuer genau ein Plugin (core 0.3.9): dieselben Dienste, dazu Speicher und Schluessel nur dieses Plugins. */
     fuerPlugin(plugin: PluginIdentitaet): ServerPluginHost {
-        return new ServerPluginHost({ ...this.optionen, plugin: { name: plugin.name, aliase: new Map(plugin.aliase) } });
+        return new ServerPluginHost({
+            ...this.optionen,
+            plugin: { name: plugin.name, aliase: new Map(plugin.aliase), ...(plugin.paket ? { paket: plugin.paket } : {}) },
+        });
     }
 
     /** Eine echte Nutzer-ID (keine Dog-Identitaet, keine leere), sonst null. */
