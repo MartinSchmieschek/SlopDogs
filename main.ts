@@ -333,6 +333,9 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     const cacheStore: ICacheStore = appConfig.cache(configContext, database);
     const tileCache = appConfig.tiles(configContext, database);
     console.log(`[config] Cache-Speicher: ${cacheStore.name}`);
+    // Projekt-Dog: die Ablage aus der Config (Default: Prisma auf dem Store-Client). Ohne sie: keine Projekte.
+    const projekte = appConfig.projekte?.(configContext, database);
+    console.log(`[config] Projekt-Ablage: ${projekte?.name ?? 'keine'}`);
 
     const nodeEnv = process.env.NODE_ENV || 'development';
     const devUiOrigin = (process.env.DEV_UI_ORIGIN || 'http://localhost:4300').replace(/\/$/, '');
@@ -368,6 +371,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         userPageStore: store,
         channelTickets,
         jsonStorage: jsonStorageService,
+        projekte,
     });
 
     // Spur K: Landing und Kennel-Liste auf den Repo-Stand, wenn `--reseed` oder eine neue SLOPDOGS_RESEED-Marke es

@@ -5,6 +5,7 @@ import path from 'path';
 import { PrismaStore } from '../../store/PrismaStore';
 import type { PrismaClientLease } from '../../store/SharedPrismaClients';
 import type { PrismaClient as CachePrismaClient } from '../../store/generated/prisma-cache-client';
+import type { PrismaClient as StorePrismaClient } from '@prisma/client';
 import type { AppDatabase, ConfigContext } from '../AppConfig';
 
 function createCachePrismaClient(url: string): CachePrismaClient {
@@ -20,6 +21,8 @@ function createCachePrismaClient(url: string): CachePrismaClient {
 export interface PrismaAppDatabase extends AppDatabase {
     /** Der Client der Cache-Datenbank — einmal geliehen (Single-DB) oder einmal eigen, beim ersten Aufruf. */
     cachePrisma(): CachePrismaClient;
+    /** Der Store-Client (geliehen, Besitzer bleibt der Store) — fuer Tabellen nur im Haupt-Schema, z. B. die Projekte. */
+    storePrisma(): StorePrismaClient;
 }
 
 export async function prismaDatabase(ctx: ConfigContext): Promise<PrismaAppDatabase> {
@@ -32,6 +35,7 @@ export async function prismaDatabase(ctx: ConfigContext): Promise<PrismaAppDatab
         store,
         clients,
         cachePrisma: () => (cacheLease ??= clients.lease('cache', () => createCachePrismaClient(ctx.urls.cache()))).client,
+        storePrisma: () => clients.store(),
         describe: () => clients.describe(),
         close: async () => {
             await cacheLease?.release();

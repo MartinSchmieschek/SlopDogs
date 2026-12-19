@@ -7,6 +7,7 @@ import { DbCacheStore } from './cache/DbCacheStore';
 import { RamCacheStore } from './cache/RamCacheStore';
 import { TieredCacheStore } from './cache/TieredCacheStore';
 import { PrismaTileFeatureCache } from '../services/PrismaTileFeatureCache';
+import { PrismaProjektStore } from './projekte/PrismaProjektStore';
 import { allBaseDogClasses, allPacts } from './dogs/deployDogs';
 
 export default defineConfig({
@@ -18,6 +19,7 @@ export default defineConfig({
             new DbCacheStore(db.cachePrisma()),
         ),
     tiles: (_ctx, db) => new PrismaTileFeatureCache(db.cachePrisma()),
+    projekte: (_ctx, db) => new PrismaProjektStore(db.storePrisma()),
     dogs: allBaseDogClasses,
     pacts: allPacts,
     requireKennelCoverage: true,

@@ -65,6 +65,14 @@ export class SharedPrismaClients {
     ) {}
 
     /**
+     * Der Store-Client selbst (geliehen) — fuer Tabellen, die nur im Haupt-Schema stehen (Projekt-Dog). Besitzer bleibt
+     * der PrismaStore: niemand ausser store.disconnect() trennt ihn.
+     */
+    public store(): StorePrismaClient {
+        return this.storeClient;
+    }
+
+    /**
      * Liefert fuer die Teil-Datenbank `kind` den Store-Client (geliehen), wenn sie physisch die
      * Store-Datenbank ist, sonst einen eigenen Client aus `createOwn`. `createOwn` laedt den
      * generierten Teil-Client erst im eigenen Fall — sonst kaeme dessen Engine trotzdem in den Prozess.

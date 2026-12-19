@@ -33,6 +33,7 @@ import { NodesRouteHandler } from '../api/routes/NodesRouteHandler';
 import { ReadmeRouteHandler } from '../api/routes/ReadmeRouteHandler';
 import { StoreCacheHandler, type PrunableTileFeatureCache } from '../services/StoreCacheHandler';
 import type { ICacheStore } from '../config/cache/ICacheStore';
+import type { IProjektStore } from '../config/projekte/IProjektStore';
 import { CacheStoreKennelResultStore } from '../services/kennelCache/KennelResultStore';
 import { withResilientCacheInfra } from '../services/resilientCacheHandler';
 import { createPrismaAuthClient, openPrismaAuthClient } from '../store/createPrismaAuthClient';
@@ -143,6 +144,8 @@ export type CreateHttpApplicationInput = {
     channelTickets?: ChannelTickets;
     /** core 0.3.9: die JSON-Ablage fuer den Plugin-Speicher (`host.speicher`). Ohne: Plugins haben keinen Speicher. */
     jsonStorage?: PluginSpeicherAblage;
+    /** Projekt-Dog: die Ablage aus der App-Config. Ohne: keine Projekte, kein Geburtsstempel beim Anlegen eines Kennels. */
+    projekte?: IProjektStore;
 };
 
 export type CreateHttpApplicationResult = {
@@ -446,6 +449,15 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // P4b: beide Controller melden jede neue Kopfversion an den Referenzindex (Konstruktor-Option).
     const nodesController = new Controller<ISerializedDogConfig>(nodesStore, SerializedDog.name, true, { refIndex: input.refIndex });
     const kennelsController = new KennelController(kennelsStore, { refIndex: input.refIndex });
+    // Projekt-Dog: jede Neuanlage einer Kennel-ID bekommt einen neuen Geburtsstempel — alte Bindungen derselben ID sterben.
+    const projekte = input.projekte;
+    if (projekte) {
+        kennelsController.setLineageGeburt({
+            neu: async (lineageId) => {
+                await projekte.neueGeburt(lineageId);
+            },
+        });
+    }
     registry.register('nodes', nodesController);
     registry.register('kennels', kennelsController);
     // Teil 7 (M2): die IDs der System-Kennels legt niemand an (REST, MCP, Import) — nur der Seed hier drunter. Ohne Plugin leer.

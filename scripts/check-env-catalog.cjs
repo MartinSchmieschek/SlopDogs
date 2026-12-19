@@ -63,6 +63,10 @@ const NOT_CATALOGED = new Map([
         'nur das Entwickler-Skript scripts/test-round3-dogs.ts (lokaler Smoke-Lauf mit eigenem Schluessel); der Server liest es nie',
     ],
     [
+        'PG_TEST_URL',
+        'nur das Pruefskript scripts/test-projekte-postgres.ts (Lauf gegen eine leere Test-Datenbank); der Server liest es nie',
+    ],
+    [
         'SMOKE_COINGECKO_KEY',
         'nur das Entwickler-Skript scripts/test-round3-dogs.ts (lokaler Smoke-Lauf mit eigenem Schluessel); der Server liest es nie',
     ],

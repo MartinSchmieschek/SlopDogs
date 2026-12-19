@@ -1,0 +1,321 @@
+// Die Ablage des Projekt-Dogs (0.13.0): Projekte, Knoten, Ereignisse, Bindungen und Geburtsstempel der Kennels. Reine
+// Ablage — keine Rechte, keine Rollen, keine Uebergangsregeln; die rechnen der Dienst und die Plugin-Routen. Die Ablage
+// sichert nur, was nur sie sichern kann: lueckenlose Nummern je Projekt, bedingtes Schreiben (status + ver) in EINER
+// Transaktion, die Bindungsregeln (eine exklusive Bindung je Kennel, Grenzen je Projekt) und den Lauscher-Merker.
+// Kein Cache: jede Methode fragt die Datenbank. Zeiten nach aussen als ms (number), JSON als String.
+// Die Umsetzung kommt aus der App-Config (`AppConfig.projekte`), Standard: config/projekte/PrismaProjektStore.ts.
+
+/** Bindungsarten; `voll`, `lesen`, `eingang` und `gemini` hat ein Kennel hoechstens einmal ueber alle Projekte. */
+export type ProjektZugangArt = 'voll' | 'lesen' | 'eingang' | 'lauscher' | 'gemini';
+
+/** Die Arten, von denen ein Kennel ueber alle Projekte hoechstens eine Bindung hat. */
+export const EXKLUSIVE_ZUGANG_ARTEN: readonly ProjektZugangArt[] = ['voll', 'lesen', 'eingang', 'gemini'];
+/** Hoechstens so viele Bindungen ohne Lauscher je Projekt. */
+export const MAX_BINDUNGEN_JE_PROJEKT = 20;
+/** Hoechstens so viele Lauscher je Projekt. */
+export const MAX_LAUSCHER_JE_PROJEKT = 5;
+
+export interface ProjektKopfZeile {
+    readonly pid: string;
+    readonly titel: string;
+    readonly besitzerId: string;
+    /** JSON der Einstellung — gelesen und geprueft vom Dienst. */
+    readonly einstellung: string;
+    /** Zuletzt vergebene Knoten-Nummer. */
+    readonly knotenNr: number;
+    /** Zuletzt vergebene Ereignis-Nummer. */
+    readonly ereignisNr: number;
+    readonly angelegtAm: number;
+    readonly geaendertAm: number;
+}
+
+/** Was `anlegen` braucht; Zaehler beginnen bei 0, Zeiten setzt die Ablage. */
+export interface ProjektKopfNeu {
+    readonly pid: string;
+    readonly titel: string;
+    readonly besitzerId: string;
+    readonly einstellung: string;
+}
+
+export interface ProjektKnotenZeile {
+    readonly pid: string;
+    readonly nr: number;
+    readonly elternNr: number | null;
+    readonly art: string;
+    readonly titel: string;
+    readonly kurz: string;
+    /** Langtext — fehlt, wenn ohne Text gelesen wurde. */
+    readonly text?: string;
+    readonly status: string;
+    readonly wartetAuf: string;
+    readonly ver: number;
+    readonly geprueftVer: number | null;
+    readonly freigabeVer: number | null;
+    readonly freigabeVon: string | null;
+    readonly nimmtVon: string | null;
+    readonly nimmtSeit: number | null;
+    readonly vonArt: string;
+    readonly von: string;
+    readonly angelegtAm: number;
+    readonly geaendertAm: number;
+}
+
+/** Die schlanke Sicht fuer Ueberblick und Pfade: ohne Kurz- und Langtext. */
+export type ProjektKnotenSchlank = Pick<ProjektKnotenZeile, 'nr' | 'elternNr' | 'art' | 'status' | 'wartetAuf' | 'titel'>;
+
+export interface ProjektEreignisZeile {
+    readonly pid: string;
+    readonly nr: number;
+    /** 0 = das Projekt selbst (Einstellung, Bindung). */
+    readonly knotenNr: number;
+    readonly art: string;
+    readonly vonArt: string;
+    readonly von: string;
+    readonly am: number;
+    readonly statusVon: string | null;
+    readonly statusNach: string | null;
+    readonly knotenVer: number;
+    readonly kurz: string;
+    /** Langtext — fehlt (undefined), wenn ohne Text gelesen wurde; null = keiner gespeichert. */
+    readonly text?: string | null;
+    /** Nur 'gebaut': JSON [{lineageId, versionId}]. */
+    readonly versionen: string | null;
+    /** wartetAuf des Knotens nach dem Ereignis. */
+    readonly wartetAuf: string;
+}
+
+export interface ProjektZugangZeile {
+    readonly pid: string;
+    readonly kennelId: string;
+    readonly art: ProjektZugangArt;
+    readonly geburt: string;
+    readonly gebundenVon: string;
+    readonly gebundenAls: string;
+    /** Nur lauscher: JSON-Liste der Ereignis-Arten, null = alle. */
+    readonly arten: string | null;
+    readonly gemeldetBis: number;
+    readonly sperreBis: number;
+    readonly fehlerFolge: number;
+    readonly angelegtAm: number;
+}
+
+/** Was `binde` braucht; Lauscher-Merker beginnen bei 0, angelegtAm setzt die Ablage. */
+export interface ProjektZugangNeu {
+    readonly pid: string;
+    readonly kennelId: string;
+    readonly art: ProjektZugangArt;
+    readonly geburt: string;
+    readonly gebundenVon: string;
+    readonly gebundenAls: string;
+    readonly arten?: string | null;
+}
+
+/** Ein faelliger Lauscher: seine Zeile und die letzte Ereignis-Nummer seines Projekts. */
+export interface ProjektLauscherFaellig extends ProjektZugangZeile {
+    readonly ereignisNr: number;
+}
+
+/**
+ * Verweis auf eine Knoten-Nummer in einer Aenderung: eine vorhandene Nummer oder `{ neu: i }` = der i-te neue Knoten
+ * derselben Aenderung (Index in `ProjektAenderung.neu`, ab 0). Die Nummer vergibt die Ablage.
+ */
+export type ProjektNrVerweis = number | { readonly neu: number };
+
+/** Ein neues Ereignis. `am` fehlt → die Zeit der Transaktion. */
+export interface ProjektEreignisNeu {
+    readonly knotenNr: ProjektNrVerweis;
+    readonly art: string;
+    readonly vonArt: string;
+    readonly von: string;
+    readonly am?: number;
+    readonly statusVon?: string | null;
+    readonly statusNach?: string | null;
+    readonly knotenVer?: number;
+    readonly kurz: string;
+    readonly text?: string | null;
+    readonly versionen?: string | null;
+    readonly wartetAuf?: string;
+}
+
+/** Ein neuer Knoten; Nummer vergibt die Ablage. `angelegtAm`/`geaendertAm` fehlen → die Zeit der Transaktion. */
+export interface ProjektKnotenNeu {
+    readonly elternNr: ProjektNrVerweis | null;
+    readonly art: string;
+    readonly titel: string;
+    readonly kurz: string;
+    readonly text: string;
+    readonly status: string;
+    readonly wartetAuf: string;
+    readonly vonArt: string;
+    readonly von: string;
+    readonly geprueftVer?: number | null;
+    readonly freigabeVer?: number | null;
+    readonly freigabeVon?: string | null;
+    readonly nimmtVon?: string | null;
+    readonly nimmtSeit?: number | null;
+    readonly angelegtAm?: number;
+    readonly geaendertAm?: number;
+}
+
+/** Die Felder, die eine Aenderung an einem vorhandenen Knoten setzen darf. `geaendertAm` fehlt → die Zeit der Transaktion. */
+export type ProjektKnotenFelder = Partial<
+    Pick<
+        ProjektKnotenZeile,
+        | 'elternNr'
+        | 'titel'
+        | 'kurz'
+        | 'text'
+        | 'status'
+        | 'wartetAuf'
+        | 'ver'
+        | 'geprueftVer'
+        | 'freigabeVer'
+        | 'freigabeVon'
+        | 'nimmtVon'
+        | 'nimmtSeit'
+        | 'geaendertAm'
+    >
+>;
+
+/**
+ * Bedingtes Schreiben auf einen Knoten: greift nur, wenn `status` und `ver` noch so sind wie gelesen. Trifft es nicht,
+ * rollt die ganze Aenderung zurueck (`konflikt`).
+ */
+export interface ProjektKnotenUpdate {
+    readonly nr: number;
+    readonly erwartet: { readonly status: string; readonly ver: number };
+    readonly setze: ProjektKnotenFelder;
+}
+
+/** Was `plane` liefert: der Wert fuer den Aufrufer und die Schreibvorgaenge. */
+export interface ProjektAenderung<T> {
+    readonly wert: T;
+    readonly knoten?: readonly ProjektKnotenUpdate[];
+    readonly neu?: readonly ProjektKnotenNeu[];
+    readonly ereignisse?: readonly ProjektEreignisNeu[];
+}
+
+/** Fachliche Ablehnung aus `plane` (z. B. `ungueltig`, `keine_rechte`): die Aenderung rollt zurueck. */
+export interface ProjektAbbruch {
+    readonly abbruch: true;
+    readonly fehler: string;
+    readonly grund?: string;
+    readonly aktuell?: unknown;
+}
+
+/** Ergebnis von `aendere`. Bei Erfolg die vergebenen Nummern in der Reihenfolge von `neu` bzw. `ereignisse`. */
+export type ProjektAendernErgebnis<T> =
+    | { readonly ok: true; readonly wert: T; readonly knotenNrs: readonly number[]; readonly ereignisNrs: readonly number[] }
+    | {
+          readonly ok: false;
+          readonly fehler: 'konflikt';
+          readonly konflikt: true;
+          readonly nr: number;
+          readonly aktuell: ProjektKnotenZeile | null;
+      }
+    | { readonly ok: false; readonly fehler: 'nicht_gefunden' }
+    | { readonly ok: false; readonly fehler: string; readonly abbruch: true; readonly grund?: string; readonly aktuell?: unknown };
+
+/** Lesen innerhalb der Transaktion von `aendere` — sieht, was die Transaktion sieht (Kopf ist gesperrt). */
+export interface ProjektTxLeser {
+    /** Der Kopf des Projekts, wie er beim Sperren stand. */
+    readonly kopf: ProjektKopfZeile;
+    knoten(nrs: readonly number[], mitText?: boolean): Promise<ProjektKnotenZeile[]>;
+    /** Direkte Kinder (`elternNr`; null = oberste Ebene), ohne Langtext, nach Nummer. */
+    kinder(elternNr: number | null): Promise<ProjektKnotenZeile[]>;
+    /** Kinder der Art frage mit Status offen. */
+    offeneKindFragen(elternNr: number): Promise<ProjektKnotenZeile[]>;
+    /** Die Vorfahren von `nr`, vom Elternknoten aufwaerts bis zur obersten Ebene, ohne Langtext. */
+    vorfahren(nr: number): Promise<ProjektKnotenZeile[]>;
+}
+
+export type ProjektBindeErgebnis = 'angelegt' | 'vergeben' | 'zu_viele' | 'vorhanden' | 'nicht_gefunden';
+
+export interface IProjektStore {
+    /** Fuer Log und Tests: welche Ablage. */
+    readonly name: string;
+
+    // ---- Kopf
+    kopf(pid: string): Promise<ProjektKopfZeile | null>;
+    koepfeVonBesitzer(besitzerId: string): Promise<ProjektKopfZeile[]>;
+    koepfe(pids: readonly string[]): Promise<ProjektKopfZeile[]>;
+    /** 'vorhanden', wenn die pid schon vergeben ist. */
+    anlegen(kopf: ProjektKopfNeu): Promise<'angelegt' | 'vorhanden'>;
+    /** Titel/Einstellung aendern und ein Ereignis (knotenNr 0) schreiben, in einer Transaktion. false = Projekt fehlt. */
+    aendereKopf(
+        pid: string,
+        felder: { readonly titel?: string; readonly einstellung?: string },
+        ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
+    ): Promise<boolean>;
+    zaehleVonBesitzer(besitzerId: string): Promise<number>;
+
+    // ---- Knoten und Ereignisse lesen
+    schlank(pid: string): Promise<ProjektKnotenSchlank[]>;
+    knoten(pid: string, nrs: readonly number[], mitText: boolean): Promise<ProjektKnotenZeile[]>;
+    /**
+     * Knoten mit `wartetAuf = auf`, ohne Langtext, neueste Aenderung zuerst (`geaendertAm` absteigend, dann `nr`),
+     * hoechstens `grenze`. Fortsetzung: `vorGeaendertAm` (nur aeltere) und `vorNr` = geaendertAm und nr der letzten
+     * Zeile — gleiche Zeitstempel (mehrere Knoten einer Aenderung) gehen an der Seitengrenze sonst verloren. Aufgaben in
+     * `rueckfrage` fehlen — die tragen ihre Fragen (Ansicht `wartet`, sonst stimmte die Grenze nicht).
+     */
+    wartet(pid: string, auf: string, grenze: number, vorGeaendertAm?: number, vorNr?: number): Promise<ProjektKnotenZeile[]>;
+    /** Ereignisse absteigend nach Nummer; `vorNr` = Fortsetzung (nur kleinere Nummern). */
+    ereignisse(
+        pid: string,
+        abfrage: { readonly knotenNrs?: readonly number[]; readonly vorNr?: number; readonly grenze: number; readonly mitText?: boolean },
+    ): Promise<ProjektEreignisZeile[]>;
+    /** Ereignisse mit Nummer > abNr, aufsteigend, ohne Langtext — fuer den Lauscher. */
+    ereignisseAb(pid: string, abNr: number, grenze: number): Promise<ProjektEreignisZeile[]>;
+
+    // ---- Schreiben in einer Transaktion
+    /**
+     * EINE Transaktion: Kopf sperren, `plane` liest im selben tx und liefert bedingte Knoten-Updates, neue Knoten und
+     * Ereignisse; die Ablage vergibt die Nummern lueckenlos und zaehlt den Kopf hoch. Trifft ein bedingtes Update nicht
+     * → Rollback, `konflikt` mit dem aktuellen Knoten. `ProjektAbbruch` aus `plane` → Rollback. Kopf fehlt → `nicht_gefunden`.
+     */
+    aendere<T>(
+        pid: string,
+        plane: (leser: ProjektTxLeser) => Promise<ProjektAenderung<T> | ProjektAbbruch>,
+    ): Promise<ProjektAendernErgebnis<T>>;
+
+    // ---- Bindungen
+    zugaenge(pid: string): Promise<ProjektZugangZeile[]>;
+    zugaengeVonKennel(kennelId: string): Promise<ProjektZugangZeile[]>;
+    zugang(pid: string, kennelId: string): Promise<ProjektZugangZeile | null>;
+    /**
+     * Bindung anlegen (Transaktion): hoechstens eine Bindung voll/lesen/eingang/gemini je Kennel ueber alle Projekte,
+     * je Projekt hoechstens 20 ohne Lauscher und 5 Lauscher, je Projekt und Kennel eine Zeile. Mit `ereignis` (knotenNr 0)
+     * in derselben Transaktion.
+     */
+    binde(zeile: ProjektZugangNeu, ereignis?: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<ProjektBindeErgebnis>;
+    /** Neu binden: geburt, gebundenVon, gebundenAls setzen. false = keine Bindung. */
+    bindeNeu(
+        pid: string,
+        kennelId: string,
+        neu: { readonly geburt: string; readonly gebundenVon: string; readonly gebundenAls: string },
+        ereignis?: Omit<ProjektEreignisNeu, 'knotenNr'>,
+    ): Promise<boolean>;
+    /** Bindung entfernen. false = es gab keine. */
+    loese(pid: string, kennelId: string, ereignis?: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<boolean>;
+
+    // ---- Lauscher-Merker
+    /** Alle Lauscher-Zeilen mit gemeldetBis < ereignisNr ihres Projekts. */
+    lauscherFaellig(): Promise<ProjektLauscherFaellig[]>;
+    /** Meldung beanspruchen: nur wenn gemeldetBis < bisNr und sperreBis < jetzt; true nur fuer genau einen Aufrufer. */
+    beanspruche(pid: string, kennelId: string, bisNr: number, jetzt: number, sperreMs: number): Promise<boolean>;
+    /** Gemeldet bis `bisNr` (nie rueckwaerts), Sperre setzen, fehlerFolge 0. */
+    gemeldet(pid: string, kennelId: string, bisNr: number, sperreBis: number): Promise<void>;
+    /** Meldung gescheitert: Sperre setzen, fehlerFolge + 1 — oder mit `ueberspringenBis` gemeldetBis setzen und fehlerFolge 0. */
+    fehlgeschlagen(pid: string, kennelId: string, sperreBis: number, ueberspringenBis?: number): Promise<void>;
+
+    // ---- Loeschen
+    /** Alle Zeilen der vier Projekt-Tabellen dieser pid, in einer Transaktion. false = es gab keinen Kopf. */
+    loesche(pid: string): Promise<boolean>;
+
+    // ---- Geburtsstempel der Kennels
+    /** Neuer Zufallsstempel fuer eine Lineage (upsert) — bei jeder Neuanlage einer Lineage-ID. */
+    neueGeburt(lineageId: string): Promise<string>;
+    geburtVon(lineageId: string): Promise<string | null>;
+    /** Stempel lesen, fuer Altbestand vorher anlegen (rennsicher). Nie innerhalb einer anderen Transaktion rufen. */
+    geburtSichern(lineageId: string): Promise<string>;
+}

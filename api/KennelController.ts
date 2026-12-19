@@ -152,6 +152,11 @@ export interface IKennelStatsJanitor {
     forgetResults?(lineageId: string): Promise<void>;
 }
 
+/** Projekt-Dog: setzt den Geburtsstempel einer Lineage neu (config/projekte/IProjektStore.neueGeburt). */
+export interface ILineageGeburt {
+    neu(lineageId: string): Promise<void>;
+}
+
 /** Wohin die Crew eines gespeicherten Kennels gemeldet wird (P4b: DogReferenceIndex). */
 export interface IKennelReferenceSink {
     replaceKennelRefs(lineageId: string, ownerId: string | null | undefined, dogIds: unknown): Promise<void>;
@@ -184,6 +189,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
     private ttlGate: IResultCacheTtlGate | null = null;
     private readonly KENNEL_TYPE = 'KennelConfig';
     private statsJanitor: IKennelStatsJanitor | null = null;
+    private lineageGeburt: ILineageGeburt | null = null;
     private readonly refIndex: IKennelReferenceSink | null;
 
     constructor(store: IStore, options: KennelControllerOptions = {}) {
@@ -279,6 +285,14 @@ export class KennelController extends AbstractController<IKennelConfig> {
     }
 
     /**
+     * Projekt-Dog: der Geburtsstempel je Lineage (KennelGeburt). `create` setzt ihn bei jeder Neuanlage einer ID neu;
+     * delete/deleteVersion beruehren ihn nicht. Ohne Haken (Config ohne Projekt-Ablage) entfaellt er.
+     */
+    setLineageGeburt(haken: ILineageGeburt | undefined): void {
+        this.lineageGeburt = haken ?? null;
+    }
+
+    /**
      * Raises a new kennel from the abyss.
      * The user-chosen id (e.g. "my-kennel") becomes the lineageId.
      * A fresh GUID is forged as the version id (first incarnation).
@@ -359,6 +373,19 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 console.log(
                     `[KennelController.create] Erstelle neue Kennel-Config: lineageId=${lineageId}, versionId=${versionId}, visibility=${visibility}, ownerId=${ownerId}`,
                 );
+            }
+
+            // Projekt-Dog: neuer Geburtsstempel VOR dem Speichern, nach aller Pruefung (die ID ist frei). Scheitert er, gibt es
+            // keinen Kennel — fail-closed. Umgekehrt (erst speichern) bliebe bei einem Fehler ein lebender Kennel mit dem Stempel
+            // eines frueher geloeschten derselben ID zurueck, und dessen Bindungen lebten wieder auf. Scheitert dagegen erst das
+            // Speichern, ist nur der Stempel einer ID erneuert, unter der kein Kennel liegt — Bindungen daran waren ohnehin tot.
+            if (this.lineageGeburt) {
+                try {
+                    await this.lineageGeburt.neu(lineageId);
+                } catch (err) {
+                    console.error(`[KennelController.create] Geburtsstempel fuer ${lineageId} nicht gesetzt:`, err);
+                    return { ok: false, error: `Kennel ${lineageId} nicht angelegt: Geburtsstempel konnte nicht gesetzt werden` };
+                }
             }
 
             await this.store.save({
