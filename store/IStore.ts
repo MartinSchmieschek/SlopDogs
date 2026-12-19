@@ -87,7 +87,8 @@ export interface IStore extends IKennelKopfStore {
      * Dieselben Zeilen wie `findByType(type)`, aber nur die neueste Inkarnation je
      * Lineage — reduziert in der Datenbank, nicht im Heap. Fuer Listen-Endpunkte, die
      * ohnehin nur das Neueste zeigen: die ueberholten Versionen muessen dafuer nicht
-     * erst durch den Prozess reisen.
+     * erst durch den Prozess reisen. Der Kopf je Lineage folgt der Dog-Kopfregel (store/DogKopfRegel.ts): eine Lineage,
+     * deren neueste Zeile einen anderen Dog-Typ hat, erscheint hier nicht. `search` filtert die Koepfe, waehlt sie nicht.
      * @param type - The entity type (e.g. SerializedDog.name)
      */
     findLatestByType(type: string, search?: string, lineageIds?: string[]): Promise<Array<any>>;
@@ -97,21 +98,24 @@ export interface IStore extends IKennelKopfStore {
      * fer the past is carrion, and we hunt only what still breathes.
      * If IDs be given, each is resolved: first as a version ID (exact incarnation),
      * then as a lineageId (the latest incarnation of that lineage).
-     * @param type - The entity type (e.g. SerializedDog.name)
+     * @param type - The entity type (e.g. SerializedDog.name); several types share one ranking (Dog-Kopfregel).
      * @param ids - Optional crew list of IDs (version GUIDs or lineageId GUIDs).
      */
-    findLatestVersionsByType(type: string, ids?: string[]): Promise<Array<{ id: string; serializedDogConfig: string }>>;
+    findLatestVersionsByType(type: string | readonly string[], ids?: string[]): Promise<Array<{ id: string; serializedDogConfig: string }>>;
 
     /**
      * Summon all incarnations of a spirit — every branch, every form, newest first by createdAt.
-     * The lineageId binds them all, across branches and time.
+     * The lineageId binds them all, across branches and time. Only rows of the type's kind: both dog types for dogs
+     * (store/DogKopfRegel.ts), otherwise the type itself.
      * @param type - The entity type
      * @param lineageId - The lineage GUID that binds all incarnations
      */
     findAllVersions(
         type: string,
         lineageId: string,
-    ): Promise<Array<{ id: string; version: number; serializedDogConfig: string; parentId?: string | null; createdAt?: Date }>>;
+    ): Promise<
+        Array<{ id: string; type?: string; version: number; serializedDogConfig: string; parentId?: string | null; createdAt?: Date }>
+    >;
 
     /**
      * Summon all incarnations that share a lineage — every branch, every form.
@@ -166,14 +170,14 @@ export interface IStore extends IKennelKopfStore {
      */
     findLatestMetaByType(type: string): Promise<Array<any>>;
 
-    /** Die neueste Version je MimicDog-Lineage, ohne Konfig: id, Lineage, createdAt, ACL, imitates. */
+    /** Die Kopfversion je Lineage, deren Kopf ein MimicDog ist (store/DogKopfRegel.ts), ohne Konfig: id, Lineage, createdAt, ACL, imitates. */
     findMimicHeads(): Promise<MimicHeadRow[]>;
 
     /**
      * Dieselbe Aufloesung wie findLatestVersionsByType(type, ids) — Version-GUID vor Lineage (neuestes createdAt)
      * vor displayName —, aber schmal: ohne tsCode, ohne Kennel-Spalten. Fuer den Fingerabdruck des Ergebnis-Caches.
      */
-    findVersionRefsByType(type: string, ids: string[]): Promise<DogVersionRefRow[]>;
+    findVersionRefsByType(type: string | readonly string[], ids: string[]): Promise<DogVersionRefRow[]>;
 
     /**
      * Freeze or unfreeze one row in place — no new version (P3.5, 8.25). Callers pass the

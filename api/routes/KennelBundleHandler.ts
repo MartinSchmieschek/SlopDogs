@@ -217,6 +217,24 @@ export class KennelBundleHandler {
      *  - SerializedDogs get fresh lineage+version GUIDs; parent refs are remapped.
      *  - Kennel is created as a single fresh version — no history restore.
      */
+    /**
+     * Import ohne Ziel: ist die vorgeschlagene ID schon vergeben (jede Lineage, auch die eines Dogs) oder gesperrt, die
+     * erste freie aus `<id>-copy`, `<id>-copy-2`, … — wie der Vorschlag fuer vergebene Kennel-IDs. Ein ausdrueckliches
+     * Ziel weicht nie aus (dort entscheidet der Aufrufer).
+     */
+    private async freieImportId(vorschlag: string, kennelRows: KennelIdNameListEntry[]): Promise<string> {
+        const frei = async (id: string) =>
+            !isKennelIdTakenInList(id, kennelRows) &&
+            !this.kennelsController.reservierteId(id) &&
+            !(await this.kennelsController.idVergebenAls(id));
+        if (await frei(vorschlag)) return vorschlag;
+        for (let n = 1; n <= 50; n++) {
+            const id = `${vorschlag}-copy${n > 1 ? '-' + n : ''}`;
+            if (await frei(id)) return id;
+        }
+        return `${vorschlag}-${Date.now()}`;
+    }
+
     private async handleImport(req: any, res: any): Promise<void> {
         try {
             if (!req.ctx?.user && !req.ctx?.isSuperUser) {
@@ -265,7 +283,7 @@ export class KennelBundleHandler {
                 kennelName = importTarget.name.trim() || kennelId;
             } else {
                 const s = suggestKennelImportTarget(bundle, kennelRows);
-                kennelId = s.kennelId;
+                kennelId = await this.freieImportId(s.kennelId, kennelRows);
                 kennelName = s.name;
             }
 
@@ -282,14 +300,15 @@ export class KennelBundleHandler {
             }
 
             // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) legt niemand an — vor jedem geschriebenen Dog.
-            if (this.kennelsController.istSystemId(kennelId)) {
+            if (this.kennelsController.reservierteId(kennelId)) {
                 res.status(409).json({
                     error: KennelController.ID_RESERVED,
-                    error_description: `Kennel id ${kennelId} belongs to a system kennel of this server. Choose another id in the import dialog.`,
+                    error_description: `Kennel id ${kennelId} is reserved on this server (system kennel or GUID form). Choose another id in the import dialog.`,
                 });
                 return;
             }
-            if (isKennelIdTakenInList(kennelId, kennelRows)) {
+            // Vor jedem geschriebenen Dog: dieselbe Pruefung wie create (jede bestehende Lineage zaehlt, auch die eines Dogs).
+            if (isKennelIdTakenInList(kennelId, kennelRows) || (await this.kennelsController.idVergebenAls(kennelId))) {
                 res.status(400).json({ error: `Kennel id is already in use: ${kennelId}. Choose a free id in the import dialog.` });
                 return;
             }

@@ -9,7 +9,7 @@
   },
   "api/AbstractController.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 28
+      "count": 26
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 2
@@ -154,7 +154,7 @@
   },
   "mcp/tools/nodes.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 27
+      "count": 26
     }
   },
   "mcp/tools/snapshots.ts": {

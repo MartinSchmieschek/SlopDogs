@@ -19,6 +19,7 @@ import {
     SYSTEM_OWNED_MESSAGE,
     VISIBILITIES,
 } from '../auth/visibility';
+import { AbstractController } from '../../api/AbstractController';
 import { canMutateNode } from '../auth/permissions';
 import { LandingKennels } from '../auth/landingKennels';
 import type { AuthCtx } from '../auth/middleware';
@@ -456,7 +457,7 @@ export function getNodeTools(): ToolDef[] {
         {
             name: 'save_node',
             description:
-                'Saves a new version of a Breed (SerializedDog). The owner or an editor can save (referencing a dog in your kennel grants no edit right); not while frozen; a dog without owner (seeded or released, it belongs to the system) only a maintainer — "system_owned", copy it instead. Changing visibility (public | run-only | private) needs the owner. Pass id (lineageId or version GUID), tsCode (or tsCodeBase64) and updated parents. For Mimics, also pass serializedDogConfig with the imitates field intact. Pass "visibility" to flip public/private. Pass `basisVersion` (the version GUID you read) to save only if nobody saved a newer version meanwhile — otherwise you get "version_conflict" with the current version GUID and nothing changes. Provide EITHER tsCode (raw string) OR tsCodeBase64 (utf8 base64) — the base64 form avoids JSON-escape hell.',
+                'Saves a new version of a Breed (SerializedDog). The owner or an editor can save (referencing a dog in your kennel grants no edit right); not while frozen; a dog without owner (seeded or released, it belongs to the system) only a maintainer — "system_owned", copy it instead. Changing visibility (public | run-only | private) needs the owner. Pass id (lineageId or version GUID), tsCode (or tsCodeBase64) and updated parents. A save stays in the lineage of the dog it saves: a lineageId in serializedDogConfig must be the lineage of that dog, else "lineage_refused" — when you start from the config of another dog, drop its id and lineageId. For Mimics, also pass serializedDogConfig with the imitates field intact. Pass "visibility" to flip public/private. Pass `basisVersion` (the version GUID you read) to save only if nobody saved a newer version meanwhile — otherwise you get "version_conflict" with the current version GUID and nothing changes. Provide EITHER tsCode (raw string) OR tsCodeBase64 (utf8 base64) — the base64 form avoids JSON-escape hell.',
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -530,10 +531,14 @@ export function getNodeTools(): ToolDef[] {
                     const pruefung = checkSerializedDogCode(theRun);
                     if (!pruefung.ok) return fail('tsCode laesst sich nicht uebersetzen: ' + pruefung.message);
                 }
-                const existingConfig = (args.serializedDogConfig as Record<string, any>) ?? {};
+                // Rechte aendern sich nie ueber die Konfig (wie PUT und POST /save): Besitzer, Listen und frozen nur ueber die
+                // ACL-Werkzeuge, die Sichtbarkeit nur ueber `visibility` oben (Besitzer-Pruefung).
+                const existingConfig: Record<string, unknown> = { ...((args.serializedDogConfig as Record<string, unknown>) ?? {}) };
+                for (const feld of ['ownerId', 'visibility', 'editors', 'viewers', 'runners', 'frozen']) delete existingConfig[feld];
                 const input = {
                     ...existingConfig,
-                    id,
+                    // Gespeichert wird genau der gepruefte Dog (seine Versions-GUID oder Lineage, nie ein Name).
+                    id: AbstractController.gepruefteRef(id, existing.data),
                     theRun,
                     parentsRequired: Array.isArray(args.parentsRequired) ? args.parentsRequired : (existingConfig.parentsRequired ?? []),
                     parentsOptional: Array.isArray(args.parentsOptional) ? args.parentsOptional : (existingConfig.parentsOptional ?? []),
@@ -558,7 +563,7 @@ export function getNodeTools(): ToolDef[] {
         {
             name: 'delete_node',
             description:
-                "Deletes a Breed (SerializedDog / MimicDog). A lineageId deletes the whole dog — every version; a version GUID deletes exactly that one version (an older one becomes the head). The owner or an editor can delete; not while frozen; a dog without owner only a maintainer ('system_owned'). Irreversible. Kennels that still reference the dog keep the reference and fail to run it — check get_node `usage` first and confirm with the user. When the last version goes, the dog's references and run stats go with it. Hunters (base:*) are code, not stored — they cannot be deleted.",
+                "Deletes a Breed (SerializedDog / MimicDog). A lineageId deletes the whole dog — every version; a version GUID deletes exactly that one version (an older one becomes the head and keeps the dog's current rights). The owner or an editor can delete; not while frozen; a dog without owner only a maintainer ('system_owned'). Irreversible. Kennels that still reference the dog keep the reference and fail to run it — check get_node `usage` first and confirm with the user. When the last version goes, the dog's references and run stats go with it. Hunters (base:*) are code, not stored — they cannot be deleted.",
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -578,7 +583,7 @@ export function getNodeTools(): ToolDef[] {
                     if (!canRead(existing.data as any, ctx)) return fail(`Node ${id} not found`);
                     return fail(nodeMutationRefusal(existing.data, id, ctx));
                 }
-                const outcome = await deps.nodesController.deleteRef(id);
+                const outcome = await deps.nodesController.deleteRef(AbstractController.gepruefteRef(id, existing.data));
                 if (!outcome.ok)
                     return fail(
                         outcome.code === 'not_found'
@@ -606,7 +611,7 @@ export function getNodeTools(): ToolDef[] {
                 const head = await deps.nodesController.getById(id);
                 if (!head.ok || !head.data) return fail(`Node ${id} not found`);
                 if (!canRead(head.data as any, ctx)) return fail(`Node ${id} not found`);
-                const versions = await deps.nodesController.getVersions(id);
+                const versions = await deps.nodesController.getVersions(AbstractController.gepruefteRef(id, head.data));
                 return ok(versions);
             },
         },

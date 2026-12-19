@@ -2,7 +2,7 @@
 // granular kennel-detail accessors (defaultBody, defaultQuery, task, layout, versions).
 // Each respects the visibility/ownership rules; super-user (dev mode) bypasses.
 
-import { KennelController } from '../../api/KennelController';
+import { AbstractController } from '../../api/AbstractController';
 import { KennelListe } from '../../services/KennelListe';
 import {
     accessOf,
@@ -674,7 +674,7 @@ export function getKennelTools(): ToolDef[] {
                 const head = await deps.kennelsController.getById(id);
                 if (!head.ok || !head.data) return fail(`Kennel ${id} not found`);
                 if (!canRead(head.data as any, ctx)) return fail(`Kennel ${id} not found`);
-                const versions = await deps.kennelsController.getVersions(id);
+                const versions = await deps.kennelsController.getVersions(AbstractController.gepruefteRef(id, head.data));
                 return ok(
                     versions.map((v) => ({
                         id: v.id,
@@ -849,9 +849,8 @@ export function getKennelTools(): ToolDef[] {
                 if (!canMutate(null, ctx)) return fail('Login required to build kennels');
                 if (landingRefusesCreate(args.id, ctx)) return fail(LANDING_LOCKED);
                 // Teil 7 (M2): die ID eines System-Kennels legt niemand an — vor dem ersten neuen Dog, ohne Rollback.
-                if (typeof args.id === 'string' && deps.kennelsController.istSystemId(args.id.trim())) {
-                    return fail(KennelController.systemIdAbgelehnt(args.id.trim()).error ?? 'id_reserved');
-                }
+                const reserviert = typeof args.id === 'string' ? deps.kennelsController.reservierteId(args.id.trim()) : null;
+                if (reserviert) return fail(reserviert.error ?? 'id_reserved');
                 return await buildKennel(args, ctx, deps);
             },
         },
@@ -954,6 +953,8 @@ export function getKennelTools(): ToolDef[] {
                 delete rest.kennelOrdnerVon;
                 delete rest.besitzBestaetigtVon;
                 delete rest.anlegerId;
+                // Rechte aendern sich nur ueber die ACL-Werkzeuge (wie PUT /api/kennels): kein Besitzer, keine Listen, kein frozen.
+                for (const feld of ['ownerId', 'editors', 'viewers', 'runners', 'frozen']) delete rest[feld];
                 const besitzer = (existing.data as { ownerId?: string | null }).ownerId ?? null;
                 const selbst = ctx?.user?.id ?? null;
                 // B1: speichert der Besitzer, nimmt er den Kennel an; speichert jemand anders, erlischt die Annahme.
