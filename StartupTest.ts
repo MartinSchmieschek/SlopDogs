@@ -141,6 +141,26 @@ export class StartupTest {
     private readonly testCallCounter = new KennelCallCounter(StartupTest.NO_STATS_STORE, { flushIntervalMs: 0 });
 
     /**
+     * Gezielte Bloecke: `STARTUP_NUR` (Komma-Liste von Blocknamen, z. B. `STARTUP_NUR=projekte,shell`) laesst nur den
+     * Minimum-Satz und die genannten Bloecke laufen; ohne die Variable laeuft alles. Die Namen stehen an den Bloecken
+     * in runAllTests (`this.nur('…')`); die Projekt-Bloecke heissen `projekte`.
+     */
+    private readonly nurBloecke: ReadonlySet<string> | null = StartupTest.nurBloeckeAus(process.env.STARTUP_NUR);
+
+    private static nurBloeckeAus(wert: string | undefined): ReadonlySet<string> | null {
+        const namen = (wert ?? '')
+            .split(',')
+            .map((n) => n.trim())
+            .filter(Boolean);
+        return namen.length > 0 ? new Set(namen) : null;
+    }
+
+    /** Laeuft der Block `name`? Ohne STARTUP_NUR immer. */
+    private nur(name: string): boolean {
+        return this.nurBloecke === null || this.nurBloecke.has(name);
+    }
+
+    /**
      * Fuehrt die Startup-Suite aus (PLAN-DOG-PAKETE P0.1): zuerst den Minimum-Satz im Server, dann die
      * Paket-Kandidaten (`test/startup/packageCandidates.ts`), danach das Aufraeumen der Testdaten.
      * Wirft nicht, wenn ein Test scheitert — das Ergebnis traegt es; `npm run test:startup` macht daraus den Exit-Code.
@@ -185,6 +205,8 @@ export class StartupTest {
             this.testLocalModeBootGuard();
             this.testLocalNetworkBoundary(app);
             await this.testKennelHardening(nodesStore, kennelsStore);
+            // Ende des Minimum-Satzes. Ab hier laeuft jeder Block nur, wenn `nur(name)` ihn zulaesst (STARTUP_NUR).
+            if (this.nurBloecke) console.log(`[startup] STARTUP_NUR: Minimum-Satz + ${[...this.nurBloecke].join(', ')}`);
             // Vertrauensweg gepflegter Kennels: ohne Sandbox nur die Kopfversion, eine gepflegte ID legt nur ein Maintainer an.
             const trustRunHandler = new KennelRunHandler({
                 kennelsController: kennelsController as KennelController,
@@ -192,15 +214,23 @@ export class StartupTest {
                 baseDogsMap,
                 callCounter: this.testCallCounter,
             });
-            await new KennelTrustTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                runHandler: trustRunHandler,
-                baseDogsMap,
-                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, trustRunHandler),
-            }).run();
+            if (this.nur('vertrauen')) {
+                await new KennelTrustTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    runHandler: trustRunHandler,
+                    baseDogsMap,
+                    toolDeps: this.toolDeps(
+                        nodesStore,
+                        kennelsStore,
+                        nodesController,
+                        kennelsController as KennelController,
+                        trustRunHandler,
+                    ),
+                }).run();
+            }
             // Ergebnis-Cache P1: Cache-Klassen eigener Dogs (Syntaxbaum), Base-Dogs (cacheClass/Ausweichtabelle) und Kennels.
             const cacheRunHandler = new KennelRunHandler({
                 kennelsController: kennelsController as KennelController,
@@ -208,50 +238,74 @@ export class StartupTest {
                 baseDogsMap,
                 callCounter: this.testCallCounter,
             });
-            await new KennelCacheClassTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsController: kennelsController as KennelController,
-                runHandler: cacheRunHandler,
-                baseDogsMap,
-                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, cacheRunHandler),
-            }).run();
+            if (this.nur('cacheKlassen')) {
+                await new KennelCacheClassTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsController: kennelsController as KennelController,
+                    runHandler: cacheRunHandler,
+                    baseDogsMap,
+                    toolDeps: this.toolDeps(
+                        nodesStore,
+                        kennelsStore,
+                        nodesController,
+                        kennelsController as KennelController,
+                        cacheRunHandler,
+                    ),
+                }).run();
+            }
             // Ergebnis-Cache P2: resultCacheTtl — Form, Klasse, neue Version, nur der Besitzer (MCP, REST).
-            await new KennelResultCacheTtlTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                runHandler: cacheRunHandler,
-                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, cacheRunHandler),
-            }).run();
+            if (this.nur('cacheTtl')) {
+                await new KennelResultCacheTtlTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    runHandler: cacheRunHandler,
+                    toolDeps: this.toolDeps(
+                        nodesStore,
+                        kennelsStore,
+                        nodesController,
+                        kennelsController as KennelController,
+                        cacheRunHandler,
+                    ),
+                }).run();
+            }
             // Ergebnis-Cache P3: Treffer ohne Lauf, Fingerabdruck, Scopes, Tor, Schleusen, Statistik.
-            await new KennelResultCacheTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                resultStore,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('ergebnisCache')) {
+                await new KennelResultCacheTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    resultStore,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
             // Spur K: /kennels sofort — gemerkte Ausgabe beim Start, stale-while-revalidate; Hash des Codes ohne Server-Stand,
             // der Fingerabdruck der Seite nimmt ihn dazu. Eigene Kennel-ID: der echte Dauer-Eintrag bleibt unberuehrt.
-            await new KennelListPageTests((name, passed, error) => this.addResult(name, passed, error), {
-                cacheStore,
-                cacheClasses: cacheRunHandler.cacheClasses,
-                nodesStore,
-                baseDogsMap,
-            }).run();
+            if (this.nur('listenSeite')) {
+                await new KennelListPageTests((name, passed, error) => this.addResult(name, passed, error), {
+                    cacheStore,
+                    cacheClasses: cacheRunHandler.cacheClasses,
+                    nodesStore,
+                    baseDogsMap,
+                }).run();
+            }
             // App-Config: Vertrag jedes Cache-Speichers (RAM, zwei Stufen, Speicher der Config), Handler, Config-Lader.
-            await new CacheStoreTests((name, passed, error) => this.addResult(name, passed, error), cacheStore).run();
+            if (this.nur('cacheSpeicher')) {
+                await new CacheStoreTests((name, passed, error) => this.addResult(name, passed, error), cacheStore).run();
+            }
             // Spur K: Seed-Kennels nur wenn fehlend, Loeschen mit Nutzungspruefung, Reset = Loeschen + Neustart.
-            await new SeededKennelTests(
-                (name, passed, error) => this.addResult(name, passed, error),
-                nodesStore,
-                kennelsStore,
-                nodesController,
-                kennelsController as KennelController,
-                baseDogsMap,
-            ).run();
+            if (this.nur('seeds')) {
+                await new SeededKennelTests(
+                    (name, passed, error) => this.addResult(name, passed, error),
+                    nodesStore,
+                    kennelsStore,
+                    nodesController,
+                    kennelsController as KennelController,
+                    baseDogsMap,
+                ).run();
+            }
             // Kein Community-Edit: ohne Besitzer aendert nur ein Maintainer — REST, MCP, release_ownership, Auto-Mimic.
             const systemRunHandler = new KennelRunHandler({
                 kennelsController: kennelsController as KennelController,
@@ -259,13 +313,21 @@ export class StartupTest {
                 baseDogsMap,
                 callCounter: this.testCallCounter,
             });
-            await new SystemOwnedTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, systemRunHandler),
-            }).run();
+            if (this.nur('systemOwned')) {
+                await new SystemOwnedTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    toolDeps: this.toolDeps(
+                        nodesStore,
+                        kennelsStore,
+                        nodesController,
+                        kennelsController as KennelController,
+                        systemRunHandler,
+                    ),
+                }).run();
+            }
             // Eigene Seiten je Nutzer: Umleitung von / und /kennels, Kopfzeilen, REST, MCP, Aufraeumen beim Kennel-Delete.
             const pagesRunHandler = new KennelRunHandler({
                 kennelsController: kennelsController as KennelController,
@@ -273,173 +335,225 @@ export class StartupTest {
                 baseDogsMap,
                 callCounter: this.testCallCounter,
             });
-            await new MyPagesTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsController: kennelsController as KennelController,
-                runHandler: pagesRunHandler,
-                userPageStore,
-                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, pagesRunHandler),
-                app,
-            }).run();
-            // Nutzerabhaengige API der Kennel-Liste: angemeldet private no-cache + Vary, anonym kurz (UserApiCache).
-            await new UserApiCacheTests((name, passed, error) => this.addResult(name, passed, error)).run(app);
-
-            // Kennel-Liste per Datenbank: alt = neu (REST, MCP, Landing), Rechte in SQL, Kopf-Pflege und Backfill.
-            await new KennelListeTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler, prisma) =>
-                    this.toolDeps(
+            if (this.nur('meineSeiten')) {
+                await new MyPagesTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsController: kennelsController as KennelController,
+                    runHandler: pagesRunHandler,
+                    userPageStore,
+                    toolDeps: this.toolDeps(
                         nodesStore,
                         kennelsStore,
                         nodesController,
                         kennelsController as KennelController,
-                        handler,
-                        prisma ?? null,
+                        pagesRunHandler,
                     ),
-            }).run();
+                    app,
+                }).run();
+            }
+            // Nutzerabhaengige API der Kennel-Liste: angemeldet private no-cache + Vary, anonym kurz (UserApiCache).
+            if (this.nur('userApiCache')) {
+                await new UserApiCacheTests((name, passed, error) => this.addResult(name, passed, error)).run(app);
+            }
+
+            // Kennel-Liste per Datenbank: alt = neu (REST, MCP, Landing), Rechte in SQL, Kopf-Pflege und Backfill.
+            if (this.nur('kennelListe')) {
+                await new KennelListeTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler, prisma) =>
+                        this.toolDeps(
+                            nodesStore,
+                            kennelsStore,
+                            nodesController,
+                            kennelsController as KennelController,
+                            handler,
+                            prisma ?? null,
+                        ),
+                }).run();
+            }
 
             // Kennel-Ausgabe: welche Art der Lead liefert (html, lobby, markdown, json) — Erkennung, Schreibzugriffe, Liste, Filter, MCP.
-            await new KennelAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('ausgabe')) {
+                await new KennelAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Projekte (Stufe 0): Feld projekt, Filter mit Rechten, Export/Import, basisVersion an update_kennel und save_node.
-            await new KennelProjektTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('kennelProjekt')) {
+                await new KennelProjektTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Lineage-Zuordnung: Speichern bleibt in der Lineage des Dogs, Kennel-IDs nie auf Dog-Lineages, Dog-Kopfregel mit MimicDog.
-            await new LineageZuordnungTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('lineage')) {
+                await new LineageZuordnungTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // 0.12.0 Versionen schlank: Baum ohne Inhalt, Brief je Version, Rechte vom Kopf, Rueckfall ohne KennelKopf.
-            await new VersionenSchlankTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('versionen')) {
+                await new VersionenSchlankTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Anmeldung als Baustein: Katalog, Verbinden (Google-Attrappe), Verbindungsobjekt, Kennel-Lauf, Ergebnis-Cache, Trennen.
-            await new AnmeldungTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('anmeldung')) {
+                await new AnmeldungTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Teil 6: Base-Dogs deklarieren ihre Schluessel — mehrere je Alias, Nutzung, Besucher-Limit, Aufloesung im Lauf, kein Klartext.
-            await new SchluesselTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('schluessel')) {
+                await new SchluesselTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Teil 7.9: Schreiben im Kennel-Lauf (Stufe an der Verbindung, Freigabe am Kennel, Tageslimit, Tueren, Log).
-            await new SchreibenTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('schreiben')) {
+                await new SchreibenTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // B1: eigene Hand — Dogs mit fremden Editoren und uebertragene Kennels/Dogs laufen nie mit Verbindung oder Ablage.
-            await new EigeneHandTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore,
-                nodesController,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('eigeneHand')) {
+                await new EigeneHandTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore,
+                    nodesController,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Teil 8 Punkt 1: luecke — Regel des Laufs vor dem Zustand der Verbindung, fuer Lesen und Ablage.
-            await new LueckeTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-            }).run();
+            if (this.nur('luecke')) {
+                await new LueckeTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                }).run();
+            }
 
             // core 0.3.9: Plugin-Speicher, jsonStore-Sperre, eigener Host je Plugin, host.schluessel, Policy-Fix keys.fetch und
             // Base-Dog-Schluessel, Plugin-Seiten mit Server-CSP.
-            await new PluginHostTests((name, passed, error) => this.addResult(name, passed, error), app).run();
+            if (this.nur('pluginHost')) {
+                await new PluginHostTests((name, passed, error) => this.addResult(name, passed, error), app).run();
+            }
 
             // Kennel-Shell-Prototyp: Feld shellFaehigkeiten, MCP-Pruefung, Shell-Route, Gemini-Key je Kennel (eigener, Besitzer, Limit, anonym).
-            await new ShellTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                baseDogsMap,
-                kennelsController: kennelsController as KennelController,
-                toolDeps: this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, trustRunHandler),
-            }).run();
+            if (this.nur('shell')) {
+                await new ShellTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    baseDogsMap,
+                    kennelsController: kennelsController as KennelController,
+                    toolDeps: this.toolDeps(
+                        nodesStore,
+                        kennelsStore,
+                        nodesController,
+                        kennelsController as KennelController,
+                        trustRunHandler,
+                    ),
+                }).run();
+            }
 
             // Teil 5 + Teil 8 Punkt 4: Kennel-Ordner-Verbindung fuer die Haende, Zaehlen gegen den Besitzer, /k/datei.
-            await new KennelOrdnerTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('kennelOrdner')) {
+                await new KennelOrdnerTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Teil 8 Punkt 4: Datei-Grenzen ueber REST, MCP und den Zaehler.
-            await new GrenzenTests((name, passed, error) => this.addResult(name, passed, error)).run();
+            if (this.nur('grenzen')) {
+                await new GrenzenTests((name, passed, error) => this.addResult(name, passed, error)).run();
+            }
 
             // Teil 7: Kennels liefern Dateien aus (Typ-Positivliste, Bereiche, ETag, kein Ergebnis-Cache, Swagger, rohe Query).
-            await new DateiAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-                toolDepsFor: (handler) =>
-                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
-            }).run();
+            if (this.nur('dateiAusgabe')) {
+                await new DateiAusgabeTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                    toolDepsFor: (handler) =>
+                        this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                }).run();
+            }
 
             // Dateien ueber das Plugin aus dogs-drive (Teil 3, 4, 7.8): Upload-Weg, REST, MCP, /k/datei, /f/ ohne Sonderweg, Lauf liest nur.
-            await new DateienTests((name, passed, error) => this.addResult(name, passed, error), {
-                nodesStore,
-                kennelsStore,
-                kennelsController: kennelsController as KennelController,
-                baseDogsMap,
-            }).run();
+            if (this.nur('dateien')) {
+                await new DateienTests((name, passed, error) => this.addResult(name, passed, error), {
+                    nodesStore,
+                    kennelsStore,
+                    kennelsController: kennelsController as KennelController,
+                    baseDogsMap,
+                }).run();
+            }
 
             // Die Config entscheidet ueber die Base-Dogs: ein Server ohne dogs-drive (Kindprozess) hat keine Dateifunktion.
-            await new OhneDriveTests((name, passed, error) => this.addResult(name, passed, error), baseDogsMap).run();
+            if (this.nur('ohneDrive')) {
+                await new OhneDriveTests((name, passed, error) => this.addResult(name, passed, error), baseDogsMap).run();
+            }
 
             // Block 2 — Paket-Kandidaten: wandern in P4 als Paket-Tests nach slopdogs-core bzw. slopdogs-base-dogs.
-            await new PackageCandidateTests((name, passed, error) => this.addResult(name, passed, error)).run(baseDogsMap);
+            if (this.nur('pakete')) {
+                await new PackageCandidateTests((name, passed, error) => this.addResult(name, passed, error)).run(baseDogsMap);
+            }
         } finally {
             // Cleanup: Lösche alle erstellten Test-Daten
             await this.cleanupTestData(nodesStore, kennelsStore, nodesController, kennelsController);
