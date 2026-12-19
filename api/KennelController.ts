@@ -281,6 +281,11 @@ export class KennelController extends AbstractController<IKennelConfig> {
         this.ttlGate = gate;
     }
 
+    /** Der gesetzte Klassifizierer — damit Tests ihn nach dem Tausch wiederherstellen statt ihn abzuschalten. */
+    resultCacheTtlGate(): IResultCacheTtlGate | null {
+        return this.ttlGate;
+    }
+
     /**
      * Die TTL einer Eingabe: Form pruefen, dann — nur wenn sie Ergebnisse cachen soll — gegen die Klasse der Crew.
      * Liefert die TTL oder die Ablehnung als Controller-Antwort.
