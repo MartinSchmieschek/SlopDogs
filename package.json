@@ -1,6 +1,6 @@
 {
   "name": "slopdogs",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "SlopDogs — dogs hunt data: Kennels, Waves, Serialized TypeScript in the void. Express, Angular, Prisma.",
   "main": "main.ts",
   "repository": {
@@ -50,7 +50,7 @@
     "format:check": "node scripts/format-check.cjs",
     "format:baseline": "node scripts/format-check.cjs --update",
     "test": "npm run typecheck && npm run check:integration-dogs && npm run check:dog-packs && npm run check:env-catalog && npm run check:prisma-schemas && npm run lint:docs && npm run lint && npm run format:check && npm run test:unit",
-    "test:unit": "node -r ts-node/register --test test/unit/heavyRequestLimiterLease.test.ts test/unit/versionsZeit.test.ts test/unit/schalterArgumente.test.ts test/unit/kennelListeProjekt.test.ts test/unit/lineageZuordnung.test.ts test/unit/versionenSchlank.test.ts test/unit/projektStore.test.ts",
+    "test:unit": "node -r ts-node/register --test test/unit/heavyRequestLimiterLease.test.ts test/unit/versionsZeit.test.ts test/unit/schalterArgumente.test.ts test/unit/kennelListeProjekt.test.ts test/unit/lineageZuordnung.test.ts test/unit/versionenSchlank.test.ts test/unit/projektStore.test.ts test/unit/projektRegeln.test.ts test/unit/projektRollen.test.ts test/unit/projektUebergaenge.test.ts",
     "test:startup": "node scripts/run-startup-tests.cjs",
     "test:mcp:integration": "node mcp/integration/mcp-gateway.integration.cjs",
     "test:mcp:integration:int": "cross-env NODE_ENV=integration node -r ./scripts/load-env.cjs mcp/integration/mcp-gateway.integration.cjs"
@@ -59,7 +59,7 @@
   "license": "MIT",
   "private": true,
   "dependencies": {
-    "@martinschmieschek/slopdogs-core": "https://github.com/MartinSchmieschek/slopdogs-core/releases/download/v0.3.9/martinschmieschek-slopdogs-core-0.3.9.tgz",
+    "@martinschmieschek/slopdogs-core": "https://github.com/MartinSchmieschek/slopdogs-core/releases/download/v0.3.10/martinschmieschek-slopdogs-core-0.3.10.tgz",
     "@martinschmieschek/slopdogs-dogs-air-quality": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-air-quality%400.4.0/martinschmieschek-slopdogs-dogs-air-quality-0.4.0.tgz",
     "@martinschmieschek/slopdogs-dogs-animals-random": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-animals-random%400.3.0/martinschmieschek-slopdogs-dogs-animals-random-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-astronomy": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-astronomy%400.4.0/martinschmieschek-slopdogs-dogs-astronomy-0.4.0.tgz",
@@ -92,6 +92,7 @@
     "@martinschmieschek/slopdogs-dogs-open-library": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-open-library%400.3.0/martinschmieschek-slopdogs-dogs-open-library-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-phenology": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-phenology%400.3.0/martinschmieschek-slopdogs-dogs-phenology-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-pop-culture": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-pop-culture%400.3.0/martinschmieschek-slopdogs-dogs-pop-culture-0.3.0.tgz",
+    "@martinschmieschek/slopdogs-dogs-projekt": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-projekt%400.1.0/martinschmieschek-slopdogs-dogs-projekt-0.1.0.tgz",
     "@martinschmieschek/slopdogs-dogs-public-transport": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-public-transport%400.3.0/martinschmieschek-slopdogs-dogs-public-transport-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-quiz": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-quiz%400.3.0/martinschmieschek-slopdogs-dogs-quiz-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-rain-radar": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-rain-radar%400.4.0/martinschmieschek-slopdogs-dogs-rain-radar-0.4.0.tgz",

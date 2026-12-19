@@ -1157,7 +1157,12 @@ export function getKennelTools(): ToolDef[] {
                         authCtxToCapabilityCtx(ctx),
                         vmTimeoutMs,
                         { source: 'mcp-run' },
-                        { rohQuery: deps.kennelRunHandler.rohQueryFuer(config, args.query as Record<string, unknown> | undefined) },
+                        {
+                            rohQuery: deps.kennelRunHandler.rohQueryFuer(config, args.query as Record<string, unknown> | undefined),
+                            // Projekt-Dog: Weg `mcp`; der Body kommt vom Aufrufer nur mit `args.body` (sonst defaultBody).
+                            weg: 'mcp',
+                            anfrageBody: args.body !== undefined,
+                        },
                     );
                     const lead = LeadOutcome.of(waves, config.dogIds?.[0]);
                     // Dieselbe Regel wie /k/ und /execute: Lineage-Adresse, Standard-Eingabe, ein Wert — ohne auf die Datenbank zu warten.
@@ -1251,7 +1256,8 @@ export function getKennelTools(): ToolDef[] {
                         authCtxToCapabilityCtx(ctx),
                         vmTimeoutMs,
                         { source: 'mcp-execute' },
-                        { rohQuery },
+                        // Projekt-Dog: Weg `mcp`; der Body kommt vom Aufrufer nur mit `args.body` (sonst defaultBody).
+                        { rohQuery, weg: 'mcp', anfrageBody: args.body !== undefined },
                     );
                     if (ticket) await ticket.settle(waves, dogIds[0]);
                     // Derselbe Ausgang wie GET /k/<id> (LeadOutcome): ok -> Ergebnis; empty -> null (kein Fehler);

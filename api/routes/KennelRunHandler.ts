@@ -21,6 +21,8 @@ import {
     publicKennelPath,
     type IAblageAnbieter,
     type IFreigabenAnbieter,
+    type IProjektLaufAnbieter,
+    type ProjektWeg,
 } from '@martinschmieschek/slopdogs-core/runtime';
 import { FIXED_TOP_LEVEL } from './spaRouteConstants';
 import { API_ROUTE, LEGACY_ROUTE, PUBLIC_ROUTE } from './routeTable';
@@ -178,10 +180,48 @@ export interface AblageLaufKontext {
     laufEnde: AbortSignal;
 }
 
-/** Die Andockstelle (Teil 7): je Lauf ein Anbieter fuer Freigaben und einer fuer die Ablage, oder null. */
+/**
+ * Was ein Projekt-Anbieter fuer einen Lauf erfaehrt (Projekt-Dog, core 0.3.10). Gebaut erst, wenn ein Dog `kontext.projekt()`
+ * (oder `projektLuecke()`) ruft — dann sind alle Dogs des Laufs geladen und `eigeneDogs`/`besitzerDogs` sind endgueltig; einmal
+ * je Lauf. Welche Dog-Klasse ein Projekt bekommt (Paket der Klasse), prueft die Erweiterung selbst an der Anfrage.
+ */
+export interface ProjektLaufKontext {
+    /** Die Lineage des laufenden Kennels (stabil ueber Versionen) — daran haengt die Bindung. */
+    kennelId: string;
+    /** Die Version, die laeuft (Kopf oder `?version=`/Versions-GUID/Zweig). */
+    versionId: string;
+    /**
+     * Der Ausfuehrende (echte Nutzer-ID), sonst null (anonym). Auch bei einem Super-User seine echte ID: der Dienst rechnet
+     * ohne Sonderrolle (`superUser` steht daneben, er bekommt nie P1).
+     */
+    nutzerId: string | null;
+    /** Laeuft der Lauf mit Super-User-Kontext? */
+    superUser: boolean;
+    /** Der Weg des Laufs (KennelLaufOptionen.weg); null, wenn der Aufrufer keinen gesetzt hat — dann nur Ansichten (K1). */
+    weg: ProjektWeg | null;
+    /** Kam der Body vom Aufrufer (KennelLaufOptionen.anfrageBody === true)? Sonst nur Ansichten (`kein_anfrage_body`). */
+    anfrageBody: boolean;
+    /** Nur Melder (weg `lauscher`): das Projekt, das er meldet (KennelLaufOptionen.projekt); sonst null. Nie aus Body/Query. */
+    projektVorgabe: string | null;
+    /** Nur Shell-Lauf (weg `shell`): der Kennel, dessen Shell den Lauf angestossen hat; sonst null. */
+    shellKennel: string | null;
+    /** DogRunPolicy.verbindungenErlaubt: Kennel in der Hand des Ausfuehrenden, keine fremden Dogs, bestaetigt (P1). */
+    eigeneDogs: boolean;
+    /** Warum `eigeneDogs` false ist (DogRunPolicy.verbindungsLueckeGrund: fremder_kennel, fremde_dogs, nicht_bestaetigt), sonst null. */
+    eigeneDogsLuecke: string | null;
+    /** DogRunPolicy.besitzerDogs: alle Nicht-Base-Dogs des Laufs gehoeren dem Kennel-Besitzer (P2, P3). */
+    besitzerDogs: boolean;
+    /** Laeuft die Kopfversion der Lineage? Geschrieben wird nur dort; scheitert die Abfrage: nein. */
+    kopfVersion: boolean;
+    /** Endet mit dem Lauf: ein danach noch gehaltenes Projekt soll nicht mehr schreiben. */
+    laufEnde: AbortSignal;
+}
+
+/** Die Andockstelle (Teil 7): je Lauf ein Anbieter fuer Freigaben, einer fuer die Ablage und einer fuer Projekte, oder null. */
 export interface KennelLaufErweiterungen {
     freigaben?(ctx: FreigabenLaufKontext): IFreigabenAnbieter | null;
     ablage?(ctx: AblageLaufKontext): IAblageAnbieter | null;
+    projekt?(ctx: ProjektLaufKontext): IProjektLaufAnbieter | null;
 }
 
 /** Wie ein Lauf ausserhalb der Quelle laeuft (Teil 7). */
@@ -196,6 +236,21 @@ export interface KennelLaufOptionen {
      * verwirft jede Datei gleich nach dem Lauf (Strom abgebrochen, Quelle freigegeben) — in Waves und JSON steht nur die Sicht.
      */
     dateiAusliefern?: boolean;
+    /**
+     * Projekt-Dog: auf welchem Weg der Lauf kam — gesetzt vom Eingang, nie aus dem Body. /k/, /execute und /run: aus dem
+     * Request-Kontext (wegVon); MCP run_kennel/execute_kennel: `mcp`; Shell-Lauf: `shell`; Melder: `lauscher`; Landing:
+     * `anonym`. Snapshot, Swagger und Build setzen nichts. Fehlt er (oder ist `anfrageBody` nicht true): nur Ansichten.
+     */
+    weg?: ProjektWeg;
+    /**
+     * Projekt-Dog: kam der Body vom Aufrufer (nicht `defaultBody`)? POST /k/ und POST /execute|/run mit nicht leerem Body,
+     * MCP mit `args.body`, Shell-Lauf mit Body, Melder immer. GET/HEAD /k/ und Landing: false.
+     */
+    anfrageBody?: boolean;
+    /** Nur der Melder (Lauscher-Lauf): das Projekt, das er meldet. Sonst nie gesetzt. */
+    projekt?: string;
+    /** Nur der Shell-Lauf: der Kennel, dessen Shell den Lauf anstoesst. Sonst nie gesetzt. */
+    shellKennel?: string;
 }
 
 /** Die Auskunft ueber den Ergebnis-Cache: TTL, Klasse und fuer den Besitzer Herabstufung und Hinweis. */
@@ -212,6 +267,8 @@ interface LeadRunPlan {
     /** Die rohe Query fuer `kontext.rohParameter` (rohQueryVon). */
     rohQuery: Record<string, string>;
     body: unknown;
+    /** Projekt-Dog: `body` kam vom Aufrufer (KennelLaufOptionen.anfrageBody) — nie true, wenn `defaultBody` laeuft. */
+    anfrageBody: boolean;
     source: KennelCallSource;
     pot: 'public' | 'heavy';
     /** HEAD /k/ auf einen Kennel mit Datei-Lead: laeuft wie GET, ohne Rumpf. */
@@ -409,6 +466,29 @@ export class KennelRunHandler {
     }
 
     /**
+     * Projekt-Dog: der Weg eines HTTP-Laufs aus dem Request-Kontext. Bearer (OAuth-Token und Personal-Token, beide ueber
+     * tryResolveBearerUser) → `bearer`; jeder andere Nutzer (Cookie-Sitzung, lokaler Modus) → `sitzung` (schreibt nie unter
+     * P1); ohne Nutzer (auch der Super-User der Entwicklung) → `anonym`.
+     */
+    static wegVon(ctx: AuthCtx | undefined): ProjektWeg {
+        if (!ctx?.user) return 'anonym';
+        return ctx.via === 'bearer' ? 'bearer' : 'sitzung';
+    }
+
+    /**
+     * Projekt-Dog: hat der Aufrufer einen Body geschickt, der nicht leer ist? Express 5 (body-parser 2) laesst `req.body`
+     * ohne lesbaren Body undefined; ein leerer JSON- oder Formular-Body wird `{}`. Beides zaehlt nicht — dann laeuft (bzw.
+     * liegt) kein Body des Aufrufers vor, nur Ansichten.
+     */
+    static anfrageBodyVon(body: unknown): boolean {
+        if (body === undefined || body === null) return false;
+        if (typeof body === 'string') return body.length > 0;
+        if (Array.isArray(body)) return body.length > 0;
+        if (typeof body === 'object') return Object.keys(body).length > 0;
+        return true;
+    }
+
+    /**
      * Register run, execute, and public kennel routes (Pfade aus der Routentabelle).
      * HEAD steht VOR GET: ohne eigene Route beantwortet Express HEAD ueber den GET-Handler —
      * und liesse den Kennel laufen. Die Alt-Weiche `/:name` kommt zuletzt.
@@ -518,6 +598,9 @@ export class KennelRunHandler {
         try {
             const waves = await this.runKennel(config, merged, config.defaultBody, undefined, undefined, attribution, {
                 rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, query),
+                // Projekt-Dog: anonym mit defaultBody — nur Ansichten.
+                weg: 'anonym',
+                anfrageBody: false,
             });
             if (ticket) await ticket.settle(waves, leadRef);
             const outcome = LeadOutcome.of(waves, leadRef);
@@ -646,6 +729,8 @@ export class KennelRunHandler {
                         beiFreigabe: (besitzerId) => freigabeBesitzer.add(besitzerId),
                     }) ?? null,
                 ablage: this.ablageFuerLauf(config, lineageId, ausfuehrender, policy, laufEnde.signal),
+                // Projekt-Dog (core 0.3.10): Andockstelle `projekt` mit Weg und Herkunft des Bodys aus den Lauf-Optionen.
+                projekt: this.projektFuerLauf(config, lineageId, capabilityCtx, policy, lauf, laufEnde.signal),
                 beiPersoenlich: (grund) => keyRun.notePersonalUse(grund),
                 // core 0.3.9: dieselbe Regel wie fuer Verbindungen, ohne Art — fuer Plugin-Dogs, die im Namen des
                 // Ausfuehrenden handeln (Telegram senden/lesen). Erst nach dem Fuellen gefragt.
@@ -787,6 +872,63 @@ export class KennelRunHandler {
                 const { ctx, anbieter } = await holen();
                 if (!anbieter) return ablageRegelLuecke(ctx);
                 return anbieter.luecke ? anbieter.luecke(anfrage) : null;
+            },
+        };
+    }
+
+    /**
+     * Das Projekt eines Laufs (Projekt-Dog, core 0.3.10) ueber die Andockstelle — nach dem Muster ablageFuerLauf: der Kontext
+     * entsteht erst beim ersten `projekt()`/`luecke()` eines Dogs (dann sind alle Dogs geladen und die Regel des Laufs ist
+     * endgueltig), einmal je Lauf, samt Kopf-Pruefung. Nach dem Laufende antwortet er nicht mehr (null). Weg, Herkunft des
+     * Bodys, Melder-Projekt und Shell-Kennel kommen nur aus den Lauf-Optionen des Eingangs; fehlen sie, gibt es nur Ansichten.
+     * Welche Dog-Klasse ein Projekt bekommt, prueft die Erweiterung an der Anfrage (`klasse`).
+     */
+    private projektFuerLauf(
+        config: IKennelConfig,
+        lineageId: string,
+        capabilityCtx: VmGlobalCapabilityContext | undefined,
+        policy: DogRunPolicy,
+        lauf: KennelLaufOptionen | undefined,
+        laufEnde: AbortSignal,
+    ): IProjektLaufAnbieter | null {
+        const erweiterungen = this.deps.laufErweiterungen;
+        if (!erweiterungen?.projekt) return null;
+        const superUser = !!capabilityCtx?.isSuperUser;
+        // Die echte ID auch beim Super-User: der Dienst rechnet ohne Sonderrolle.
+        const nutzerId = KennelRunHandler.ausfuehrenderNutzer(capabilityCtx ? { ...capabilityCtx, isSuperUser: false } : undefined);
+        let entschieden: Promise<IProjektLaufAnbieter | null> | null = null;
+        const holen = () => {
+            entschieden ??= (async () => {
+                const ctx: ProjektLaufKontext = {
+                    kennelId: lineageId,
+                    versionId: config.id,
+                    nutzerId,
+                    superUser,
+                    weg: lauf?.weg ?? null,
+                    anfrageBody: lauf?.anfrageBody === true,
+                    projektVorgabe: lauf?.projekt ?? null,
+                    shellKennel: lauf?.shellKennel ?? null,
+                    eigeneDogs: policy.verbindungenErlaubt(),
+                    eigeneDogsLuecke: policy.verbindungsLueckeGrund(),
+                    besitzerDogs: policy.besitzerDogs(),
+                    // Ein Schreib-Tor: scheitert die Abfrage, ist es nicht die Kopfversion.
+                    kopfVersion: await this.deps.kennelsController.isHeadVersion(config).catch(() => false),
+                    laufEnde,
+                };
+                return erweiterungen.projekt?.(ctx) ?? null;
+            })();
+            return entschieden;
+        };
+        return {
+            projekt: async (anfrage) => {
+                if (laufEnde.aborted) return null;
+                const anbieter = await holen();
+                return anbieter && !laufEnde.aborted ? anbieter.projekt(anfrage) : null;
+            },
+            luecke: async (anfrage) => {
+                if (laufEnde.aborted) return null;
+                const anbieter = await holen();
+                return anbieter?.luecke && !laufEnde.aborted ? anbieter.luecke(anfrage) : null;
             },
         };
     }
@@ -1159,7 +1301,13 @@ export class KennelRunHandler {
                     this.toCapabilityCtx(req.ctx),
                     undefined,
                     { source: plan.source },
-                    { rohQuery: plan.rohQuery, dateiAusliefern: ausliefern },
+                    {
+                        rohQuery: plan.rohQuery,
+                        dateiAusliefern: ausliefern,
+                        // Projekt-Dog: Weg aus dem Request-Kontext, Herkunft des Bodys vom Eingang.
+                        weg: KennelRunHandler.wegVon(req.ctx),
+                        anfrageBody: plan.anfrageBody,
+                    },
                 );
             } catch (err) {
                 // Punkt 7: kein Dog bereit, und der Kennel nennt Base-Dogs, die diese Config nicht hat — die fehlen, nicht der
@@ -1634,7 +1782,12 @@ export class KennelRunHandler {
                     this.toCapabilityCtx(req.ctx),
                     undefined,
                     { source: 'api-run' },
-                    { rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query) },
+                    {
+                        rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
+                        // Projekt-Dog: nur ein nicht leerer POST-Body zaehlt als Body des Aufrufers.
+                        weg: KennelRunHandler.wegVon(req.ctx),
+                        anfrageBody: req.method === 'POST' && KennelRunHandler.anfrageBodyVon(req.body),
+                    },
                 );
                 const lead = LeadOutcome.of(waves, config.dogIds?.[0]);
                 if (access === 'run') {
@@ -1696,6 +1849,7 @@ export class KennelRunHandler {
                 query: queryData,
                 rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
                 body,
+                anfrageBody: req.method === 'POST' && KennelRunHandler.anfrageBodyVon(req.body),
                 source: 'api-execute',
                 pot: 'heavy',
             });
@@ -1853,6 +2007,7 @@ export class KennelRunHandler {
                     query: this.mergeQueryParams(config.defaultQuery, req.query),
                     rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
                     body: config.defaultBody,
+                    anfrageBody: false,
                     source: 'public',
                     pot: 'public',
                     head: true,
@@ -1909,6 +2064,7 @@ export class KennelRunHandler {
                 query: queryData,
                 rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
                 body: config.defaultBody,
+                anfrageBody: false,
                 source: 'public',
                 pot: 'public',
             });
@@ -1950,6 +2106,8 @@ export class KennelRunHandler {
                 query: queryData,
                 rohQuery: KennelRunHandler.rohQueryVon(config.defaultQuery, req.query),
                 body: bodyData,
+                // Projekt-Dog: nur ein gesetzter, nicht leerer Body des Aufrufers (sonst laeuft defaultBody bzw. `{}`).
+                anfrageBody: KennelRunHandler.anfrageBodyVon(req.body),
                 source: 'public',
                 pot: 'public',
             });
