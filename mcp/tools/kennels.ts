@@ -67,7 +67,7 @@ import { RESULT_CACHE_INFINITE, ResultCacheTtl } from '../../services/kennelCach
 import { DogReuseAdvisor, type BuiltDog, type ReuseCandidate, type ReuseHint } from '../../services/DogReuseAdvisor';
 import { BesucherSchreibenSchalter } from '../../services/schreiben/BesucherSchreibenSchalter';
 import { KennelOrdnerSchalter } from '../../services/schreiben/KennelOrdnerSchalter';
-import { SHELL_FAEHIGKEITEN, ShellFaehigkeiten } from '../../services/shell/ShellFaehigkeiten';
+import { SHELL_FAEHIGKEITEN, SHELL_LAUF_ZIELE_MAX, ShellFaehigkeiten, ShellLaufZiele } from '../../services/shell/ShellFaehigkeiten';
 import { KENNEL_PROJEKT_HELP, KennelProjekt } from '../../services/KennelProjekt';
 
 /** Status notebook — see mcp/skill.md § Spuren & Rechtfertigung */
@@ -141,7 +141,27 @@ const SHELL_FAEHIGKEITEN_FIELD = {
             'Menu capabilities: bewertbar = the shell menu shows the average stars to everybody, stars (not on an own kennel) and favourite to signed-in visitors. ' +
             'anmeldung = the menu shows sign-in or account; the page may ask { typ: "shell:anmeldung" } -> { angemeldet: true|false } (never who) and ' +
             'open a sign-in card with shell:anfrage { faehigkeit: "anmeldung" }. Neither unlocks a browser function. See the KennelShell base dog guidance for the protocol. ' +
+            'kennel_lauf = the page may let the shell run one of the kennels in shellLaufZiele with the session of its visitor (POST /api/shell/lauf; the answer is the lead result of that kennel); only the kennel owner may add kennel_lauf. ' +
             'On update_kennel, the array replaces the stored one; [] clears it.',
+    },
+};
+
+/**
+ * Ziel-Kennels fuer die Shell-Faehigkeit `kennel_lauf` (services/shell/ShellFaehigkeiten, ShellLaufZiele): nur create_kennel und
+ * update_kennel; nur der Besitzer setzt sie, nur mit eigenen Kennels.
+ */
+const SHELL_LAUF_ZIELE_FIELD = {
+    shellLaufZiele: {
+        type: 'array',
+        items: { type: 'string' },
+        maxItems: SHELL_LAUF_ZIELE_MAX,
+        description:
+            `Target kennels for the shell capability kennel_lauf: at most ${SHELL_LAUF_ZIELE_MAX} kennel ids (lineageId or version GUID; stored as the lineageId). ` +
+            'The page of this kennel may let the shell run exactly these kennels (always their newest version) with the session of the visitor who opened it — ' +
+            'the visitor must run this kennel as his own (owner, or editor of a kennel of base dogs only, confirmed, no dogs of other authors) and may run the target. ' +
+            'A run through the shell writes into a project only over a binding of kind gemini (vonArt gemini). ' +
+            'Only the kennel owner may set or change the list, and only with kennels the owner owns; an editor sending a different list is refused. ' +
+            'Needs kennel_lauf in shellFaehigkeiten to have any effect. On update_kennel the array replaces the stored one; [] clears it; omitted = unchanged.',
     },
 };
 
@@ -435,6 +455,7 @@ function kennelHeader(k: any, ctx: AuthCtx, ausgabe: KennelAusgabeArt | null) {
         hasEdges: Array.isArray(k.edges) && k.edges.length > 0,
         resultCacheTtl: ResultCacheTtl.fromValue(k.resultCacheTtl).value,
         shellFaehigkeiten: ShellFaehigkeiten.vonKennel(k),
+        shellLaufZiele: ShellLaufZiele.vonKennel(k),
         frozen: isFrozen(k),
         // B1: hat der Besitzer den Kennel als eigenen angenommen? Sonst keine Verbindung, keine Ablage (update_kennel besitzBestaetigen).
         besitzBestaetigt: BesitzBestaetigung.bestaetigt(k),
@@ -724,6 +745,7 @@ export function getKennelTools(): ToolDef[] {
                     visibility: { type: 'string', enum: [...VISIBILITIES] },
                     ...RESULT_CACHE_TTL_FIELD,
                     ...SHELL_FAEHIGKEITEN_FIELD,
+                    ...SHELL_LAUF_ZIELE_FIELD,
                     ...PROJEKT_FIELD,
                     ...KENNEL_TRACE_FIELDS,
                 },
@@ -754,6 +776,7 @@ export function getKennelTools(): ToolDef[] {
                     spuren: spurenReport(d?.task, d?.nodes, d?.dogIds),
                     resultCacheTtl: ResultCacheTtl.fromValue(d?.resultCacheTtl).value,
                     shellFaehigkeiten: ShellFaehigkeiten.vonKennel(d),
+                    shellLaufZiele: ShellLaufZiele.vonKennel(d),
                     projekt: KennelProjekt.vonKennel(d),
                     ...(await cacheClassOf(d, ctx, deps)),
                 });
@@ -924,6 +947,7 @@ export function getKennelTools(): ToolDef[] {
                     },
                     ...RESULT_CACHE_TTL_FIELD,
                     ...SHELL_FAEHIGKEITEN_FIELD,
+                    ...SHELL_LAUF_ZIELE_FIELD,
                     ...PROJEKT_FIELD,
                     ...BASIS_VERSION_FIELD,
                     ...KENNEL_TRACE_FIELDS,
@@ -1061,6 +1085,7 @@ export function getKennelTools(): ToolDef[] {
                     spuren: spurenReport(d?.task, d?.nodes, d?.dogIds),
                     resultCacheTtl: ResultCacheTtl.fromValue(d?.resultCacheTtl).value,
                     shellFaehigkeiten: ShellFaehigkeiten.vonKennel(d),
+                    shellLaufZiele: ShellLaufZiele.vonKennel(d),
                     projekt: KennelProjekt.vonKennel(d),
                     besucherSchreiben: !!d?.ownerId && d?.besucherSchreibenVon === d?.ownerId,
                     kennelOrdnerLesen: !!d?.ownerId && d?.kennelOrdnerVon === d?.ownerId,

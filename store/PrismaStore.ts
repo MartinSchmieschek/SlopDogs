@@ -152,6 +152,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         if (d.emoji !== undefined) updateData.emoji = d.emoji;
         if (d.task !== undefined) updateData.task = d.task;
         if (d.shellFaehigkeiten !== undefined) updateData.shellFaehigkeiten = d.shellFaehigkeiten;
+        if (d.shellLaufZiele !== undefined) updateData.shellLaufZiele = d.shellLaufZiele;
         if (d.projekt !== undefined) updateData.projekt = d.projekt;
         if (d.nodes !== undefined) {
             updateData.nodes = typeof d.nodes === 'string' ? d.nodes : JSON.stringify(d.nodes);
@@ -268,6 +269,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 emoji: row.emoji,
                 task: row.task,
                 shellFaehigkeiten: row.shellFaehigkeiten ?? null,
+                shellLaufZiele: row.shellLaufZiele ?? null,
                 projekt: row.projekt ?? null,
                 nodes: row.nodes,
                 edges: row.edges,
@@ -728,6 +730,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 emoji: r.emoji,
                 task: r.task,
                 shellFaehigkeiten: r.shellFaehigkeiten ?? null,
+                shellLaufZiele: r.shellLaufZiele ?? null,
                 projekt: r.projekt ?? null,
                 nodes: r.nodes,
                 edges: r.edges,
@@ -982,6 +985,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
             emoji: r.emoji ?? null,
             task: r.task ?? null,
             shellFaehigkeiten: r.shellFaehigkeiten ?? null,
+            shellLaufZiele: r.shellLaufZiele ?? null,
             projekt: r.projekt ?? null,
             nodes: r.nodes ?? null,
             edges: r.edges ?? null,
@@ -1045,6 +1049,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                     emoji: r.emoji ?? null,
                     task: r.task ?? null,
                     shellFaehigkeiten: r.shellFaehigkeiten ?? null,
+                    shellLaufZiele: r.shellLaufZiele ?? null,
                     projekt: r.projekt ?? null,
                     nodes: r.nodes ?? null,
                     edges: r.edges ?? null,

@@ -102,6 +102,7 @@ import { DateiFreigaben, type DateiFreigabePrisma } from '../services/dateien/Da
 import { ServerPluginHost } from '../services/plugins/PluginHost';
 import { ShellSeitenAnbieter } from '../services/shell/ShellSeitenAnbieter';
 import { ShellKennelAuskunft, type ShellKennelAnsicht } from '../services/shell/ShellKennelAuskunft';
+import { ShellKennelLauf } from '../services/shell/ShellKennelLauf';
 import { PluginSchluesselSperre } from '../services/plugins/PluginSchluesselSperre';
 import type { PluginSpeicherAblage } from '../services/plugins/PluginSpeicher';
 import { PluginRegistry } from '../services/plugins/PluginRegistry';
@@ -392,8 +393,12 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             ? `[projekte] Projekt-Dog an: Ablage ${projekte!.name}, Plugin projekt und Lauf-Andockstelle fuer ${PROJEKT_PAKET}`
             : '[projekte] Projekt-Dog aus: keine Projekt-Ablage in der App-Config (keine /api/projekt-Verwaltung, kein Projekt im Lauf)',
     );
+    // Projekt-Dog Phase 5: Laeufe fuer die Shell-Faehigkeit `kennel_lauf` (nur der Host des Plugins `shell`). Lauf-Handler und
+    // Zulassung entstehen erst weiter unten und werden dort verbunden; bis dahin antwortet der Dienst 503.
+    const shellLauf = new ShellKennelLauf();
     const pluginHost = new ServerPluginHost({
         shellAuskunft,
+        shellLauf,
         // Nur das Plugin `projekt` bekommt die Verwaltung (host.projekte).
         ...(projektDienst ? { projekte: projektDienst } : {}),
         google: googleVerbindungen,
@@ -675,6 +680,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         ausgabe: new KennelAusgabeMerker(kennelsStore),
     });
     eigeneHandLuecke = (config, nutzerId) => kennelRunHandler.eigeneHandLuecke(config, nutzerId);
+    shellLauf.verbinde(kennelRunHandler, runGates);
     // Teil 7: die Freigabe-Tabelle im Lauf — nur fuer Dog-Klassen aus einem Paket, das ein registriertes Plugin stellt.
     // Teil 7.9: Schreiben im Lauf — die Ablage des (ersten) Plugins, das eine stellt. Stufe, Freigabe am Kennel,
     // Tageslimit und Log prueft das Tor; schreiben duerfen nur Dog-Klassen aus dem Paket dieses Plugins.

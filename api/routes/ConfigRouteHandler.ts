@@ -214,6 +214,11 @@ export class ConfigRouteHandler {
             res.status(500).json({ error: Controller.SAVE_FAILED, error_description: result.error });
             return;
         }
+        // Ziele fuer `kennel_lauf` setzt nur der Besitzer (KennelController): ein Editor bekommt 403 statt 400.
+        if (result.code === KennelController.SHELL_LAUF_ZIELE_NUR_BESITZER) {
+            res.status(403).json({ error: result.code, error_description: result.error });
+            return;
+        }
         if (result.code === BasisVersion.KONFLIKT) {
             res.status(409).json({
                 error: BasisVersion.KONFLIKT,
@@ -475,8 +480,14 @@ export class ConfigRouteHandler {
             } else if (result.code === KennelController.ID_RESERVED) {
                 // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) oder eine in GUID-Form — gesperrt wie eine vergebene.
                 res.status(409).json({ error: KennelController.ID_RESERVED, error_description: 'That ID is reserved.' });
-            } else if (result.code === KennelController.TTL_REFUSED || result.code === KennelController.PROJEKT_REFUSED) {
+            } else if (
+                result.code === KennelController.TTL_REFUSED ||
+                result.code === KennelController.PROJEKT_REFUSED ||
+                result.code === KennelController.SHELL_LAUF_ZIELE_REFUSED
+            ) {
                 res.status(400).json({ error: result.code, error_description: result.error });
+            } else if (result.code === KennelController.SHELL_LAUF_ZIELE_NUR_BESITZER) {
+                res.status(403).json({ error: result.code, error_description: result.error });
             } else {
                 res.status(500).json({ error: result.error });
             }

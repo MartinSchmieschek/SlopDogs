@@ -12,7 +12,7 @@ import {
 import { generateVersionId } from './utils/versioning';
 import { aclOf, normalizeVisibility, type AclEntity, type Visibility } from '../mcp/auth/visibility';
 import { ResultCacheTtl, type ResultCacheTtlValue } from '../services/kennelCache/ResultCacheTtl';
-import { ShellFaehigkeiten } from '../services/shell/ShellFaehigkeiten';
+import { ShellFaehigkeiten, ShellLaufZiele, type ShellLaufZieleErgebnis } from '../services/shell/ShellFaehigkeiten';
 import { KennelProjekt } from '../services/KennelProjekt';
 import { BasisVersion } from './utils/BasisVersion';
 import { KennelKopfRegel } from '../store/KennelKopfRegel';
@@ -37,6 +37,11 @@ export interface ICreateKennelInput extends ICreateInput {
     task?: string;
     /** Browser-Faehigkeiten, die die Seite ueber die Shell anfragen darf (services/shell/ShellFaehigkeiten); fehlt es, bleibt die gespeicherte. */
     shellFaehigkeiten?: string[] | null;
+    /**
+     * Ziel-Kennels fuer die Shell-Faehigkeit `kennel_lauf` (services/shell/ShellFaehigkeiten, ShellLaufZiele): hoechstens 10, jede
+     * eigene des Besitzers, auf die Lineage aufgeloest. Nur der Besitzer setzt oder aendert sie; fehlt es, bleibt die gespeicherte.
+     */
+    shellLaufZiele?: string[] | null;
     /** Projekt (services/KennelProjekt.ts): Slug, ''/null = keins; fehlt es, bleibt das gespeicherte. */
     projekt?: string | null;
     nodes?: IKennelNodeAnnotation[];
@@ -84,6 +89,11 @@ export interface ISaveKennelInput extends IUpdateInput {
     task?: string;
     /** Browser-Faehigkeiten, die die Seite ueber die Shell anfragen darf (services/shell/ShellFaehigkeiten); fehlt es, bleibt die gespeicherte. */
     shellFaehigkeiten?: string[] | null;
+    /**
+     * Ziel-Kennels fuer die Shell-Faehigkeit `kennel_lauf` (services/shell/ShellFaehigkeiten, ShellLaufZiele): hoechstens 10, jede
+     * eigene des Besitzers, auf die Lineage aufgeloest. Nur der Besitzer setzt oder aendert sie; fehlt es, bleibt die gespeicherte.
+     */
+    shellLaufZiele?: string[] | null;
     /** Projekt (services/KennelProjekt.ts): Slug, ''/null = keins; fehlt es, bleibt das gespeicherte. */
     projekt?: string | null;
     nodes?: IKennelNodeAnnotation[];
@@ -179,6 +189,10 @@ export class KennelController extends AbstractController<IKennelConfig> {
     static readonly ID_RESERVED = 'id_reserved';
     /** Code der Ablehnung eines ungueltigen Projekt-Namens (services/KennelProjekt.ts) — REST antwortet 400. */
     static readonly PROJEKT_REFUSED = 'invalid_projekt';
+    /** Code der Ablehnung einer ungueltigen Zielliste `shellLaufZiele` (Form, Ziel fehlt oder gehoert nicht dem Besitzer) — REST 400. */
+    static readonly SHELL_LAUF_ZIELE_REFUSED = 'invalid_shell_lauf_ziele';
+    /** Code der Ablehnung, wenn ein Nicht-Besitzer `shellLaufZiele` setzt oder aendert — REST antwortet 403. */
+    static readonly SHELL_LAUF_ZIELE_NUR_BESITZER = 'shell_lauf_ziele_owner_only';
     /**
      * IDs der System-Kennels registrierter Plugins (klein geschrieben), z. B. `datei`. Nur der Seed legt sie an
      * (SystemKennels.sorge ueber den Store, nicht ueber create); ohne Plugin ist die Menge leer und nichts gesperrt.
@@ -326,6 +340,13 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 input.shellFaehigkeiten == null ? { ok: true as const, wert: [] } : ShellFaehigkeiten.pruefe(input.shellFaehigkeiten);
             if (!shellEingabe.ok) return { ok: false, error: shellEingabe.error };
             const shellFaehigkeiten = shellEingabe.wert;
+            // Ziele fuer `kennel_lauf`: setzt nur der Besitzer selbst (legt ein Super-User fuer jemand anderen an, nicht), nur eigene.
+            let shellLaufZiele: string[] = [];
+            if (input.shellLaufZiele !== undefined) {
+                const geprueft = await this.laufZieleBeimAnlegen(input.shellLaufZiele, input.ownerId ?? null, input.anlegerId);
+                if (!geprueft.ok) return geprueft;
+                shellLaufZiele = geprueft.wert;
+            }
             const projektEingabe = input.projekt === undefined ? { ok: true as const, wert: null } : KennelProjekt.pruefe(input.projekt);
             if (!projektEingabe.ok) return { ok: false, code: KennelController.PROJEKT_REFUSED, error: projektEingabe.error };
             const projekt = projektEingabe.wert;
@@ -401,6 +422,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 defaultBody: config.defaultBody ? JSON.stringify(config.defaultBody) : undefined,
                 task: config.task,
                 shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(shellFaehigkeiten),
+                shellLaufZiele: ShellLaufZiele.alsSpalte(shellLaufZiele),
                 projekt,
                 nodes: config.nodes ? JSON.stringify(config.nodes) : undefined,
                 edges: config.edges ? JSON.stringify(config.edges) : undefined,
@@ -433,6 +455,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(runners !== undefined ? { runners } : {}),
                 resultCacheTtl: ttl.value,
                 shellFaehigkeiten,
+                shellLaufZiele,
                 projekt,
                 besucherSchluesselVon,
                 besucherSchreibenVon,
@@ -453,6 +476,52 @@ export class KennelController extends AbstractController<IKennelConfig> {
             console.error('[KennelController.create] Fehler:', error);
             return { ok: false, error: String(error) };
         }
+    }
+
+    /**
+     * Die Ziele fuer `kennel_lauf` beim Anlegen: eine nicht leere Liste setzt nur der Besitzer selbst (legt jemand anderes fuer ihn
+     * an, z. B. ein Super-User, nicht); Wege ohne Anleger (Import, Seeds) gelten als vom Besitzer.
+     */
+    private async laufZieleBeimAnlegen(
+        roh: unknown,
+        besitzerId: string | null,
+        anlegerId: string | null | undefined,
+    ): Promise<{ ok: true; wert: string[] } | { ok: false; code: string; error: string }> {
+        const form = ShellLaufZiele.form(roh);
+        if (!form.ok) return { ok: false, code: KennelController.SHELL_LAUF_ZIELE_REFUSED, error: form.error };
+        if (form.wert.length === 0) return { ok: true, wert: [] };
+        if (anlegerId !== undefined && (anlegerId ?? null) !== besitzerId) {
+            return {
+                ok: false,
+                code: KennelController.SHELL_LAUF_ZIELE_NUR_BESITZER,
+                error: 'Only the owner may set shellLaufZiele (the shell runs these kennels with the session of its visitor)',
+            };
+        }
+        const geprueft = await this.pruefeShellLaufZiele(form.wert, besitzerId);
+        return geprueft.ok ? geprueft : { ok: false, code: KennelController.SHELL_LAUF_ZIELE_REFUSED, error: geprueft.error };
+    }
+
+    /**
+     * Prueft eine Zielliste fuer `kennel_lauf` gegen den Besitzer des Shell-Kennels: Form (hoechstens 10 Kennel-IDs), jedes Ziel
+     * (Lineage oder Versions-GUID) wird auf seine Lineage aufgeloest und muss existieren und diesem Besitzer gehoeren (Kopf der
+     * Lineage). Fehlt das Ziel oder gehoert es jemand anderem, lautet die Antwort gleich — sie verraet keine fremden Kennels.
+     * Auch der Import nutzt das (gegen den Importierenden).
+     */
+    async pruefeShellLaufZiele(roh: unknown, besitzerId: string | null): Promise<ShellLaufZieleErgebnis> {
+        const form = ShellLaufZiele.form(roh);
+        if (!form.ok || form.wert.length === 0) return form;
+        if (!besitzerId) return { ok: false, error: 'shellLaufZiele need a kennel owner' };
+        const lineages: string[] = [];
+        for (const ziel of form.wert) {
+            const k = await this.resolveKennel(ziel);
+            const lineage = k ? (k as { lineageId?: string }).lineageId || k.id : null;
+            const besitzer = k ? ((k as { ownerId?: string | null }).ownerId ?? null) : null;
+            if (!lineage || besitzer !== besitzerId) {
+                return { ok: false, error: `shellLaufZiele: kennel ${ziel} not found among the owner's kennels` };
+            }
+            if (!lineages.includes(lineage)) lineages.push(lineage);
+        }
+        return ShellLaufZiele.form(lineages);
     }
 
     /**
@@ -552,7 +621,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                     input.shellFaehigkeiten === null ? { ok: true as const, wert: [] } : ShellFaehigkeiten.pruefe(input.shellFaehigkeiten);
                 if (!geprueft.ok) return { ok: false, error: geprueft.error };
                 if (nichtBesitzer) {
-                    const fehler = ShellFaehigkeiten.neuesGeminiDurchNichtBesitzer(
+                    const fehler = ShellFaehigkeiten.neueBesitzerFaehigkeitDurchNichtBesitzer(
                         geprueft.wert,
                         kopf,
                         (existingOwnerId as string | null) ?? null,
@@ -564,6 +633,30 @@ export class KennelController extends AbstractController<IKennelConfig> {
             }
             const shellChanged = JSON.stringify(nextShell) !== JSON.stringify(existingShell);
 
+            // Ziele fuer `kennel_lauf`: nur der Besitzer setzt oder aendert sie (gemessen am Kopf der Lineage, wie bei den Faehigkeiten).
+            // Ein Nicht-Besitzer behaelt die Liste des Kopfs; schickt er dieselbe mit (voller Rumpf der UI), ist das keine Aenderung.
+            // Eine Uebertragung leert sie: die Ziele gehoerten dem alten Besitzer.
+            const existingZiele = ShellLaufZiele.vonKennel(existing);
+            let nextZiele = ownerWechsel ? [] : nichtBesitzer ? ShellLaufZiele.vonKennel(kopf) : existingZiele;
+            if (input.shellLaufZiele !== undefined) {
+                const form = ShellLaufZiele.form(input.shellLaufZiele);
+                if (!form.ok) return { ok: false, code: KennelController.SHELL_LAUF_ZIELE_REFUSED, error: form.error };
+                if (nichtBesitzer) {
+                    if (!ShellLaufZiele.gleich(form.wert, nextZiele)) {
+                        return {
+                            ok: false,
+                            code: KennelController.SHELL_LAUF_ZIELE_NUR_BESITZER,
+                            error: 'Only the owner may change shellLaufZiele (the shell runs these kennels with the session of its visitor)',
+                        };
+                    }
+                } else if (ownerWechsel || !ShellLaufZiele.gleich(form.wert, existingZiele)) {
+                    const geprueft = await this.pruefeShellLaufZiele(form.wert, (nextOwnerId as string | null) ?? null);
+                    if (!geprueft.ok) return { ok: false, code: KennelController.SHELL_LAUF_ZIELE_REFUSED, error: geprueft.error };
+                    nextZiele = geprueft.wert;
+                }
+            }
+            const zieleChanged = JSON.stringify(nextZiele) !== JSON.stringify(existingZiele);
+
             // Projekt: fehlt es, bleibt das gespeicherte; eine Aenderung allein ist eine neue Version.
             const existingProjekt = KennelProjekt.vonKennel(existing);
             let nextProjekt = existingProjekt;
@@ -574,7 +667,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
             }
             const projektChanged = nextProjekt !== existingProjekt;
 
-            const contentChanged = this.hasContentChanged(existing, config) || ttlChanged || shellChanged || projektChanged;
+            const contentChanged = this.hasContentChanged(existing, config) || ttlChanged || shellChanged || zieleChanged || projektChanged;
             // Normalize visibility: null/undefined are equivalent to the default 'public'
             // — a DB-stored null must not look "different" from a freshly-resolved 'public'.
             const visibilityChanged = (nextVisibility ?? 'public') !== (existingVisibility ?? 'public');
@@ -646,6 +739,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 defaultBody: config.defaultBody ? JSON.stringify(config.defaultBody) : undefined,
                 task: config.task,
                 shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(nextShell),
+                shellLaufZiele: ShellLaufZiele.alsSpalte(nextZiele),
                 projekt: nextProjekt,
                 nodes: config.nodes ? JSON.stringify(config.nodes) : undefined,
                 edges: config.edges ? JSON.stringify(config.edges) : undefined,
@@ -695,6 +789,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 ...(nextRunners !== undefined ? { runners: nextRunners } : {}),
                 resultCacheTtl: nextTtl.value,
                 shellFaehigkeiten: nextShell,
+                shellLaufZiele: nextZiele,
                 projekt: nextProjekt,
                 besucherSchluesselVon: nextBesucherVon,
                 besucherSchreibenVon: nextSchreibenVon,
@@ -833,6 +928,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
                     : undefined,
                 task: nextTask || undefined,
                 shellFaehigkeiten: ShellFaehigkeiten.alsSpalte(ShellFaehigkeiten.vonKennel(existing)),
+                shellLaufZiele: ShellLaufZiele.alsSpalte(ShellLaufZiele.vonKennel(existing)),
                 nodes: nextNodes ? JSON.stringify(nextNodes) : undefined,
                 edges: nextEdges ? JSON.stringify(nextEdges) : undefined,
                 ...(besitzLeeren ? { besitzBestaetigtVon: null } : {}),
@@ -1426,6 +1522,8 @@ export class KennelController extends AbstractController<IKennelConfig> {
         if (data.viewers !== undefined) result.viewers = data.viewers;
         if (data.runners !== undefined) result.runners = data.runners;
         result.shellFaehigkeiten = ShellFaehigkeiten.vonKennel(data);
+        // Ziele fuer `kennel_lauf` (Lineage-IDs), [] = keine.
+        result.shellLaufZiele = ShellLaufZiele.vonKennel(data);
         // Projekt (services/KennelProjekt.ts): null = keins.
         result.projekt = KennelProjekt.vonKennel(data);
         result.frozen = Boolean(data.frozen);

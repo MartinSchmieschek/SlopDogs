@@ -97,6 +97,11 @@ export function buildWerkzeugkasten(baseDogsList: BaseDogInfo[]): string {
             'Kennel sieht keine Shell (er fuehrt nichts aus) und liefert die Kopfzeilen des Kennels selbst (CSP mit sandbox); ein GET mit HTML ' +
             'liefert die der Shell-Seite (CSP nur frame-ancestors, Permissions-Policy je Faehigkeit, COOP, no-store) — die Kopfzeilen von HEAD ' +
             'und GET unterscheiden sich also.',
+        '- **Andere Kennels aus der Seite laufen lassen (`kennel_lauf`):** Die Seite selbst laeuft ohne Cookies (anonym). Soll sie mit der ' +
+            'Sitzung des Besuchers einen anderen Kennel laufen lassen (z. B. Gemini schreibt in ein Projekt), melde `kennel_lauf` an und nenne ' +
+            'die Ziele in `shellLaufZiele` (hoechstens 10 eigene Kennels; nur der Besitzer setzt Faehigkeit und Liste). Die Shell laesst nur ' +
+            'diese Ziele laufen und nur, wenn der Besucher den Kennel als eigenen ausfuehrt; die Antwort ist das Lead-Ergebnis des Ziels ' +
+            '(hoechstens 64 KB). Ein Projekt beschreibt so ein Lauf nur ueber eine Bindung der Art `gemini`.',
         '',
     );
     lines.push(

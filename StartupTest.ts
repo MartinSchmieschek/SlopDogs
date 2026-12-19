@@ -77,6 +77,7 @@ import { LueckeTests } from './test/startup/lueckeTests';
 import { PluginHostTests } from './test/startup/pluginHostTests';
 import { ShellTests } from './test/startup/shellTests';
 import { ProjektTests, type ProjektTestKontext } from './test/startup/projektTests';
+import { ShellLaufTests } from './test/startup/shellLaufTests';
 import { KennelOrdnerTests } from './test/startup/kennelOrdnerTests';
 import { GrenzenTests } from './test/startup/grenzenTests';
 import { DateiAusgabeTests } from './test/startup/dateiAusgabeTests';
@@ -521,6 +522,26 @@ export class StartupTest {
                 } else {
                     await new ProjektTests((name, passed, error) => this.addResult(name, passed, error), {
                         nodesStore,
+                        kennelsController: kennelsController as KennelController,
+                        baseDogsMap,
+                        projekte,
+                        toolDepsFor: (handler) =>
+                            this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+                    }).run();
+                }
+            }
+
+            // Projekt-Dog Phase 5 (Block C): Shell-Faehigkeit kennel_lauf — POST /api/shell/lauf, Feld shellLaufZiele, Schreiben als gemini.
+            if (this.nur('shellLauf')) {
+                if (!projekte && this.nurBloecke?.has('shellLauf')) {
+                    this.addResult('Shell-Lauf: Projekt-Ablage in der App-Config', false, 'createHttpApplication ohne input.projekte');
+                } else if (!projekte) {
+                    console.log('[startup] Shell-Lauf uebersprungen: keine Projekt-Ablage in der App-Config');
+                } else {
+                    await new ShellLaufTests((name, passed, error) => this.addResult(name, passed, error), {
+                        nodesStore,
+                        kennelsStore,
+                        nodesController,
                         kennelsController: kennelsController as KennelController,
                         baseDogsMap,
                         projekte,

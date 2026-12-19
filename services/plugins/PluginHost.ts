@@ -10,6 +10,7 @@
 //   - core 0.3.9, nur am Host eines Plugins (`fuerPlugin`): speicher/speicherGlobal (PluginSpeicher, Dog-Code kommt nicht
 //     dran) und schluessel (Klartext NUR der eigenen, vom eigenen Paket deklarierten Aliase, nur des Nutzers selbst).
 //   - core 0.3.10, nur am Host des Plugins `projekt`: projekte (Verwaltung der Projekte: anlegen, einstellen, binden, loeschen).
+//   - Projekt-Dog Phase 5, nur am Host des Plugins `shell`: shellLauf (Faehigkeit `kennel_lauf`, services/shell/ShellKennelLauf.ts).
 import type {
     IPluginFreigaben,
     IPluginHost,
@@ -33,6 +34,7 @@ import type {
     ShellStartPruefung,
     ShellStartUrteil,
 } from '../shell/ShellKennelAuskunft';
+import type { ShellKennelLauf, ShellLaufAnfrage, ShellLaufErgebnis } from '../shell/ShellKennelLauf';
 import { PluginSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
 
 /** Was `host.schluessel` vom Key-Store braucht. */
@@ -67,6 +69,8 @@ export interface PluginHostOptionen {
     shellAuskunft?: ShellKennelAuskunft;
     /** Projekt-Dog (core 0.3.10): die Verwaltung der Projekte (nur fuer das Plugin `projekt`). Ohne: keine Projekte. */
     projekte?: IPluginProjekte;
+    /** Projekt-Dog Phase 5: Laeufe fuer `kennel_lauf` (nur fuer das Plugin `shell`). Ohne: die Route `/lauf` antwortet 404. */
+    shellLauf?: Pick<ShellKennelLauf, 'lauf'>;
 }
 
 export class ServerPluginHost implements IPluginHost {
@@ -103,6 +107,11 @@ export class ServerPluginHost implements IPluginHost {
     readonly shellStartPruefen?: (kennelId: string, nutzerId: string | null, pruefung: ShellStartPruefung) => Promise<ShellStartUrteil>;
     /** Nur am Host des Plugins `projekt` (core 0.3.10): Projekte anlegen, einstellen, binden, loeschen — jede Rolle rechnet der Server. */
     readonly projekte?: IPluginProjekte;
+    /**
+     * Nur am Host des Plugins `shell` (dogs-shell 0.3.0, `kennel_lauf`): laesst einen Ziel-Kennel des Shell-Kennels mit der Sitzung des
+     * Nutzers laufen; der Server prueft alles selbst (ShellKennelLauf) und antwortet nie 401.
+     */
+    readonly shellLauf?: (kennelId: string, nutzerId: string, anfrage: ShellLaufAnfrage) => Promise<ShellLaufErgebnis>;
     private readonly optionen: PluginHostOptionen;
 
     constructor(optionen: PluginHostOptionen) {
@@ -143,6 +152,9 @@ export class ServerPluginHost implements IPluginHost {
             this.kennelEigenSicher = (kennelId, nutzerId) => auskunft.geminiEigenSicher(kennelId, nutzerId);
         }
         if (optionen.projekte && plugin?.name === 'projekt') this.projekte = optionen.projekte;
+        const shellLauf = optionen.shellLauf;
+        if (shellLauf && plugin?.name === 'shell')
+            this.shellLauf = (kennelId, nutzerId, anfrage) => shellLauf.lauf(kennelId, nutzerId, anfrage);
         const quelle = optionen.schluesselQuelle;
         if (plugin && quelle) this.schluessel = (nutzerId, alias) => ServerPluginHost.eigenerSchluessel(quelle, plugin, nutzerId, alias);
     }

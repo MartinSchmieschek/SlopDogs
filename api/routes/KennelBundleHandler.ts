@@ -17,7 +17,7 @@ import { canRead, applyCreateDefaults, normalizeVisibility, landingRefusesCreate
 import { LandingKennels } from '../../mcp/auth/landingKennels';
 import { DogAclIndex } from '../../services/dogAccess';
 import { ResultCacheTtl } from '../../services/kennelCache/ResultCacheTtl';
-import { ShellFaehigkeiten } from '../../services/shell/ShellFaehigkeiten';
+import { ShellFaehigkeiten, ShellLaufZiele } from '../../services/shell/ShellFaehigkeiten';
 import { KennelProjekt } from '../../services/KennelProjekt';
 
 /**
@@ -189,6 +189,8 @@ export class KennelBundleHandler {
                     ...KennelBundleHandler.ttlField(config),
                     // Shell-Faehigkeiten reisen mit (nur wenn angemeldet).
                     ...(ShellFaehigkeiten.vonKennel(config).length > 0 ? { shellFaehigkeiten: ShellFaehigkeiten.vonKennel(config) } : {}),
+                    // Ziele fuer `kennel_lauf` reisen mit (nur wenn gesetzt); beim Import gelten sie nur, wenn sie dem Importierenden gehoeren.
+                    ...(ShellLaufZiele.vonKennel(config).length > 0 ? { shellLaufZiele: ShellLaufZiele.vonKennel(config) } : {}),
                     // Projekt reist mit (nur wenn gesetzt).
                     ...(KennelProjekt.vonKennel(config) ? { projekt: KennelProjekt.vonKennel(config) } : {}),
                 },
@@ -431,6 +433,20 @@ export class KennelBundleHandler {
                     }
                 } else hinweise.push(`shellFaehigkeiten not imported: ${geprueft.error}`);
             }
+            // Ziele fuer `kennel_lauf`: Kennel-IDs aus dem Bundle gelten nur, wenn es eigene Kennels des Importierenden sind (dieselbe
+            // Pruefung wie beim Anlegen). Sonst entsteht der Kennel ohne Ziele und die Antwort sagt warum.
+            let shellLaufZiele: string[] = [];
+            if (bundle.kennel.shellLaufZiele !== undefined) {
+                const geprueft = await this.kennelsController.pruefeShellLaufZiele(bundle.kennel.shellLaufZiele, kennelAcl.ownerId ?? null);
+                if (geprueft.ok) {
+                    shellLaufZiele = geprueft.wert;
+                    if (shellLaufZiele.length > 0) {
+                        hinweise.push(
+                            `shellLaufZiele imported (${shellLaufZiele.join(', ')}): with kennel_lauf this page runs these kennels of yours with the session of its visitor`,
+                        );
+                    }
+                } else hinweise.push(`shellLaufZiele not imported: ${geprueft.error}`);
+            }
             // Projekt: ein ungueltiger Name im Bundle laesst den Kennel ohne Projekt entstehen und sagt warum.
             let projekt: string | null = null;
             if (bundle.kennel.projekt !== undefined) {
@@ -446,6 +462,7 @@ export class KennelBundleHandler {
                 dogIds: remappedDogIds,
                 task: bundle.kennel.task,
                 shellFaehigkeiten,
+                shellLaufZiele,
                 projekt,
                 nodes: remappedNodes,
                 edges: remappedEdges,

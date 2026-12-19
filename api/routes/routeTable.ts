@@ -50,6 +50,8 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/projekt/:pid/bindungen',
     '/api/projekt/:pid/bindungen/:kennel',
     '/api/projekt/:pid/bindungen/:kennel/neu',
+    // dogs-shell 0.3.0 (Plugin `shell`): Faehigkeit `kennel_lauf`, nur Browser-Sitzung (services/shell/ShellKennelLauf.ts).
+    '/api/shell/lauf',
 ] as const;
 
 /** Buehne: Angular-Routen (`/dogs` seit P6 U5; `/account`, `/login` seit U7; kein `/dogs/:id`, 8.21). */
