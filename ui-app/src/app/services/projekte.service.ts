@@ -86,7 +86,8 @@ export interface IProjektBindungSicht {
   gebundenVon: string;
   gebundenAls: string;
   lebt: boolean;
-  grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | null;
+  /** `unbekannt`: the kennel could not be read just now — the state is open, not dead. */
+  grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | 'unbekannt' | null;
 }
 
 export interface IProjektSicht {

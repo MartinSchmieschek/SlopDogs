@@ -94,6 +94,15 @@ export class AccountProjectsComponent implements OnInit {
   kindLabel(k: ProjektBindungsArt): string {
     return KIND_LABEL[k] ?? k;
   }
+  /** Dead only with a known reason; `unbekannt` (kennel not readable right now) is an open state, not dead. */
+  isDead(b: IProjektBindungSicht): boolean {
+    return !b.lebt && b.grund !== 'unbekannt';
+  }
+  stateLabel(b: IProjektBindungSicht): string {
+    if (b.lebt) return 'alive';
+    if (b.grund === 'unbekannt') return 'unknown (kennel not readable right now)';
+    return 'dead: ' + this.reason(b);
+  }
   reason(b: IProjektBindungSicht): string {
     return (b.grund && DEAD_REASON[b.grund]) || 'dead';
   }

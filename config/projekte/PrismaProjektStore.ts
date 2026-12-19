@@ -508,6 +508,17 @@ export class PrismaProjektStore implements IProjektStore {
         return z?.stempel ?? null;
     }
 
+    async geburtenVon(lineageIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+        const ids = [...new Set(lineageIds)];
+        const stempel = new Map<string, string>();
+        // In Stuecken: SQLite kennt eine Obergrenze fuer Parameter je Abfrage.
+        for (let i = 0; i < ids.length; i += 500) {
+            const zeilen = await this.prisma.kennelGeburt.findMany({ where: { lineageId: { in: ids.slice(i, i + 500) } } });
+            for (const z of zeilen) stempel.set(z.lineageId, z.stempel);
+        }
+        return stempel;
+    }
+
     async geburtSichern(lineageId: string): Promise<string> {
         const vorhanden = await this.geburtVon(lineageId);
         if (vorhanden !== null) return vorhanden;

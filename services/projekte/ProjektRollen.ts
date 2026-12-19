@@ -153,8 +153,9 @@ export class ProjektRollen {
         let beste: ProjektRolleOderKeine = 'keine';
         for (const zugang of this.zugaenge) {
             if (zugang.gebundenVon !== this.besitzerId || !ROLLEN_ARTEN.has(zugang.art)) continue;
-            const stand = await this.lebt(zugang);
-            if (!stand.lebt) continue;
+            // Ein unlesbarer Kennel traegt keine Rolle bei (fail-closed), laesst die Rechnung aber nicht scheitern.
+            const stand = await this.lebt(zugang).catch(() => null);
+            if (!stand?.lebt) continue;
             let rolle = ProjektRollen.aclRolle(nutzerId, stand.kennel).rolle;
             if (zugang.art === 'lesen') rolle = ProjektRang.min(rolle, 'leser');
             if (rolle === 'anonym') continue; // anonym ist keine Projektrolle

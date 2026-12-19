@@ -57,8 +57,6 @@ const PID_VERSUCHE = 5;
 const GRENZE_TITEL = 120;
 /** Hoechstens so viele eigene Projekte je Nutzer. */
 const MAX_EIGENE_PROJEKTE = 50;
-/** Kennels je Runde, deren Bindungen die Liste gleichzeitig liest. */
-const LISTE_STAPEL = 20;
 const BINDUNGSARTEN: readonly ProjektBindungsArt[] = ['voll', 'lesen', 'eingang', 'gemini', 'lauscher'];
 /** Aus diesen Bindungen des Besitzers kann ein anderer Nutzer Editor werden (lesen gibt hoechstens leser). */
 const EDITOR_ARTEN: ReadonlySet<string> = new Set(['voll', 'gemini']);
@@ -336,24 +334,40 @@ export class ProjektDienst implements IPluginProjekte {
 
     // ================================================================== Verwaltung (Plugin `projekt`)
 
+    /**
+     * Die Projektliste kommt nur aus den Projekt-Tabellen (Kopf, Bindungen, Geburtsstempel) und den Index-Tabellen der
+     * Kennel-Rechte — nie aus einem Kennel-Lesen oder Lauf: ein geloeschter, kaputter oder unlesbarer Kennel laesst sie nie
+     * scheitern. `tot` zaehlt Bindungen, deren Geburtsstempel nicht mehr passt; den vollen Zustand zeigt die Sicht.
+     */
     async liste(nutzerId: string): Promise<Verwaltung<readonly ProjektListenEintrag[]>> {
         if (!ProjektDienst.echterNutzer(nutzerId)) return ProjektDienst.fehler('keine_rechte', 'Sign in first.');
         const eigene = await this.store.koepfeVonBesitzer(nutzerId);
-        const eintraege: ProjektListenEintrag[] = [];
-        for (const kopf of eigene) eintraege.push(await this.eintrag(kopf, 'besitzer'));
+        const bindungen = new Map<string, readonly ProjektZugangZeile[]>();
+        for (const kopf of eigene) bindungen.set(kopf.pid, await this.store.zugaenge(kopf.pid));
 
-        // Fremde Projekte, in denen der Nutzer Editor ist: nur ueber Bindungen an Kennels in seiner Hand moeglich.
-        const kandidaten = new Set<string>();
-        const kennels = await this.kennels.inHand(nutzerId);
-        for (let i = 0; i < kennels.length; i += LISTE_STAPEL) {
-            const runde = await Promise.all(kennels.slice(i, i + LISTE_STAPEL).map((k) => this.store.zugaengeVonKennel(k)));
-            for (const z of runde.flat()) if (EDITOR_ARTEN.has(z.art)) kandidaten.add(z.pid);
+        // Fremde Projekte, in denen der Nutzer Editor ist: Bindungen des Projekt-Besitzers (voll, gemini) an Kennels, die der
+        // Nutzer besitzt oder editiert und die der Besitzer weiter in der Hand hat — alles aus den Index-Tabellen.
+        const kandidaten = new Map<string, ProjektZugangZeile[]>();
+        for (const k of await this.inHandOderNichts(nutzerId)) {
+            for (const z of await this.store.zugaengeVonKennel(k)) {
+                if (!EDITOR_ARTEN.has(z.art) || bindungen.has(z.pid)) continue;
+                kandidaten.set(z.pid, [...(kandidaten.get(z.pid) ?? []), z]);
+            }
         }
-        for (const kopf of eigene) kandidaten.delete(kopf.pid);
-        for (const kopf of await this.store.koepfe([...kandidaten])) {
-            if (kopf.besitzerId === nutzerId) continue;
-            const zugriff = await this.zugriffAus(kopf, nutzerId);
-            if (zugriff.rolle === 'editor') eintraege.push(await this.eintrag(kopf, 'editor', zugriff));
+        const fremde = (await this.store.koepfe([...kandidaten.keys()])).filter((k) => k.besitzerId !== nutzerId);
+        for (const kopf of fremde) bindungen.set(kopf.pid, await this.store.zugaenge(kopf.pid));
+        const geburten = await this.store.geburtenVon([...bindungen.values()].flat().map((z) => z.kennelId));
+        const passt = (z: ProjektZugangZeile): boolean => geburten.get(z.kennelId) === z.geburt;
+
+        const eintraege: ProjektListenEintrag[] = eigene.map((kopf) =>
+            ProjektDienst.eintrag(kopf, 'besitzer', bindungen.get(kopf.pid)!, passt),
+        );
+        for (const kopf of fremde) {
+            const hand = new Set(await this.inHandOderNichts(kopf.besitzerId));
+            const traegt = (kandidaten.get(kopf.pid) ?? []).some(
+                (z) => z.gebundenVon === kopf.besitzerId && passt(z) && hand.has(z.kennelId),
+            );
+            if (traegt) eintraege.push(ProjektDienst.eintrag(kopf, 'editor', bindungen.get(kopf.pid)!, passt));
         }
         eintraege.sort((a, b) => a.titel.localeCompare(b.titel) || a.pid.localeCompare(b.pid));
         return { ok: true, daten: eintraege };
@@ -648,8 +662,15 @@ export class ProjektDienst implements IPluginProjekte {
         const ctx = ProjektDienst.ctx(nutzerId);
         const bindungen: ProjektBindungSicht[] = [];
         for (const z of zugriff.zugaenge) {
-            const stand = await zugriff.rollen.lebt(z);
-            const kopf = stand.lebt ? stand.kennel : stand.grund === 'kennel_fehlt' ? null : await this.kennels.kopf(z.kennelId);
+            // Je Bindung einzeln: ein unlesbarer Kennel macht genau diese Bindung `unbekannt`, nie die ganze Sicht kaputt.
+            let stand: Awaited<ReturnType<ProjektRollen['lebt']>> | null = null;
+            let kopf: ProjektKennelAcl | null = null;
+            try {
+                stand = await zugriff.rollen.lebt(z);
+                kopf = stand.lebt ? stand.kennel : stand.grund === 'kennel_fehlt' ? null : await this.kennels.kopf(z.kennelId);
+            } catch {
+                kopf = null;
+            }
             bindungen.push({
                 kennel: z.kennelId,
                 kennelName: kopf && canRead(kopf.acl, ctx) ? kopf.name : null,
@@ -657,8 +678,8 @@ export class ProjektDienst implements IPluginProjekte {
                 arten: ProjektDienst.artenAus(z.arten),
                 gebundenVon: z.gebundenVon,
                 gebundenAls: z.gebundenAls,
-                lebt: stand.lebt,
-                grund: stand.lebt ? null : stand.grund,
+                lebt: stand?.lebt ?? false,
+                grund: stand === null ? 'unbekannt' : stand.lebt ? null : stand.grund,
             });
         }
         return {
@@ -671,12 +692,22 @@ export class ProjektDienst implements IPluginProjekte {
         };
     }
 
-    private async eintrag(kopf: ProjektKopfZeile, rolle: ProjektRolle, zugriff?: Zugriff): Promise<ProjektListenEintrag> {
-        const zugaenge = zugriff?.zugaenge ?? (await this.store.zugaenge(kopf.pid));
-        const rollen = zugriff?.rollen ?? new ProjektRollen(this.kennels, kopf.besitzerId, zugaenge);
-        let tot = 0;
-        for (const z of zugaenge) if (!(await rollen.lebt(z)).lebt) tot++;
-        return { pid: kopf.pid, titel: kopf.titel, rolle, bindungen: zugaenge.length, tot };
+    private static eintrag(
+        kopf: ProjektKopfZeile,
+        rolle: ProjektRolle,
+        zugaenge: readonly ProjektZugangZeile[],
+        passt: (z: ProjektZugangZeile) => boolean,
+    ): ProjektListenEintrag {
+        return { pid: kopf.pid, titel: kopf.titel, rolle, bindungen: zugaenge.length, tot: zugaenge.filter((z) => !passt(z)).length };
+    }
+
+    /** Kennels in der Hand eines Nutzers (Index-Tabellen); ein Fehler dort kuerzt nur die Liste, nie die eigenen Projekte. */
+    private async inHandOderNichts(nutzerId: string): Promise<readonly string[]> {
+        try {
+            return await this.kennels.inHand(nutzerId);
+        } catch {
+            return [];
+        }
     }
 
     /** Nach einer Aenderung: den Melder anstossen, ohne zu warten; ein Fehler dort aendert nichts am Ergebnis. */

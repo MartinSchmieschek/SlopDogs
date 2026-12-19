@@ -348,6 +348,8 @@ export interface IProjektStore {
     /** Neuer Zufallsstempel fuer eine Lineage (upsert) — bei jeder Neuanlage einer Lineage-ID. */
     neueGeburt(lineageId: string): Promise<string>;
     geburtVon(lineageId: string): Promise<string | null>;
+    /** Stempel vieler Lineages auf einmal (Projektliste: Zustand der Bindungen nur aus den Projekt-Tabellen). */
+    geburtenVon(lineageIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
     /** Stempel lesen, fuer Altbestand vorher anlegen (rennsicher). Nie innerhalb einer anderen Transaktion rufen. */
     geburtSichern(lineageId: string): Promise<string>;
 }

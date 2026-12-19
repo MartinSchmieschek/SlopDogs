@@ -304,6 +304,50 @@ test('F1: Lesefehler beim Loesen → der Projekt-Besitzer entfernt trotzdem, ein
     assert.equal(await store.zugang(pid, k2), null, 'Besitzer konnte nicht entfernen');
 });
 
+test('Projektliste nur aus den Projekt-Tabellen: geloeschter, unlesbarer und gesunder Kennel; Sicht je Bindung lebt/tot/unbekannt', async () => {
+    const O = id('o'),
+        E = id('e');
+    const p1 = await projekt(O, 'Liste mit Bindungen');
+    const p2 = await projekt(O, 'Liste ohne Bindung');
+    const gesund = id('li-gesund'),
+        weg = id('li-weg'),
+        kaputt = id('li-kaputt');
+    await welt.anlegen(gesund, { ownerId: O, editors: [E] });
+    await welt.anlegen(weg, { ownerId: O, editors: [] });
+    await welt.anlegen(kaputt, { ownerId: O, editors: [] });
+    daten(await dienst.binden(O, p1, { kennel: gesund, art: 'voll' }), 'gesund');
+    daten(await dienst.binden(O, p1, { kennel: weg, art: 'lesen' }), 'weg');
+    daten(await dienst.binden(O, p1, { kennel: kaputt, art: 'gemini' }), 'kaputt');
+    welt.kennels.delete(weg);
+
+    // Waehrend der Liste ist JEDER Kennel unlesbar: die Liste liest keinen Kennel, sie kommt trotzdem vollstaendig.
+    for (const k of [gesund, weg, kaputt]) welt.kaputtNach.set(k, 0);
+    try {
+        const liste = daten(await dienst.liste(O), 'Liste des Besitzers');
+        const e1 = liste.find((e) => e.pid === p1);
+        const e2 = liste.find((e) => e.pid === p2);
+        assert.deepEqual(e1 && { rolle: e1.rolle, bindungen: e1.bindungen }, { rolle: 'besitzer', bindungen: 3 });
+        assert.deepEqual(e2 && { rolle: e2.rolle, bindungen: e2.bindungen, tot: e2.tot }, { rolle: 'besitzer', bindungen: 0, tot: 0 });
+        // Der Editor findet das Projekt ueber den gesunden Kennel (Index-Tabellen, kein Lesen).
+        const listeE = daten(await dienst.liste(E), 'Liste des Editors');
+        assert.deepEqual(
+            listeE.map((e) => [e.pid, e.rolle]),
+            [[p1, 'editor']],
+        );
+    } finally {
+        welt.kaputtNach.delete(gesund);
+        welt.kaputtNach.delete(weg);
+    }
+
+    // Sicht: nur `kaputt` bleibt unlesbar → genau diese Bindung `unbekannt`, die geloeschte tot, die gesunde lebt.
+    const sicht = daten(await dienst.sicht(O, p1), 'Sicht');
+    const zustand = Object.fromEntries(sicht.bindungen.map((b) => [b.kennel, [b.lebt, b.grund]]));
+    assert.deepEqual(zustand, { [gesund]: [true, null], [weg]: [false, 'kennel_fehlt'], [kaputt]: [false, 'unbekannt'] });
+    welt.kaputtNach.delete(kaputt);
+    // Unbekannt ist nicht tot: die Bindung bleibt, nichts geloescht.
+    assert.notEqual(await store.zugang(p1, kaputt), null);
+});
+
 test('F1: Lesefehler im Lauf und im Lauscher → Abbruch (wirft), nie „tot“; die Bindungen bleiben', async () => {
     const P = id('p');
     const pid = await projekt(P, 'Lesefehler Lauf');

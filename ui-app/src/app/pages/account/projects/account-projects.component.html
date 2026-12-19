@@ -61,18 +61,18 @@
     <h4 class="sd-label">Bound kennels</h4>
     <p class="sd-small sd-muted">Editors are invited through the kennel's access settings. Use the settings link of a kennel below.</p>
     @for (b of p.bindungen; track b.kennel) {
-      <div class="bind" [class.bind--dead]="!b.lebt">
+      <div class="bind" [class.bind--dead]="isDead(b)">
         <div class="bind__head">
           <a class="sd-data" [routerLink]="['/kennel', b.kennel, 'edit']">{{ b.kennelName || b.kennel }}</a>
           <a class="sd-small" [href]="kennelPath(b.kennel)" target="_blank" rel="noopener">/k/{{ b.kennel }}</a>
-          <span class="sd-small" [class.dead]="!b.lebt">{{ b.lebt ? 'alive' : 'dead: ' + reason(b) }}</span>
+          <span class="sd-small" [class.dead]="isDead(b)">{{ stateLabel(b) }}</span>
         </div>
         <p class="sd-small sd-muted">
           {{ kindLabel(b.art) }}@if (b.art === 'lauscher') { · {{ b.arten ? 'events: ' + eventsText(b.arten) : 'all events' }} }
           · bound by {{ b.gebundenVon }} as {{ roleLabel(b.gebundenAls) }}
         </p>
         <div class="line">
-          @if (!b.lebt) { <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="rebind(b)">Rebind</button> }
+          @if (isDead(b)) { <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="rebind(b)">Rebind</button> }
           <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="unbind(b)">Remove</button>
           <a class="sd-small" [routerLink]="['/kennel', b.kennel, 'edit']">Kennel access settings</a>
         </div>
