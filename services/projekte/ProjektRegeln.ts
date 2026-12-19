@@ -59,6 +59,17 @@ const P1_WEGE: ReadonlySet<ProjektWeg> = new Set(['mcp', 'bearer', 'shell', 'lau
 const P3_WEGE: ReadonlySet<ProjektWeg> = new Set(['mcp', 'bearer']);
 /** Was Besucher nie duerfen. */
 const NICHT_FUER_BESUCHER: ReadonlySet<ProjektOp> = new Set(['freigeben', 'abnehmen', 'zurueckweisen', 'zuruecksetzen']);
+/**
+ * Die Entscheidungen, die auf der Gemini-Seite einen Tipp verlangen: ueber die Shell nur mit `freigebenGemini` — so haengt
+ * die Bestaetigung serverseitig an einer Entscheidung des Besitzers, die Karte auf der Seite ist nur Komfort dazu.
+ */
+const GEMINI_NUR_MIT_EINSTELLUNG: ReadonlySet<ProjektOp> = new Set([
+    'freigeben',
+    'verwerfen',
+    'abnehmen',
+    'zurueckweisen',
+    'zuruecksetzen',
+]);
 /** Herkunft aus dem Weg (P1, P3). */
 const VON_ART_JE_WEG: Readonly<Partial<Record<ProjektWeg, ProjektVonArt>>> = {
     mcp: 'agent',
@@ -159,12 +170,15 @@ export class ProjektRegeln {
         return { ok: true };
     }
 
-    /** Tor 3: Rolle >= Mindestrolle der Operation; freigeben ueber die Shell nur mit freigebenGemini. */
+    /**
+     * Tor 3: Rolle >= Mindestrolle der Operation; freigeben, verwerfen, abnehmen, zurueckweisen und zuruecksetzen ueber
+     * die Shell nur mit freigebenGemini (grund bleibt `freigeben_gemini_aus`, nach dem Namen der Einstellung).
+     */
     private static rolle(op: ProjektOp, ctx: ProjektTorKontext): ProjektTorAblehnung | { readonly ok: true } {
         const einstellung = ProjektEinstellungen.aus(ctx.einstellung);
         const mindest = einstellung.mindestRolle(op);
         if (!ProjektRang.mindestens(ctx.rolle, mindest)) return { ok: false, fehler: 'keine_rechte', grund: `rolle_${mindest}` };
-        if (op === 'freigeben' && ctx.weg === 'shell' && ctx.einstellung.freigebenGemini !== true) {
+        if (GEMINI_NUR_MIT_EINSTELLUNG.has(op) && ctx.weg === 'shell' && ctx.einstellung.freigebenGemini !== true) {
             return { ok: false, fehler: 'keine_rechte', grund: 'freigeben_gemini_aus' };
         }
         return { ok: true };

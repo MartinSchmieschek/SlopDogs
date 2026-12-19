@@ -249,6 +249,27 @@ test('freigeben ueber die Shell nur mit freigebenGemini — und nie unter der Ro
     erwarteOk('freigeben', kontext({ einstellung: einstellung({ freigebenGemini: false }) }), 'P1', 'agent');
 });
 
+test('Nira F7: alle Tipp-Ops der Gemini-Seite ueber die Shell nur mit freigebenGemini; per MCP ohne die Einstellung', () => {
+    const shell = { art: 'gemini' as const, weg: 'shell' as const };
+    const an = einstellung({ freigebenGemini: true });
+    for (const op of ['freigeben', 'verwerfen', 'abnehmen', 'zurueckweisen', 'zuruecksetzen'] as const) {
+        erwarteFehler(op, kontext(shell), 'keine_rechte', 'freigeben_gemini_aus');
+        erwarteOk(op, kontext({ ...shell, einstellung: an }), 'P1', 'gemini');
+        // Derselbe Besitzer per MCP ueber eine voll-Bindung: die Einstellung spielt keine Rolle.
+        erwarteOk(op, kontext({ einstellung: einstellung({ freigebenGemini: false }) }), 'P1', 'agent');
+    }
+    // Die Einstellung hebt die Rolle nicht auf: ein Editor verwirft ueber die Shell (schreiben editor), nimmt aber nicht ab.
+    erwarteOk('verwerfen', kontext({ ...shell, rolle: 'editor', einstellung: an }), 'P1', 'gemini');
+    erwarteFehler('abnehmen', kontext({ ...shell, rolle: 'editor', einstellung: an }), 'keine_rechte', 'rolle_besitzer');
+    erwarteFehler('zuruecksetzen', kontext({ ...shell, rolle: 'editor', einstellung: an }), 'keine_rechte', 'rolle_besitzer');
+    // Ohne Einstellung zuerst die Rolle: ein Editor ohne Abnahme-Recht hoert rolle_besitzer.
+    erwarteFehler('abnehmen', kontext({ ...shell, rolle: 'editor' }), 'keine_rechte', 'rolle_besitzer');
+    // Die uebrigen Schreib-Ops gehen ueber die Shell wie bisher ohne die Einstellung.
+    for (const op of ['anlegen', 'aendern', 'antworten', 'erledigen', 'eingang_uebernehmen', 'vorlegen'] as const) {
+        erwarteOk(op, kontext(shell), 'P1', 'gemini');
+    }
+});
+
 test('binden-Recht: editor (Standard) oder nur besitzer', () => {
     const std = ProjektEinstellungen.standard();
     assert.equal(std.darfBinden('besitzer'), true);

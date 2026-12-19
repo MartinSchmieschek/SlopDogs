@@ -8,7 +8,9 @@
  * - Herkunft aus dem Aufrufer, nie aus der Anfrage; Nummern im Rueckgabewert = Nummern der Ablage;
  * - Ansichten in den Formen aus dogs-projekt typen.ts (Zaehler, Pfad, Ausschnitt, Fortsetzung);
  * - Bau an ver gebunden: Inhalt in in_arbeit/abnahme gesperrt, fertig erledigt/abnehmen nur bei freigabeVer == ver;
- * - Grenzen: Tiefe 50, 200 offene Eingaenge, 2000 Knoten; tiefe Zweige und Zyklen in den Ansichten ohne Rekursion;
+ * - Grenzen: Tiefe 50, 200 offene Eingaenge, 2000 Knoten ohne Verworfenes, Reserve 50 nur fuer die Pflicht-Ops (Nira
+ *   F3); tiefe Zweige und Zyklen in den Ansichten ohne Rekursion;
+ * - Gemini (vonArt gemini): kein neuer Knoten unter einer Aufgabe in in_arbeit/abnahme, ganze Kette (Nira F7);
  * - Detail ohne Nutzer-ID des Halters (`genommen`, `vonDir`).
  *
  * Eigene Datei store/prisma/test-unit-projekt-uebergaenge.db (ignoriert per store/prisma/*.db), je Lauf geloescht und per
@@ -25,7 +27,7 @@ import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
 import type { ProjektKnotenZeile } from '../../config/projekte/IProjektStore';
-import { MAX_KNOTEN_JE_PROJEKT } from '../../config/projekte/IProjektStore';
+import { KNOTEN_RESERVE_PFLICHT, MAX_KNOTEN_JE_PROJEKT } from '../../config/projekte/IProjektStore';
 import {
     MAX_OFFENE_EINGAENGE_JE_PROJEKT,
     MAX_TIEFE_KNOTEN,
@@ -68,6 +70,8 @@ const MENSCH: ProjektAufrufer = { nutzerId: 'u1', vonArt: 'agent' };
 const WORKER: ProjektAufrufer = { nutzerId: 'w1', vonArt: 'agent' };
 const ANDERER: ProjektAufrufer = { nutzerId: 'x1', vonArt: 'agent' };
 const EINGANG: ProjektAufrufer = { nutzerId: null, vonArt: 'eingang' };
+/** Der Besitzer ueber die Gemini-Seite (weg shell → vonArt gemini). */
+const GEMINI: ProjektAufrufer = { nutzerId: 'u1', vonArt: 'gemini' };
 
 let laufend = 0;
 async function neuesProjekt(): Promise<string> {
@@ -942,18 +946,171 @@ test('Eingaenge: hoechstens 200 offene je Projekt; uebernommene und verworfene z
     await nein(EINGANG, pid, { op: 'einwerfen', titel: 'zu viel' }, 'ungueltig', 'zu_viele_eingaenge');
 });
 
-test('Knoten je Projekt: anlegen und einwerfen ueber MAX_KNOTEN_JE_PROJEKT → ungueltig zu_viele_knoten', async () => {
-    const pid = await neuesProjekt();
-    await saeeKette(pid, 1);
+/** `anzahl` Bereiche auf oberster Ebene direkt in die Ablage (statt echter Laeufe); liefert ihre Nummern. */
+async function saeeFlach(pid: string, anzahl: number, status = 'offen'): Promise<number[]> {
     const kopf = (await store.kopf(pid))!;
-    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: MAX_KNOTEN_JE_PROJEKT - 1 } });
-    // Die Nummern 2..1999 gibt es nicht als Zeilen — die Grenze rechnet mit dem Zaehler des Kopfes (= Anzahl der Knoten).
-    assert.equal(kopf.knotenNr, 1);
-    await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'der 2000.' });
+    const nrs = Array.from({ length: anzahl }, (_, i) => kopf.knotenNr + 1 + i);
+    for (let i = 0; i < nrs.length; i += 500) {
+        await prisma.projektKnoten.createMany({
+            data: nrs.slice(i, i + 500).map((nr) => ({
+                pid,
+                nr,
+                elternNr: null,
+                art: 'bereich',
+                titel: `B${nr}`,
+                kurz: '',
+                text: '',
+                status,
+                wartetAuf: '',
+                vonArt: 'agent',
+                von: 'u1',
+                angelegtAm: BigInt(uhr),
+                geaendertAm: BigInt(uhr),
+            })),
+        });
+    }
+    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
+    return nrs;
+}
+
+/** Knoten, die fuer die Grenze zaehlen (alle ausser verworfen). */
+async function lebende(pid: string): Promise<number> {
+    return prisma.projektKnoten.count({ where: { pid, status: { not: 'verworfen' } } });
+}
+
+/** Eine Aufgabe bis freigegeben, in_arbeit (Halter WORKER) oder abnahme. */
+async function aufgabeIn(pid: string, ziel: 'freigegeben' | 'in_arbeit' | 'abnahme', eltern?: number): Promise<number> {
+    const nr = await bereiteAufgabe(pid, eltern);
+    await ok(MENSCH, pid, { op: 'freigeben', knoten: nr, ver: 1 });
+    if (ziel === 'freigegeben') return nr;
+    await ok(WORKER, pid, { op: 'uebernehmen', knoten: nr, ver: 1 });
+    if (ziel === 'in_arbeit') return nr;
+    await ok(WORKER, pid, { op: 'fertig', knoten: nr, ver: 1, ergebnis: 'erledigt' });
+    return nr;
+}
+
+/** Eine Aufgabe in pruefung (angelegt und vorgelegt). */
+async function aufgabeInPruefung(pid: string, eltern?: number): Promise<number> {
+    const a = await ok(MENSCH, pid, { op: 'anlegen', art: 'aufgabe', titel: 'Pruefen', ...(eltern ? { eltern } : {}) });
+    await ok(MENSCH, pid, { op: 'vorlegen', knoten: a.knoten, ver: 1 });
+    return a.knoten;
+}
+
+test('Knoten je Projekt: hoechstens MAX_KNOTEN_JE_PROJEKT nicht verworfene; Verworfenes zaehlt nicht, Nummern laufen weiter', async () => {
+    assert.equal(MAX_KNOTEN_JE_PROJEKT, 2000);
+    const pid = await neuesProjekt();
+    // Der Zaehler des Kopfes ist keine Anzahl mehr: 5000 vergebene Nummern ohne Zeilen hindern nichts.
+    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: 5000 } });
+    const [erster] = await saeeFlach(pid, MAX_KNOTEN_JE_PROJEKT - 1);
+    const d = await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'der 2000.' });
+    assert.equal(d.knoten, 5000 + MAX_KNOTEN_JE_PROJEKT);
     await nein(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'der 2001.' }, 'ungueltig', 'zu_viele_knoten');
     await nein(EINGANG, pid, { op: 'einwerfen', titel: 'Hinweis' }, 'ungueltig', 'zu_viele_knoten');
     // Aendern ohne neue Knoten geht weiter.
-    await ok(MENSCH, pid, { op: 'aendern', knoten: 1, ver: 1, kurz: 'noch moeglich' });
+    await ok(MENSCH, pid, { op: 'aendern', knoten: erster, ver: 1, kurz: 'noch moeglich' });
+    // Verwerfen gibt Platz frei — genau fuer einen.
+    await ok(MENSCH, pid, { op: 'verwerfen', knoten: erster, ver: 2 });
+    const e = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'wieder Platz' });
+    assert.equal(e.knoten, 5000 + MAX_KNOTEN_JE_PROJEKT + 1);
+    await nein(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'zu viel' }, 'ungueltig', 'zu_viele_knoten');
+    // Der verworfene Eingang zaehlt auch nicht.
+    await ok(MENSCH, pid, { op: 'verwerfen', knoten: e.knoten, ver: 1 });
+    await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'wieder der 2000.' });
+    assert.equal(await lebende(pid), MAX_KNOTEN_JE_PROJEKT);
+});
+
+test('Nira F3: an der Grenze nutzen nur die Pflicht-Ops die Reserve (zurueckweisen, fertig, pruefen fragen)', async () => {
+    assert.equal(KNOTEN_RESERVE_PFLICHT, 50);
+    const pid = await neuesProjekt();
+    const abnahme = await aufgabeIn(pid, 'abnahme');
+    const gescheitert = await aufgabeIn(pid, 'in_arbeit');
+    const fragt = await aufgabeIn(pid, 'in_arbeit');
+    const pruefung = await aufgabeInPruefung(pid);
+    const pruefung2 = await aufgabeInPruefung(pid);
+    const eingang = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'Hinweis' });
+    await saeeFlach(pid, MAX_KNOTEN_JE_PROJEKT - (await lebende(pid)));
+    assert.equal(await lebende(pid), MAX_KNOTEN_JE_PROJEKT);
+
+    // Alles, was keine Pflicht ist, scheitert an der Grenze.
+    await nein(MENSCH, pid, { op: 'anlegen', art: 'aufgabe', titel: 'neu' }, 'ungueltig', 'zu_viele_knoten');
+    await nein(EINGANG, pid, { op: 'einwerfen', titel: 'noch einer' }, 'ungueltig', 'zu_viele_knoten');
+    await nein(MENSCH, pid, { op: 'eingang_uebernehmen', knoten: eingang.knoten, ver: 1, als: 'frage' }, 'ungueltig', 'zu_viele_knoten');
+    assert.equal((await knoten(pid, eingang.knoten)).status, 'neu');
+
+    // Die Pflicht-Ops gehen in die Reserve.
+    const z = await ok(MENSCH, pid, { op: 'zurueckweisen', knoten: abnahme, ver: 1, kurz: 'nein' });
+    assert.equal(z.status, 'rueckfrage');
+    const g = await ok(WORKER, pid, { op: 'fertig', knoten: gescheitert, ver: 1, ergebnis: 'gescheitert', befund: 'bricht' });
+    assert.equal(g.status, 'rueckfrage');
+    await ok(WORKER, pid, { op: 'fertig', knoten: fragt, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Welche Farbe?' }] });
+    await ok(WORKER, pid, { op: 'pruefen', knoten: pruefung, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Wozu?' }] });
+    assert.equal(await lebende(pid), MAX_KNOTEN_JE_PROJEKT + 4);
+
+    // Reserve aufgebraucht: dann auch die Pflicht-Ops nicht, nichts geschrieben.
+    const frei = await saeeFlach(pid, MAX_KNOTEN_JE_PROJEKT + KNOTEN_RESERVE_PFLICHT - (await lebende(pid)));
+    await nein(
+        WORKER,
+        pid,
+        { op: 'pruefen', knoten: pruefung2, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] },
+        'ungueltig',
+        'zu_viele_knoten',
+    );
+    assert.equal((await knoten(pid, pruefung2)).status, 'pruefung');
+    // Der Besitzer raeumt auf: ein verworfener Knoten gibt der Pflicht-Op wieder Platz, anlegen bleibt zu.
+    await ok(MENSCH, pid, { op: 'verwerfen', knoten: frei[0], ver: 1 });
+    await ok(WORKER, pid, { op: 'pruefen', knoten: pruefung2, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] });
+    await nein(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'neu' }, 'ungueltig', 'zu_viele_knoten');
+});
+
+test('Nira F7: Gemini legt nichts unter in_arbeit oder abnahme an (ganze Kette); unter freigegeben und pruefung schon', async () => {
+    const pid = await neuesProjekt();
+    const arbeit = await aufgabeIn(pid, 'in_arbeit');
+    // Unter der Aufgabe in Arbeit: ein Bereich (ein Agent darf das) und darin eine Unteraufgabe in pruefung.
+    const bereich = await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'Teil', eltern: arbeit });
+    const unter = await aufgabeInPruefung(pid, bereich.knoten);
+
+    const r = await nein(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'Tu das', eltern: arbeit }, 'keine_rechte', 'gesperrt_gemini');
+    assert.deepEqual(r.aktuell, { knoten: arbeit, ver: 1, status: 'in_arbeit' });
+    await nein(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'Tu das', eltern: bereich.knoten }, 'keine_rechte', 'gesperrt_gemini');
+    await nein(GEMINI, pid, { op: 'anlegen', art: 'bereich', titel: 'Tu das', eltern: unter }, 'keine_rechte', 'gesperrt_gemini');
+    // eingang_uebernehmen mit Ziel darunter: nein, der Eingang bleibt neu.
+    const e = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'Hinweis' });
+    await nein(
+        GEMINI,
+        pid,
+        { op: 'eingang_uebernehmen', knoten: e.knoten, ver: 1, als: 'aufgabe', eltern: bereich.knoten },
+        'keine_rechte',
+        'gesperrt_gemini',
+    );
+    assert.equal((await knoten(pid, e.knoten)).status, 'neu');
+    // Fragen einer Unteraufgabe laegen ebenso unter der Aufgabe in Arbeit.
+    await nein(
+        GEMINI,
+        pid,
+        { op: 'pruefen', knoten: unter, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] },
+        'keine_rechte',
+        'gesperrt_gemini',
+    );
+    // Ein Agent darf all das (Kinder unter in_arbeit bleiben erlaubt).
+    await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'Agent', eltern: bereich.knoten });
+    await ok(WORKER, pid, { op: 'pruefen', knoten: unter, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] });
+
+    // abnahme: anlegen darunter nein (die Aufgabe bleibt in abnahme); zurueckweisen ja — die Aufgabe selbst geht nach
+    // rueckfrage, ihre Frage zaehlt nicht als Kind unter abnahme.
+    const abnahme = await aufgabeIn(pid, 'abnahme');
+    await nein(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'x', eltern: abnahme }, 'keine_rechte', 'gesperrt_gemini');
+    assert.equal((await knoten(pid, abnahme)).status, 'abnahme');
+    const z = await ok(GEMINI, pid, { op: 'zurueckweisen', knoten: abnahme, ver: 1, kurz: 'nein' });
+    assert.equal(z.status, 'rueckfrage');
+    assert.equal((await knoten(pid, z.angelegt![0])).vonArt, 'gemini');
+
+    // freigegeben und pruefung: ja (freigegeben faellt dabei wie immer auf pruefung zurueck).
+    const frei = await aufgabeIn(pid, 'freigegeben');
+    await ok(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'Noch offen?', eltern: frei });
+    assert.equal((await knoten(pid, frei)).status, 'pruefung');
+    const pr = await aufgabeInPruefung(pid);
+    await ok(GEMINI, pid, { op: 'anlegen', art: 'bereich', titel: 'Teil', eltern: pr });
+    await ok(GEMINI, pid, { op: 'eingang_uebernehmen', knoten: e.knoten, ver: 1, als: 'frage', eltern: pr });
 });
 
 test('Ansichten: tiefer Zweig ohne Rekursion (Teilbaum, Zaehler, Verlauf ueber mehr als 500 Knoten), Zyklus endet', async () => {

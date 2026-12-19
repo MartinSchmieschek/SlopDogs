@@ -808,7 +808,8 @@ export class ConfigRouteHandler {
                 return;
             }
 
-            const outcome = await controller.deleteRef(AbstractController.gepruefteRef(id, existing.data));
+            // Wer loescht, kennt nur der Eingang: loescht ein Nicht-Besitzer die Kopfversion, faellt die Bestaetigung des neuen Kopfes.
+            const outcome = await controller.deleteRef(AbstractController.gepruefteRef(id, existing.data), req.ctx?.user?.id ?? null);
             if (outcome.ok) {
                 res.status(200).json({ ok: true, scope: outcome.scope, lineageId: outcome.lineageId, deleted: outcome.deleted });
             } else if (outcome.code === 'not_found') {

@@ -19,6 +19,8 @@
  *    Lauf einen adoptierten Mimic in die dogIds, verliert die Zeile ihre Bestaetigung (ein frischer nicht); die
  *    Sammel-Bestaetigung nimmt nur Dogs aus den dogIds an und nennt sie (Vorschau ohne Aenderung, Antwort mit Namen).
  * 9. Ein Super-User legt fuer jemand anderen an: unbestaetigt.
+ * 10. Kopfversion eines Dogs loeschen (delete_node): durch einen Editor erbt der neue Kopf die Bestaetigung nicht, durch den
+ *     Besitzer bleibt sie.
  *
  * Google ist eine Attrappe: der Lauf bekommt ein Verbindungs-Objekt, das jede Abfrage zaehlt; die Ablage ist das echte
  * KennelAblageTor ueber Attrappen-Verbindungen.
@@ -274,6 +276,10 @@ export class EigeneHandTests {
                 StehendeUhr.waehrend(() => this.sammelListeFall(kennels)),
             );
             await this.check('B1 eigene Hand: Super-User legt fuer einen anderen an — unbestaetigt', () => this.superUserFall(kennels));
+            await this.check(
+                'B1 eigene Hand: Kopfversion eines Dogs loeschen (delete_node) — durch den Editor faellt die Bestaetigung, durch den Besitzer nicht',
+                () => this.dogKopfLoeschenFall(kennels),
+            );
         } finally {
             await kennels.cleanup();
         }
@@ -963,6 +969,47 @@ export class EigeneHandTests {
             (await this.kopf(drin.lineageId, 'node')).besitzBestaetigtVon === V &&
                 (await this.kopf(draussen.lineageId, 'node')).besitzBestaetigtVon === null,
             'Sammel-Bestaetigung: drin nicht bestaetigt oder draussen mitbestaetigt',
+        );
+    }
+
+    // --- 10. Kopfversion loeschen (Nira F6, 19.12.) ---
+
+    /**
+     * Die Besitz-Bestaetigung gehoert der Zeile: loescht ein Editor die Kopfversion (MCP delete_node), erbt der neue Kopf (eine
+     * aeltere, bestaetigte Version) sie nicht — sonst holte der Editor einen alten, bestaetigten Code zurueck. Loescht der Besitzer
+     * selbst, bleibt die Bestaetigung des neuen Kopfes.
+     */
+    private async dogKopfLoeschenFall(kennels: TestKennels): Promise<void> {
+        const { O, E } = EigeneHandTests;
+        const dog = await kennels.codeDog('EhDogKopfLoeschen', 'return 1;', { visibility: 'public', ownerId: O, editors: E });
+        const speichere = async (tsCode: string): Promise<string> => {
+            const r = await this.werkzeug('save_node', { id: dog.lineageId, tsCode }, O);
+            EigeneHandTests.erwarte(!r.fehler && typeof r.wert.id === 'string', `Besitzer speichert: ${r.text}`);
+            await kennels.trackDog(dog.lineageId);
+            return String(r.wert.id);
+        };
+        const kopf = async () => (await this.kopf(dog.lineageId, 'node')) as Kopf & { id?: string };
+        const v2 = await speichere('return 2;');
+        EigeneHandTests.erwarte((await kopf()).id === v2 && (await kopf()).besitzBestaetigtVon === O, 'v2 nicht bestaetigter Kopf');
+
+        const editor = await this.werkzeug('delete_node', { id: v2 }, E);
+        EigeneHandTests.erwarte(!editor.fehler && editor.text.includes('"version"'), `Editor delete_node: ${editor.text}`);
+        const nachEditor = await kopf();
+        EigeneHandTests.erwarte(
+            nachEditor.id === dog.versionId && !nachEditor.besitzBestaetigtVon,
+            `Kopf nach Editor-Loeschen: ${JSON.stringify(nachEditor)}`,
+        );
+
+        // Der Besitzer speichert zweimal (beide bestaetigt) und loescht die neueste selbst: v3 wird Kopf und bleibt bestaetigt.
+        const v3 = await speichere('return 3;');
+        const v4 = await speichere('return 4;');
+        EigeneHandTests.erwarte((await kopf()).id === v4, 'v4 nicht Kopf');
+        const eigen = await this.werkzeug('delete_node', { id: v4 }, O);
+        EigeneHandTests.erwarte(!eigen.fehler, `Besitzer delete_node: ${eigen.text}`);
+        const nachBesitzer = await kopf();
+        EigeneHandTests.erwarte(
+            nachBesitzer.id === v3 && nachBesitzer.besitzBestaetigtVon === O,
+            `Kopf nach Besitzer-Loeschen: ${JSON.stringify(nachBesitzer)}`,
         );
     }
 

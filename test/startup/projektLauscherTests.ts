@@ -9,6 +9,8 @@
  *     Herkunft `lauscher`.
  *   - Editor bindet einen fremden Lauscher-Kennel: kein Lauf (binder_nicht_besitzer) — weder als Editor noch als Besitzer;
  *     bindet er seinen eigenen Lauscher-Kennel, laeuft er als dieser Besitzer; verliert er seine Rolle im Projekt, laeuft nichts mehr.
+ *     Ein Lauscher-Kennel mit Editor laeuft nie (editoren); hat ein Editor gespeichert (MCP update_kennel), laeuft er auch ohne
+ *     Editor erst nach neuer Bestaetigung des Besitzers.
  *   - Lauscher-Kennel mit fremdem Dog: kein Lauf (Grund fremde_dogs), Rueckfall gesetzt.
  *   - Zwei Melder auf derselben Datenbank: ein Lauf.
  *   - Zulassung wie MCP: 429 → Wartezeit der Schleuse, 503 → 60 s, ohne Lauf; Abbruch beim Warten verlaesst die Schlange; ein
@@ -304,21 +306,26 @@ export class ProjektLauscherTests {
         const laeufe = this.laeufeVon(ke);
         ProjektLauscherTests.erwarte(laeufe.length === 1 && laeufe[0].nutzer === this.E, `Lauf als: ${laeufe.map((x) => x.nutzer)}`);
 
-        // Lauscher-Kennel des Besitzers mit Editor: speichert der Editor (REST/MCP leeren dabei die Besitz-Bestaetigung,
-        // BesitzBestaetigung.nachSpeichern), laeuft der Lauscher nicht mehr, bis der Besitzer neu bestaetigt.
+        // Lauscher-Kennel des Besitzers mit Editor: laeuft nie (grund editoren) — ein Editor aendert den Code, der als Besitzer
+        // laeuft, auch auf Wegen ohne Speichern (Kopfversion loeschen).
         const ko = await this.kennel('e-mit-editor', { ownerId: this.O, editors: [this.E] });
         await this.binde(this.O, pid, ko, 'lauscher');
-        const mitEditor = (await this.store.zugang(pid, ko))!;
-        ProjektLauscherTests.erwarte((await this.lauscher.pruefe(mitEditor)).ok, 'Lauscher mit Editor vor dem Speichern');
-        ProjektLauscherTests.erwarte(
-            (await this.deps.kennelsController.save({ id: ko, name: 'vom Editor', besitzBestaetigtVon: null })).ok,
-            'Editor speichert',
-        );
+        const mitEditor = await this.lauscher.pruefe((await this.store.zugang(pid, ko))!);
+        ProjektLauscherTests.erwarte(!mitEditor.ok && mitEditor.grund === 'editoren', `Lauscher mit Editor: ${JSON.stringify(mitEditor)}`);
+        // Der echte Weg des Editors (MCP update_kennel leert die Besitz-Bestaetigung): auch ohne Editor laeuft der Lauscher danach
+        // erst, wenn der Besitzer neu bestaetigt.
+        const editorSpeichert = await this.mcp('update_kennel', this.E, { id: ko, description: 'vom Editor' });
+        ProjektLauscherTests.erwarte(!editorSpeichert.isError, `Editor speichert: ${editorSpeichert.text}`);
+        ProjektLauscherTests.erwarte((await this.deps.kennelsController.save({ id: ko, editors: [] })).ok, 'Editor am Lauscher entziehen');
         const nachEditor = await this.lauscher.pruefe((await this.store.zugang(pid, ko))!);
         ProjektLauscherTests.erwarte(
-            !nachEditor.ok && /bestaetigt/.test(nachEditor.grund),
+            !nachEditor.ok && nachEditor.grund === 'nicht_bestaetigt',
             `nach Editor-Speichern: ${JSON.stringify(nachEditor)}`,
         );
+        const bestaetigt = await this.mcp('update_kennel', this.O, { id: ko, besitzBestaetigen: true });
+        ProjektLauscherTests.erwarte(!bestaetigt.isError, `Besitzer bestaetigt: ${bestaetigt.text}`);
+        const wieder = await this.lauscher.pruefe((await this.store.zugang(pid, ko))!);
+        ProjektLauscherTests.erwarte(wieder.ok && wieder.ausfuehrender === this.O, `nach Bestaetigung: ${JSON.stringify(wieder)}`);
 
         // Der Binder verliert seine Rolle im Projekt (nicht mehr Editor am Besitzer-Kennel): der Lauscher laeuft nicht mehr.
         ProjektLauscherTests.erwarte((await this.deps.kennelsController.save({ id: kv, editors: [] })).ok, 'Editor entziehen');
@@ -521,6 +528,14 @@ export class ProjektLauscherTests {
 
     private async binde(nutzer: string, pid: string, kennel: string, art: 'voll' | 'lauscher'): Promise<void> {
         ProjektLauscherTests.daten(await this.dienst.binden(nutzer, pid, { kennel, art }), `binden ${kennel} als ${art}`);
+    }
+
+    /** Ein Kennel-Werkzeug (MCP) als dieser Nutzer: Fehler und Text der Antwort. */
+    private async mcp(werkzeug: string, nutzer: string, args: Record<string, unknown>): Promise<{ isError: boolean; text: string }> {
+        const tool = getKennelTools().find((t) => t.name === werkzeug)!;
+        const ctx: AuthCtx = { user: { id: nutzer, email: `${nutzer}@test.invalid`, name: null }, isSuperUser: false };
+        const r = await tool.handler(args, ctx, this.toolDeps);
+        return { isError: !!r.isError, text: r.content[0]?.text ?? '' };
     }
 
     /** execute_kennel mit Body als dieser Nutzer. */

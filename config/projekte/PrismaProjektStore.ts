@@ -17,6 +17,7 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import {
     EXKLUSIVE_ZUGANG_ARTEN,
+    KNOTEN_RESERVE_PFLICHT,
     MAX_BINDUNGEN_JE_PROJEKT,
     MAX_KNOTEN_JE_PROJEKT,
     MAX_LAUSCHER_JE_PROJEKT,
@@ -291,8 +292,14 @@ export class PrismaProjektStore implements IProjektStore {
                 }
 
                 const neu = plan.neu ?? [];
-                if (kopf.knotenNr + neu.length > MAX_KNOTEN_JE_PROJEKT) {
-                    throw new Rueckroll({ ok: false, fehler: 'ungueltig', abbruch: true, grund: 'zu_viele_knoten' } as const);
+                // Gezaehlt unter der Kopfsperre und nach den Updates dieser Aenderung: Verworfenes zaehlt nicht, die
+                // Pflicht-Ops (plan.reserve) duerfen bis in die Reserve.
+                if (neu.length > 0) {
+                    const grenze = MAX_KNOTEN_JE_PROJEKT + (plan.reserve === true ? KNOTEN_RESERVE_PFLICHT : 0);
+                    const lebende = await tx.projektKnoten.count({ where: { pid, status: { not: 'verworfen' } } });
+                    if (lebende + neu.length > grenze) {
+                        throw new Rueckroll({ ok: false, fehler: 'ungueltig', abbruch: true, grund: 'zu_viele_knoten' } as const);
+                    }
                 }
                 const knotenNrs = neu.map((_, i) => kopf.knotenNr + 1 + i);
                 const nr = (v: ProjektNrVerweis): number => PrismaProjektStore.aufloesen(v, knotenNrs);
@@ -404,6 +411,21 @@ export class PrismaProjektStore implements IProjektStore {
 
     async loese(pid: string, kennelId: string, ereignis?: KopfEreignis): Promise<boolean> {
         return this.zugangSchreiben(pid, ereignis, (tx) => tx.projektZugang.deleteMany({ where: { pid, kennelId } }));
+    }
+
+    async loeseWenn(
+        pid: string,
+        kennelId: string,
+        erwartet: { readonly art: ProjektZugangArt; readonly geburt: string; readonly gebundenVon: string },
+        ereignis?: KopfEreignis,
+    ): Promise<boolean> {
+        // Die Bedingung steht im Loeschen selbst: eine inzwischen neu gebundene Zeile (andere Geburt oder anderer Binder)
+        // trifft es nicht, dann Rollback ohne Ereignis.
+        return this.zugangSchreiben(pid, ereignis, (tx) =>
+            tx.projektZugang.deleteMany({
+                where: { pid, kennelId, art: erwartet.art, geburt: erwartet.geburt, gebundenVon: erwartet.gebundenVon },
+            }),
+        );
     }
 
     // ------------------------------------------------------------------ Lauscher-Merker

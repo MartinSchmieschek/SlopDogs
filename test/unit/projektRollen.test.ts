@@ -4,7 +4,8 @@
  * - tote Bindung: Kennel geloescht, neu angelegt (anderer Stempel), Binder ohne canMutate, Kennel ohne Besitzer;
  *   eingefroren bleibt lebendig;
  * - ein Editor bindet seinen Kennel: dort hoechstens das, was er im Projekt ist; entzogenes Editor-Recht wirkt sofort;
- * - keine Selbststuetzung; der Projekt-Besitzer ueber einen fremden Kennel ist besitzer (P1 entscheidet ProjektRegeln).
+ * - keine Selbststuetzung; besitzer ueber eine Bindung nur am eigenen, selbst gebundenen Kennel; an einem fremden Kennel
+ *   (auch selbst gebunden) und ueber die Bindung eines Editors gilt auch fuer ihn min(ACL, Rolle des Binders) (Nira F5).
  *
  *   node -r ts-node/register --test test/unit/projektRollen.test.ts
  */
@@ -205,10 +206,36 @@ test('ein Editor bindet seinen Kennel: dessen Leser hoechstens leser, er selbst 
     assert.deepEqual(await rollen.rolleUeber(B, BESITZER), { rolle: 'keine', darfLesen: false });
 });
 
-test('Projekt-Besitzer ueber einen fremden Kennel, den er lesen darf → besitzer', async () => {
-    const w = grundWelt().kennel('B', { ownerId: EDITOR, viewers: [LESER_B, BESITZER] });
-    const rollen = new ProjektRollen(w, BESITZER, [A, B]);
-    assert.deepEqual(await rollen.rolleUeber(B, BESITZER), { rolle: 'besitzer', darfLesen: true });
+test('Projekt-Besitzer ueber einen fremden Kennel, den er selbst gebunden hat → editor (ACL), nie besitzer', async () => {
+    // F gehoert FREMD, der Projekt-Besitzer ist dort Editor (sonst haette er ihn nicht binden koennen) und hat ihn gebunden.
+    const w = grundWelt().kennel('F', { ownerId: FREMD, editors: [BESITZER] });
+    const F = zugang('F', 'voll');
+    const rollen = new ProjektRollen(w, BESITZER, [A, F]);
+    assert.deepEqual(await rollen.rolleUeber(F, BESITZER), { rolle: 'editor', darfLesen: true });
+    assert.equal(await rollen.projektRolle(BESITZER), 'besitzer');
+    // Liest er F nicht mehr, ist die Bindung tot (Binder ohne Recht) → keine.
+    const ohne = new ProjektRollen(grundWelt().kennel('F', { ownerId: FREMD }), BESITZER, [A, F]);
+    assert.deepEqual(await ohne.rolleUeber(F, BESITZER), { rolle: 'keine', darfLesen: false });
+});
+
+test('Nira F5: Projekt-Besitzer ueber die Bindung eines Editors → min(ACL, Rolle des Binders), nie besitzer', async () => {
+    // B gehoert dem Editor und ist von ihm gebunden; der Projekt-Besitzer liest B.
+    let w = grundWelt().kennel('B', { ownerId: EDITOR, viewers: [LESER_B, BESITZER] });
+    let rollen = new ProjektRollen(w, BESITZER, [A, B]);
+    assert.deepEqual(await rollen.rolleUeber(B, BESITZER), { rolle: 'leser', darfLesen: true });
+    // Ist er an B Editor: hoechstens die Rolle des Binders (editor).
+    w = grundWelt().kennel('B', { ownerId: EDITOR, editors: [BESITZER] });
+    rollen = new ProjektRollen(w, BESITZER, [A, B]);
+    assert.deepEqual(await rollen.rolleUeber(B, BESITZER), { rolle: 'editor', darfLesen: true });
+    // Oeffentlich: leser; die Projektrolle (Verwaltung, Plugin-Routen) bleibt besitzer.
+    w = grundWelt().kennel('B', { ownerId: EDITOR, visibility: 'public' });
+    rollen = new ProjektRollen(w, BESITZER, [A, B]);
+    assert.deepEqual(await rollen.rolleUeber(B, BESITZER), { rolle: 'leser', darfLesen: true });
+    assert.equal(await rollen.projektRolle(BESITZER), 'besitzer');
+    // Verliert der Editor seine Projektrolle, bekommt auch der Besitzer ueber B nichts mehr.
+    w = grundWelt().kennel('A', {}).kennel('B', { ownerId: EDITOR, visibility: 'public' });
+    rollen = new ProjektRollen(w, BESITZER, [A, B]);
+    assert.deepEqual(await rollen.rolleUeber(B, BESITZER), { rolle: 'keine', darfLesen: false });
 });
 
 test('Editor-Recht im Projekt entzogen: seine Bindungen geben nur noch, was er jetzt hat', async () => {

@@ -6,7 +6,10 @@
 //      hat den Kennel noch in der Hand, Kennel mit Besitzer).
 //   2. Der Kennel ist nicht eingefroren.
 //   3. Der Ausfuehrende ist IMMER der Besitzer des Lauscher-Kennels — nie ein Editor, nie der Binder, wenn er nicht Besitzer ist.
-//   4. Eigene Hand des Besitzers (KennelRunHandler.eigeneHandLuecke === null: keine fremden Dogs, bestaetigt).
+//   4. Keine Editoren am Lauscher-Kennel (grund `editoren`): jeder Editor aendert den Code, der als Besitzer laeuft, auch auf
+//      Wegen ohne Speichern (Kopfversion loeschen). Eigene Hand des Besitzers (KennelRunHandler.eigeneHandLuecke === null:
+//      keine fremden Dogs, Kopfversion vom Besitzer gespeichert bzw. bestaetigt — speichert ein Editor oder loescht ein
+//      Nicht-Besitzer die Kopfversion, ist die Bestaetigung leer → `nicht_bestaetigt`).
 //   5. Der Binder hat im Projekt heute noch mindestens `leser` (ProjektRollen.projektRolle).
 // `laufe`: Kopf noch einmal laden und Besitzer und eigene Hand erneut pruefen (zwischen Pruefung und Lauf kann der Kennel
 // uebertragen oder geaendert worden sein), Zulassung wie MCP (RunGates.requestRun: 429 → Wartezeit, 503 → 60 s), dann
@@ -20,7 +23,9 @@ import type { IKennelConfig, VmGlobalCapabilityContext } from '@martinschmiesche
 import type { KennelRunHandler } from '../../api/routes/KennelRunHandler';
 import type { IProjektStore, ProjektZugangZeile } from '../../config/projekte/IProjektStore';
 import type { AuthCtx } from '../../mcp/auth/middleware';
+import type { AclEntity } from '../../mcp/auth/visibility';
 import type { AdmissionDenial, PendingAdmission } from '../../server-app/runAdmission';
+import { BesitzBestaetigung } from '../dogAccess';
 import { LeadOutcome } from '../LeadOutcome';
 import type { ProjektMelderLaufErgebnis, ProjektMelderPruefung, ProjektMeldung } from './ProjektMelder';
 import { ProjektRollen, type ProjektKennelAuskunft } from './ProjektRollen';
@@ -166,8 +171,8 @@ export class ProjektLauscherLauf {
     }
 
     /**
-     * Der Kopf des Lauscher-Kennels unter seiner Lineage-ID, wie er laufen wird: gehoert `besitzer`, hat Dogs, und der Besitzer
-     * fuehrt ihn als eigenen aus (eigene, bestaetigte Hand, keine fremden Dogs).
+     * Der Kopf des Lauscher-Kennels unter seiner Lineage-ID, wie er laufen wird: gehoert `besitzer`, hat keine Editoren, hat
+     * Dogs, und der Besitzer fuehrt ihn als eigenen aus (eigene, bestaetigte Hand, keine fremden Dogs).
      */
     private static async kopfFuer(laeufer: ProjektLauscherLaeufer, kennelId: string, besitzer: string): Promise<Kopf> {
         const config = await laeufer.loadKennelConfig(kennelId);
@@ -175,6 +180,8 @@ export class ProjektLauscherLauf {
         if (ProjektLauscherLauf.echterNutzer((config as { ownerId?: unknown }).ownerId) !== besitzer) {
             return { ok: false, grund: 'besitzer_gewechselt' };
         }
+        // Der Lauf traegt die Identitaet des Besitzers: niemand sonst darf seinen Code aendern koennen.
+        if (BesitzBestaetigung.hatFremdeEditoren(config as unknown as AclEntity)) return { ok: false, grund: 'editoren' };
         if ((config.dogIds ?? []).length === 0) return { ok: false, grund: 'ohne_dogs' };
         const luecke = await laeufer.eigeneHandLuecke(config, besitzer);
         if (luecke !== null) return { ok: false, grund: luecke };

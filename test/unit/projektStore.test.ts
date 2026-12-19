@@ -5,7 +5,8 @@
  * - binde: eine Bindung voll/lesen/eingang/gemini je Kennel, Lauscher fuer mehrere Projekte, Grenzen 20/5, vorhanden;
  * - Lauscher-Merker: beanspruche zweimal → nur der erste; zwei Clients parallel → genau einer; faellig, gemeldet, fehlgeschlagen;
  * - loesche(pid) leert die vier Tabellen nur fuer diese pid; Geburtsstempel; Projekt ohne Bindung bleibt beim Besitzer;
- * - Grenzen: hoechstens MAX_KNOTEN_JE_PROJEKT Knoten (Abbruch, nichts geschrieben); offene Eingaenge zaehlen im tx;
+ * - Grenzen: hoechstens MAX_KNOTEN_JE_PROJEKT Knoten ausser verworfenen (Abbruch, nichts geschrieben), mit `reserve`
+ *   KNOTEN_RESERVE_PFLICHT darueber; offene Eingaenge zaehlen im tx;
  *   ereignisse mit mehr als 500 knotenNrs (Stuecke) liefert die neuesten in richtiger Ordnung, auch mit Fortsetzung.
  *
  * Die Datei store/prisma/test-unit-projekte.db wird je Lauf geloescht und per `prisma db push --skip-generate` neu angelegt
@@ -27,6 +28,7 @@ import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
 import {
+    KNOTEN_RESERVE_PFLICHT,
     MAX_KNOTEN_JE_PROJEKT,
     type ProjektAenderung,
     type ProjektKnotenNeu,
@@ -515,6 +517,41 @@ test('aendere: hoechstens MAX_KNOTEN_JE_PROJEKT Knoten — darueber Abbruch zu_v
                 ereignisse: [{ knotenNr: 1, art: 'geaendert', vonArt: 'agent', von: 'u1', kurz: 'k' }],
             }))
         ).ok,
+    );
+});
+
+test('aendere: verworfene Knoten zaehlen nicht; `reserve` darf KNOTEN_RESERVE_PFLICHT ueber die Grenze', async () => {
+    const pid = await neuesProjekt();
+    // 3000 verworfene (z. B. gesichtete Eingaenge) und MAX - 1 lebende: Platz fuer genau einen.
+    await saeeKnoten(pid, 3000, 'eingang', 'verworfen');
+    await saeeKnoten(pid, MAX_KNOTEN_JE_PROJEKT - 1, 'bereich', 'offen');
+    const plan = (n: number, reserve?: boolean) => async (): Promise<ProjektAenderung<string>> => ({
+        wert: 'ok',
+        neu: Array.from({ length: n }, (_, i) => aufgabe(`neu ${i}`)),
+        ...(reserve === undefined ? {} : { reserve }),
+    });
+    const grund = (r: { ok: boolean }): unknown => (!r.ok && 'grund' in r ? r.grund : null);
+    assert.equal(grund(await store.aendere(pid, plan(2))), 'zu_viele_knoten');
+    assert.ok((await store.aendere(pid, plan(1))).ok);
+    assert.equal(grund(await store.aendere(pid, plan(1))), 'zu_viele_knoten');
+    assert.equal(grund(await store.aendere(pid, plan(1, false))), 'zu_viele_knoten');
+    // Reserve: bis MAX + KNOTEN_RESERVE_PFLICHT, keiner mehr.
+    assert.equal(grund(await store.aendere(pid, plan(KNOTEN_RESERVE_PFLICHT + 1, true))), 'zu_viele_knoten');
+    assert.ok((await store.aendere(pid, plan(KNOTEN_RESERVE_PFLICHT, true))).ok);
+    assert.equal(grund(await store.aendere(pid, plan(1, true))), 'zu_viele_knoten');
+    // Gezaehlt nach den Updates derselben Aenderung: wer im selben Zug einen Knoten verwirft, bekommt dessen Platz.
+    const [frei] = await store.knoten(pid, [3001], false);
+    assert.equal(frei.status, 'offen');
+    const r = await store.aendere(pid, async () => ({
+        wert: 'ok',
+        knoten: [{ nr: frei.nr, erwartet: { status: frei.status, ver: frei.ver }, setze: { status: 'verworfen' } }],
+        neu: [aufgabe('Ersatz')],
+        reserve: true,
+    }));
+    assert.ok(r.ok);
+    assert.equal(
+        await prisma.projektKnoten.count({ where: { pid, status: { not: 'verworfen' } } }),
+        MAX_KNOTEN_JE_PROJEKT + KNOTEN_RESERVE_PFLICHT,
     );
 });
 

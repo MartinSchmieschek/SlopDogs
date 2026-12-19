@@ -63,7 +63,22 @@ const BINDUNGSARTEN: readonly ProjektBindungsArt[] = ['voll', 'lesen', 'eingang'
 /** Aus diesen Bindungen des Besitzers kann ein anderer Nutzer Editor werden (lesen gibt hoechstens leser). */
 const EDITOR_ARTEN: ReadonlySet<string> = new Set(['voll', 'gemini']);
 
-/** Die Kennel-Welt des Dienstes: Kopf und Geburt (fuer die Rollen) und die Kennels in der Hand eines Nutzers (Liste). */
+/** Der Kopf eines Kennels liess sich nicht lesen (kein „gibt es nicht“): der Aufruf bricht ab, nichts wird geloescht. */
+export class ProjektKennelLesefehler extends Error {
+    constructor() {
+        super('The kennel head could not be read.');
+        this.name = 'ProjektKennelLesefehler';
+    }
+}
+
+/** Kopf und Zeile so oft lesen, bevor ein Scheitern als Lesefehler gilt (ein Kopfwechsel dazwischen). */
+const KOPF_VERSUCHE = 2;
+
+/**
+ * Die Kennel-Welt des Dienstes: Kopf und Geburt (fuer die Rollen) und die Kennels in der Hand eines Nutzers (Liste).
+ * Vertrag von `kopf`: null nur, wenn es den Kennel sicher nicht gibt; ein Lesefehler WIRFT. Eine Bindung gilt nie wegen
+ * eines Lesefehlers als tot — der Aufruf (Binden, Lauf, Lauscher) bricht ab, geloescht wird nichts.
+ */
 export interface ProjektKennelVerzeichnis extends ProjektKennelAuskunft {
     /** Lineages, die der Nutzer besitzt oder editiert — Kandidaten der Liste; die Rolle rechnet der Dienst danach. */
     inHand(nutzerId: string): Promise<readonly string[]>;
@@ -84,19 +99,31 @@ export class ProjektKennelWelt implements ProjektKennelVerzeichnis {
         private readonly store: Pick<IProjektStore, 'geburtVon'>,
     ) {}
 
+    /**
+     * Erst die Kopfversion der Lineage (KennelKopf, sonst Kopfregel), dann genau diese Zeile — nie eine alte Version, deren
+     * eigene Besitz-Bestaetigung sonst mitkaeme. „Fehlt“ (null) sagt nur getVersionHead: es faengt keine Fehler ab und
+     * liefert null nur ohne Kopf. getById dagegen meldet fehlend und Lesefehler gleich (`ok: false`) — scheitert es an
+     * einem eben gefundenen Kopf, ist das ein Lesefehler oder ein Kopfwechsel dazwischen (Version geloescht): einmal von
+     * vorn, dann werfen. Nie den Text des Fehlers weitergeben (er traegt Store-Details).
+     */
     async kopf(kennelId: string): Promise<ProjektKennelAcl | null> {
         if (typeof kennelId !== 'string' || !kennelId) return null;
-        // Erst die Kopfversion der Lineage (KennelKopf, sonst Kopfregel), dann genau diese Zeile — nie eine alte Version,
-        // deren eigene Besitz-Bestaetigung sonst mitkaeme.
-        const kopf = await this.kennels.getVersionHead(kennelId);
-        if (!kopf?.id || !kopf.lineageId) return null;
-        const antwort = await this.kennels.getById(kopf.id);
-        const daten = antwort.ok ? (antwort.data as (IKennelConfig & Record<string, unknown>) | null) : null;
-        if (!daten || daten.id !== kopf.id) return null;
-        const acl: AclEntity = { ...aclOf(daten), id: kopf.id, lineageId: kopf.lineageId };
+        for (let versuch = 0; versuch < KOPF_VERSUCHE; versuch++) {
+            const kopf = await this.kennels.getVersionHead(kennelId);
+            if (!kopf?.id || !kopf.lineageId) return null;
+            const antwort = await this.kennels.getById(kopf.id);
+            const daten = antwort.ok ? (antwort.data as (IKennelConfig & Record<string, unknown>) | null) : null;
+            if (daten && daten.id === kopf.id) return ProjektKennelWelt.acl(kopf.id, kopf.lineageId, daten);
+        }
+        throw new ProjektKennelLesefehler();
+    }
+
+    /** Der Kopf aus genau der Zeile der Kopfversion: ACL aus ihren Spalten, Bestaetigungen dieser Zeile. */
+    private static acl(id: string, lineageId: string, daten: IKennelConfig & Record<string, unknown>): ProjektKennelAcl {
+        const acl: AclEntity = { ...aclOf(daten), id, lineageId };
         const text = (wert: unknown): string | null => (typeof wert === 'string' && wert ? wert : null);
         return {
-            lineageId: kopf.lineageId,
+            lineageId,
             name: text(daten.name),
             ownerId: text(acl.ownerId),
             editors: parseList(acl.editors),
@@ -421,7 +448,7 @@ export class ProjektDienst implements IPluginProjekte {
             );
         let ergebnis = await binde();
         // Eine tote exklusive Bindung in einem fremden Projekt haelt den Kennel nicht fest: sie faellt, dann ein zweiter Versuch.
-        if (ergebnis === 'vergeben' && (await this.toteExklusiveLoesen(pid, lineageId, nutzerId))) ergebnis = await binde();
+        if (ergebnis === 'vergeben' && (await this.toteExklusiveLoesen(pid, lineageId))) ergebnis = await binde();
         switch (ergebnis) {
             case 'angelegt':
                 break;
@@ -449,6 +476,9 @@ export class ProjektDienst implements IPluginProjekte {
         const lineageId = kennel.wert.lineageId;
         const zugang = zugriff.wert.zugaenge.find((z) => z.kennelId === lineageId);
         if (!zugang) return ProjektDienst.fehler('nicht_gefunden', 'This kennel is not bound to the project.');
+        // Nur eine tote Bindung (wie im Reiter): eine lebende neu zu binden wechselte still den Binder — Rollen Dritter und
+        // ein Lauscher des Besitzers fielen weg, ohne dass die Liste es zeigt. Ein Lesefehler wirft (nie „tot“).
+        if ((await zugriff.wert.rollen.lebt(zugang)).lebt) return ProjektDienst.fehler('konflikt', 'This binding is alive.');
         const geburt = await this.store.geburtSichern(lineageId);
         const neu = await this.store.bindeNeu(
             pid,
@@ -560,10 +590,14 @@ export class ProjektDienst implements IPluginProjekte {
     /**
      * Die exklusive Bindung des Kennels in einem anderen Projekt, wenn sie tot ist (gleiche Pruefung wie ueberall:
      * ProjektRollen.lebt), entfernen — sonst koennte niemand den Kennel je wieder binden: sein Besitzer sieht das fremde
-     * Projekt nicht und kann sie dort nicht loesen. Das Ereignis im fremden Projekt nennt weder Kennel noch Projekt.
-     * true = eine tote Bindung ist weg (dann lohnt ein zweiter Versuch); eine lebende bleibt.
+     * Projekt nicht und kann sie dort nicht loesen. Das Ereignis im fremden Projekt nennt weder Kennel noch Projekt noch den
+     * Ausloesenden (`von` leer: er hat dort keine Rolle).
+     * - Geloescht wird nur die beurteilte Zeile (loeseWenn: Art, Geburt, Binder — in einer Transaktion): bindet der Besitzer
+     *   des fremden Projekts zwischen Beurteilung und Loeschen neu, bleibt seine Bindung, und Binden endet mit `konflikt`.
+     * - Ein Lesefehler beim Beurteilen wirft (ProjektKennelVerzeichnis.kopf) — Binden bricht ab, nichts wird geloescht.
+     * true = eine tote Bindung ist weg (dann lohnt ein zweiter Versuch); eine lebende oder veraenderte bleibt.
      */
-    private async toteExklusiveLoesen(pid: string, lineageId: string, nutzerId: string): Promise<boolean> {
+    private async toteExklusiveLoesen(pid: string, lineageId: string): Promise<boolean> {
         const fremd = (await this.store.zugaengeVonKennel(lineageId)).find((z) => z.pid !== pid && EXKLUSIVE_ZUGANG_ARTEN.includes(z.art));
         if (!fremd) return false;
         const kopf = await this.store.kopf(fremd.pid);
@@ -572,10 +606,11 @@ export class ProjektDienst implements IPluginProjekte {
             const stand = await new ProjektRollen(this.kennels, kopf.besitzerId, [fremd]).lebt(fremd);
             if (stand.lebt) return false;
         }
-        const geloest = await this.store.loese(fremd.pid, lineageId, {
+        const erwartet = { art: fremd.art, geburt: fremd.geburt, gebundenVon: fremd.gebundenVon };
+        const geloest = await this.store.loeseWenn(fremd.pid, lineageId, erwartet, {
             art: 'bindung',
             vonArt: 'nutzer',
-            von: nutzerId,
+            von: '',
             kurz: `Dead binding removed (${fremd.art})`,
         });
         if (!geloest) return false;

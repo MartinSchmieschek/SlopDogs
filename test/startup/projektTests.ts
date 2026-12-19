@@ -10,7 +10,8 @@
  *   - Bindungen: mehrere Kennels je Projekt, lesen schreibt nie, tote Bindung (Kennel geloescht, gleiche ID neu angelegt),
  *     deleteVersion aendert nichts, Projekt ohne Bindung bleibt, Rollen-Obergrenzen, Rechte zum Binden, Entzug, ein
  *     Kennel nur einmal exklusiv; eine tote exklusive Bindung in einem fremden Projekt blockiert den Kennel nicht (Ex-Editor,
- *     Neuanlage); Bindungs-Ereignisse ohne Kennel-ID; Loesen und Neu-Binden vergessen die Kopien des Kennels.
+ *     Neuanlage; das Ereignis dort nennt den Ausloesenden nicht); neu binden nur fuer tote Bindungen (lebend: konflikt, REST
+ *     409); Bindungs-Ereignisse ohne Kennel-ID; Loesen und Neu-Binden vergessen die Kopien des Kennels.
  *   - Routen (Plugin `projekt` aus dem Paket): 401, 403 mit Token, Origin null, Liste bis Delete project.
  *
  * Kennels, Dogs und die Projekte der Test-Nutzer raeumt die Suite wieder ab. Die Geburtsstempel (KennelGeburt) ihrer Kennels
@@ -498,8 +499,8 @@ export class ProjektTests {
         ProjektTests.erwarte(sichtE.bindungen.length === 0, `Es Projekt zeigt die Bindung: ${JSON.stringify(sichtE.bindungen)}`);
         const entfernt = await this.letztesEreignis(pe);
         ProjektTests.erwarte(
-            entfernt.art === 'bindung' && entfernt.kurz === 'Dead binding removed (voll)',
-            `Ereignis im Projekt von E: ${entfernt.art} ${entfernt.kurz}`,
+            entfernt.art === 'bindung' && entfernt.kurz === 'Dead binding removed (voll)' && entfernt.von === '',
+            `Ereignis im Projekt von E: ${entfernt.art} ${entfernt.kurz} von=${entfernt.von}`,
         );
         ProjektTests.erwarte(this.vergessen.includes(k), 'Kopien des Kennels nicht vergessen');
         await this.ok(k, this.O, { op: 'anlegen', art: 'frage', titel: 'zurueck beim Besitzer' });
@@ -518,6 +519,15 @@ export class ProjektTests {
         ProjektTests.erwarte((await this.store.kopf(pf))!.knotenNr === 1, 'nicht ins Projekt von F geschrieben');
 
         // Bindungs-Ereignisse nennen nie die Kennel-ID (jeder Leser sieht den Verlauf); Loesen und Neu-Binden vergessen Kopien.
+        // Neu binden nur fuer eine tote Bindung (Nira F2): die lebende bleibt, wie sie ist.
+        const lebend = await this.dienst.neuBinden(this.F, pf, kn);
+        ProjektTests.erwarte(
+            !lebend.ok && lebend.fehler === 'konflikt' && lebend.text === 'This binding is alive.',
+            `neu binden lebend: ${JSON.stringify(lebend)}`,
+        );
+        // Tot machen (neu angelegt, derselbe Besitzer), dann neu binden.
+        ProjektTests.erwarte((await this.deps.kennelsController.delete(kn)).ok, 'Kennel loeschen (2)');
+        await this.kennels.kennel({ id: kn, name: 'noch einmal neu', dogIds: DOGS, visibility: 'private', ownerId: this.F } as never);
         this.vergessen.length = 0;
         ProjektTests.daten(await this.dienst.neuBinden(this.F, pf, kn), 'neu binden');
         ProjektTests.erwarte(this.vergessen.includes(kn), 'neu binden vergisst die Kopien nicht');
@@ -633,6 +643,14 @@ export class ProjektTests {
                 gebunden.status === 200 && bindungen(gebunden)[0]?.kennel === k.id && bindungen(gebunden)[0]?.kennelName === 'Projekt w1',
                 `binden: ${gebunden.status} ${gebunden.body}`,
             );
+            // Neu binden nur fuer tote Bindungen: lebend 409 konflikt; neu angelegt (tot) → neu gebunden, lebt.
+            const lebend = await http.request('POST', `/api/projekt/${pid}/bindungen/${k.id}/neu`, O);
+            ProjektTests.erwarte(
+                lebend.status === 409 && json(lebend).fehler === 'konflikt',
+                `neu binden lebend: ${lebend.status} ${lebend.body}`,
+            );
+            ProjektTests.erwarte((await this.deps.kennelsController.delete(k.id)).ok, 'w1 loeschen');
+            await this.kennel('w1', { ownerId: this.O, editors: [this.E] });
             const neuGebunden = await http.request('POST', `/api/projekt/${pid}/bindungen/${k.id}/neu`, O);
             ProjektTests.erwarte(
                 neuGebunden.status === 200 && bindungen(neuGebunden)[0]?.lebt === true,

@@ -253,6 +253,7 @@ model ProjektKnoten {
   @@id([pid, nr])
   @@index([pid, elternNr])
   @@index([pid, wartetAuf])
+  @@index([pid, status])               // Knotengrenze (nicht verworfen) und offene Eingaenge
 }
 
 // Verlauf je Projekt, Nummern lueckenlos aus ProjektKopf.ereignisNr. knotenNr 0 = das Projekt selbst (Einstellung, Bindung).

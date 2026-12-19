@@ -8,7 +8,8 @@
  * Lauscher-Bindung des Projekts einen Lauf des Lauscher-Kennels mit den neuen Ereignissen als Body.
  *
  * - Doppellauf bei zwei Instanzen verhindert der Merker in der Ablage (`beanspruche`): nur wer ihn bekommt, laeuft.
- * - Vor jedem Lauf prueft die eingespritzte `pruefe` frisch (Bindung lebt, eigene Hand, keine Editoren, Binder >= leser)
+ * - Vor jedem Lauf prueft die eingespritzte `pruefe` frisch (Bindung lebt, keine Editoren am Lauscher-Kennel, eigene Hand
+ *   mit Bestaetigung des Besitzers an der Kopfversion, Binder >= leser; ein Lesefehler ist ein Scheitern, nie „tot“)
  *   und nennt den Ausfuehrenden (Kennel-Besitzer des Lauscher-Kennels). Scheitert sie, gibt es keinen Lauf.
  * - Ereignisse mit `vonArt = 'lauscher'` stossen nie einen Lauf an (Schleifen-Bremse); im Body stehen sie, wenn auch
  *   andere Ereignisse den Lauf ausloesen. Nach dem Filter nichts uebrig → gemeldet ohne Lauf, ohne Sperre.
@@ -63,7 +64,7 @@ export interface ProjektMelderTimer {
 
 export interface ProjektMelderAbhaengigkeiten {
     readonly store: IProjektStore;
-    /** Prueft vor jedem Lauf (frisch, nie gemerkt): Bindung lebt, eigene Hand, keine Editoren, Binder >= leser. */
+    /** Prueft vor jedem Lauf (frisch, nie gemerkt): Bindung lebt, keine Editoren am Lauscher-Kennel, eigene Hand, Binder >= leser. */
     pruefe(zugang: ProjektZugangZeile): Promise<ProjektMelderPruefung>;
     /** Startet den Lauf des Lauscher-Kennels (weg lauscher, anfrageBody true, projekt = pid) als `ausfuehrender`. */
     laufe(zugang: ProjektZugangZeile, ausfuehrender: string, body: ProjektMeldung, signal: AbortSignal): Promise<ProjektMelderLaufErgebnis>;

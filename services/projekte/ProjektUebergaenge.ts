@@ -9,9 +9,15 @@
 // - Gebaut wird, was freigegeben wurde: in `in_arbeit` und `abnahme` ist der Inhalt der Aufgabe gesperrt (aendern →
 //   `konflikt`/`gesperrt`; Kinder darunter bleiben erlaubt), und `fertig erledigt` wie `abnehmen` verlangen zusaetzlich
 //   freigabeVer == ver (sonst `konflikt`/`freigabe_veraltet`).
+// - Gemini (vonArt `gemini`, nur weg shell): kein neuer Knoten unter einem Vorfahren in `in_arbeit` oder `abnahme` (die
+//   ganze Kette; anlegen, eingang_uebernehmen, die Fragen von pruefen/fertig/zurueckweisen) → `keine_rechte`/
+//   `gesperrt_gemini` — sonst laese ein Worker im Teilbaum Anweisungen, die niemand freigegeben hat. Die Aufgabe, deren
+//   eigene Fragen eine Op anlegt, zaehlt nicht mit: sie geht in derselben Op nach `rueckfrage`.
 // - Grenzen: hoechstens MAX_TIEFE_KNOTEN Ebenen (anlegen/uebernehmen unter einem Knoten dieser Tiefe → `ungueltig`/
 //   `zu_tief`), hoechstens MAX_OFFENE_EINGAENGE_JE_PROJEKT Eingaenge in `neu` (einwerfen → `ungueltig`/
-//   `zu_viele_eingaenge`); die Knotenzahl je Projekt prueft die Ablage (`ungueltig`/`zu_viele_knoten`).
+//   `zu_viele_eingaenge`); die Knotenzahl je Projekt prueft die Ablage (`ungueltig`/`zu_viele_knoten`, Verworfenes
+//   zaehlt nicht). Die Pflicht-Ops (pruefen fragen, fertig fragen/gescheitert, zurueckweisen) duerfen in die Reserve
+//   darueber (`ProjektAenderung.reserve`): ein Worker meldet sein Scheitern, eine Abnahme laesst sich zurueckweisen.
 // - Rueckfall (2.6): jede Aenderung im Zweig (anlegen darunter, aendern, antworten, verwerfen, erledigen, Eingang
 //   darunter uebernehmen) setzt die naechste Aufgaben-Vorfahrin in rueckfrage/bereit/freigegeben/abnahme zurueck auf
 //   pruefung (wartet worker), die Freigabe verfaellt; bei `aendern` einer Aufgabe auch sie selbst. Nur die naechste
@@ -126,6 +132,7 @@ class Planung {
     private readonly updates: ProjektKnotenUpdate[] = [];
     private readonly neu: ProjektKnotenNeu[] = [];
     private readonly ereignisse: ProjektEreignisNeu[] = [];
+    private reserve = false;
 
     constructor(
         private readonly kopf: ProjektKopfZeile,
@@ -157,8 +164,13 @@ class Planung {
         return this.kopf.ereignisNr + 1 + i;
     }
 
+    /** Pflicht-Op: die neuen Knoten duerfen in die Reserve ueber der Knotengrenze (IProjektStore). */
+    nutztReserve(): void {
+        this.reserve = true;
+    }
+
     fertig(wert: ProjektSchreibDaten): ProjektAenderung<ProjektSchreibDaten> {
-        return { wert, knoten: this.updates, neu: this.neu, ereignisse: this.ereignisse };
+        return { wert, knoten: this.updates, neu: this.neu, ereignisse: this.ereignisse, ...(this.reserve ? { reserve: true } : {}) };
     }
 }
 
@@ -255,6 +267,7 @@ export class ProjektUebergaenge {
 
     private async anlegen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const ort = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
+        if (ort) this.pruefeGeminiOrt([ort.knoten, ...ort.vorfahren]);
         const eltern = ort?.knoten ?? null;
         const art = f.art!;
         const status = art === 'aufgabe' ? 'entwurf' : 'offen';
@@ -349,6 +362,7 @@ export class ProjektUebergaenge {
         if (e.art !== 'eingang') throw new Abgelehnt(abbruch('ungueltig', `art_${e.art}`));
         ProjektUebergaenge.pruefeStand(e, f.ver, 'neu');
         const ort = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
+        if (ort) this.pruefeGeminiOrt([ort.knoten, ...ort.vorfahren]);
         const eltern = ort?.knoten ?? null;
         const als = f.als!;
         const status = als === 'aufgabe' ? 'entwurf' : 'offen';
@@ -413,7 +427,7 @@ export class ProjektUebergaenge {
         if (f.fragen.length === 0 && (await leser.offeneKindFragen(k.nr)).length === 0) {
             throw new Abgelehnt(abbruch('ungueltig', 'keine_fragen'));
         }
-        return this.rueckfrage(p, k, 'pruefen', 'geprueft_fragen', befund, f.fragen);
+        return this.rueckfrage(p, leser, k, 'pruefen', 'geprueft_fragen', befund, f.fragen);
     }
 
     private async fertig(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
@@ -447,24 +461,33 @@ export class ProjektUebergaenge {
         }
         if (f.ergebnis === 'gescheitert') {
             const frage: NeueFrage = { titel: kappe(`Gescheitert: ${k.titel}`, GRENZE_TITEL), kurz: befund.kurz, text: f.befund ?? '' };
-            return this.rueckfrage(p, k, 'fertig', 'gescheitert', befund, [frage, ...f.fragen], losgelassen);
+            return this.rueckfrage(p, leser, k, 'fertig', 'gescheitert', befund, [frage, ...f.fragen], losgelassen);
         }
         if (f.fragen.length === 0 && (await leser.offeneKindFragen(k.nr)).length === 0) {
             throw new Abgelehnt(abbruch('ungueltig', 'keine_fragen'));
         }
-        return this.rueckfrage(p, k, 'fertig', 'geprueft_fragen', befund, f.fragen, losgelassen);
+        return this.rueckfrage(p, leser, k, 'fertig', 'geprueft_fragen', befund, f.fragen, losgelassen);
     }
 
-    /** Aufgabe → rueckfrage (wartet mensch) mit den Fragen des Workers als Kinder; kein Rueckfall (eigene Fragen). */
-    private rueckfrage(
+    /**
+     * Aufgabe → rueckfrage (wartet mensch) mit den Fragen des Workers als Kinder; kein Rueckfall (eigene Fragen). Die
+     * Pflicht-Ops, die hierher fuehren, duerfen in die Reserve ueber der Knotengrenze.
+     */
+    private async rueckfrage(
         p: Planung,
+        leser: ProjektTxLeser,
         k: ProjektKnotenZeile,
         op: ProjektOp,
         art: string,
         befund: { kurz: string; text: string | null },
         fragen: readonly NeueFrage[],
         zusatz: ProjektKnotenFelder = {},
-    ): ProjektAenderung<ProjektSchreibDaten> {
+    ): Promise<ProjektAenderung<ProjektSchreibDaten>> {
+        // k selbst geht nach rueckfrage — fuer Gemini zaehlen nur seine Vorfahren.
+        if (fragen.length > 0 && k.elternNr !== null && this.aufrufer.vonArt === 'gemini') {
+            this.pruefeGeminiOrt(await leser.vorfahren(k.nr));
+        }
+        p.nutztReserve();
         p.aendere(k, { status: 'rueckfrage', wartetAuf: 'mensch', ...zusatz });
         const ereignis = p.ereignis({
             knotenNr: k.nr,
@@ -516,7 +539,7 @@ export class ProjektUebergaenge {
         const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, f.ver, 'abnahme');
         const kurz = f.kurz ?? kappe(f.text ?? '', GRENZE_KURZ);
         const frage: NeueFrage = { titel: kappe(`Zurueckgewiesen: ${k.titel}`, GRENZE_TITEL), kurz, text: f.text ?? '' };
-        return this.rueckfrage(p, k, 'zurueckweisen', 'zurueckgewiesen', { kurz: f.kurz ?? '', text: f.text ?? null }, [frage]);
+        return this.rueckfrage(p, leser, k, 'zurueckweisen', 'zurueckgewiesen', { kurz: f.kurz ?? '', text: f.text ?? null }, [frage]);
     }
 
     private async zuruecksetzen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
@@ -635,6 +658,16 @@ export class ProjektUebergaenge {
     /** Gebaut und abgenommen wird nur die freigegebene Version (zweite Sperre neben INHALT_GESPERRT). */
     private static pruefeFreigabe(k: ProjektKnotenZeile): void {
         if (k.freigabeVer !== k.ver) throw new Abgelehnt(abbruch('konflikt', 'freigabe_veraltet', k));
+    }
+
+    /**
+     * Gemini legt nichts unter einer Aufgabe an, die gebaut oder abgenommen wird: `kette` = der kuenftige Elternknoten und
+     * alle seine Vorfahren (bzw. nur die Vorfahren, wenn der Elternknoten in derselben Op nach rueckfrage geht).
+     */
+    private pruefeGeminiOrt(kette: readonly ProjektKnotenZeile[]): void {
+        if (this.aufrufer.vonArt !== 'gemini') return;
+        const gesperrt = kette.find((k) => INHALT_GESPERRT.has(k.status));
+        if (gesperrt) throw new Abgelehnt(abbruch('keine_rechte', 'gesperrt_gemini', gesperrt));
     }
 
     /** In `in_arbeit` handelt nur der Halter (anonym nie). */

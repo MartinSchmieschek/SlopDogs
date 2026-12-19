@@ -9,8 +9,10 @@
 // - Projektrolle(U): besitzer = Projekt-Besitzer; sonst das Maximum ueber die lebenden Bindungen des Projekt-Besitzers
 //   (voll/gemini/lesen; lesen hoechstens leser) von aclRolle(U); Bindungen anderer Binder zaehlen nie (keine
 //   Selbststuetzung); anonym zaehlt nicht. Ergebnis besitzer | editor | leser | keine.
-// - Rolle ueber eine Bindung B: der Projekt-Besitzer mit Lesen am Kennel → besitzer; sonst min(aclRolle(U, K),
-//   Rolle des Binders), Rolle des Binders = besitzer, wenn er der Projekt-Besitzer ist, sonst seine Projektrolle.
+// - Rolle ueber eine Bindung B: der Projekt-Besitzer ueber eine Bindung, die er selbst gesetzt hat, mit Lesen am
+//   Kennel → besitzer; sonst min(aclRolle(U, K), Rolle des Binders) — auch fuer den Projekt-Besitzer ueber eine
+//   Bindung eines Editors (sonst handelte er unter P3 mit der Besitzerrolle, wo der Kennel und seine Dogs dem Editor
+//   gehoeren). Rolle des Binders = besitzer, wenn er der Projekt-Besitzer ist, sonst seine Projektrolle.
 // Super-User bekommen keine Sonderrolle: jedes Praedikat laeuft mit `isSuperUser: false`.
 
 import type { ProjektZugangZeile } from '../../config/projekte/IProjektStore';
@@ -39,7 +41,7 @@ export interface ProjektKennelAcl {
 
 /** Die Kennel-Welt, wie der Dienst sie den Rollen gibt. */
 export interface ProjektKennelAuskunft {
-    /** Kopfversion der Lineage; null = es gibt den Kennel nicht. */
+    /** Kopfversion der Lineage; null = es gibt den Kennel nicht; ein Lesefehler wirft (nie als tot werten, Nira F1). */
     kopf(lineageId: string): Promise<ProjektKennelAcl | null>;
     /** Der aktuelle Geburtsstempel (KennelGeburt) oder null. */
     geburt(lineageId: string): Promise<string | null>;
@@ -115,12 +117,21 @@ export class ProjektRollen {
         const stand = await this.lebt(zugang);
         if (!stand.lebt) return { rolle: 'keine', darfLesen: false };
         const kennel = stand.kennel;
-        if (nutzerId !== null && nutzerId === this.besitzerId && canRead(kennel.acl, ProjektRollen.ctx(nutzerId))) {
+        // Besitzer nur ueber eine Bindung, die er selbst gesetzt hat, an einem Kennel, der ihm gehoert. Sonst gilt auch fuer
+        // ihn min(ACL, Rolle des Binders) — die ACL gibt hoechstens editor (Nira F5: fremde Dogs im fremden Kennel duerfen
+        // seinen Aufruf nicht mit Besitzerrechten umformen).
+        const eigeneBindung = zugang.gebundenVon === this.besitzerId;
+        if (
+            nutzerId !== null &&
+            nutzerId === this.besitzerId &&
+            eigeneBindung &&
+            kennel.acl.ownerId === nutzerId &&
+            canRead(kennel.acl, ProjektRollen.ctx(nutzerId))
+        ) {
             return { rolle: 'besitzer', darfLesen: true };
         }
         const acl = ProjektRollen.aclRolle(nutzerId, kennel);
-        const binder: ProjektRolleOderKeine =
-            zugang.gebundenVon === this.besitzerId ? 'besitzer' : await this.projektRolle(zugang.gebundenVon);
+        const binder: ProjektRolleOderKeine = eigeneBindung ? 'besitzer' : await this.projektRolle(zugang.gebundenVon);
         const rolle = ProjektRang.min(acl.rolle, binder);
         return { rolle, darfLesen: acl.darfLesen && rolle !== 'keine' };
     }

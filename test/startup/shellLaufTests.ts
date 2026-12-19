@@ -6,6 +6,9 @@
  *   - Shell-Kennel: mit fremdem Dog abgelehnt; Editor im reinen Base-Dog-Shell-Kennel kommt nur an Ziele, die er laufen darf (K4).
  *   - Feld: ein Editor aendert die Liste nicht (MCP update_kennel, REST PUT 403), nimmt kennel_lauf nicht auf; der Besitzer nennt
  *     nur eigene Kennels; Versions-GUID wird zur Lineage; Uebertragung leert; Import nur mit eigenen Zielen.
+ *   - Bestaetigung: speichert ein Editor (REST PUT, MCP update_kennel) oder loescht er die Kopfversion (REST DELETE, alte
+ *     bestaetigte Version mit alter Liste wird Kopf), laeuft nichts, bis der Besitzer bestaetigt; loescht der Besitzer seine
+ *     eigene Kopfversion, bleibt die Bestaetigung.
  *   - Projekt: Ziel als `gemini` gebunden → anlegen schreibt (Ereignis vonArt gemini), lesen ohne op geht; als `voll` gebunden
  *     schreibt die Shell nicht; freigeben ueber die Shell nur mit freigebenGemini (auch fuer den Projekt-Besitzer).
  *   - Lauf: Quelle `shell-lauf` gezaehlt, Antwort > 64 KB → 502 zu_gross, Zulassung 429/503 mit Wartezeit.
@@ -134,6 +137,10 @@ export class ShellLaufTests {
             await this.fall(
                 'Shell-Lauf: shellLaufZiele — Editor aendert nicht (MCP, REST 403), Besitzer nur eigene, Uebertragung leert',
                 () => this.feldFall(),
+            );
+            await this.fall(
+                'Shell-Lauf: Bestaetigung — Editor speichert (REST, MCP) oder loescht die Kopfversion (REST) → abgelehnt bis zur Bestaetigung; Besitzer loescht eigene → bleibt',
+                () => this.bestaetigungFall(),
             );
             await this.fall('Shell-Lauf: Import nimmt nur eigene Ziele mit; Export traegt die Liste', () => this.importFall());
             await this.fall('Shell-Lauf: Antwort > 64 KB → 502 zu_gross; Zulassung 429/503 mit Wartezeit, ohne Lauf', () =>
@@ -393,6 +400,91 @@ export class ShellLaufTests {
         // Eine Uebertragung leert die Liste (die Ziele gehoerten dem alten Besitzer).
         ShellLaufTests.erwarte((await this.deps.kennelsController.save({ id: shell, ownerId: this.F })).ok, 'uebertragen');
         ShellLaufTests.erwarte((await this.ziele(shell)).length === 0, 'Liste nach Uebertragung');
+    }
+
+    /**
+     * `shellLaufZiele` greifen nur, wenn die Kopfversion vom Besitzer selbst gespeichert (bzw. bestaetigt) ist — ueber die echten
+     * Eingaenge: ein Editor-Speichern (REST PUT, MCP update_kennel) leert die Bestaetigung; loescht ein Editor die Kopfversion
+     * (REST DELETE), erbt der neue Kopf (eine aeltere, bestaetigte Version mit einer alten Liste) die Bestaetigung nicht.
+     */
+    private async bestaetigungFall(): Promise<void> {
+        const z1 = (await this.kennel('b-z1', { ownerId: this.O }, ZIEL_DOGS)).id;
+        const z2 = (await this.kennel('b-z2', { ownerId: this.O }, ZIEL_DOGS)).id;
+        const shell = (await this.shellKennel('b-shell', [z1, z2], SHELL_DOGS, { editors: [this.E] })).id;
+        const lauf = (ziel: string) => this.shellLauf.lauf(shell, this.O, { ziel });
+        const erwarteAbgelehnt = async (ziel: string, was: string) => {
+            const r = await lauf(ziel);
+            const json = r.json as { fehler?: string; grund?: string };
+            ShellLaufTests.erwarte(
+                r.status === 403 && json.fehler === 'shell_nicht_eigen' && json.grund === 'nicht_bestaetigt',
+                `${was}: ${JSON.stringify(r)}`,
+            );
+        };
+        const erwarteLauf = async (ziel: string, was: string) => {
+            const r = await lauf(ziel);
+            ShellLaufTests.erwarte(r.status === 200, `${was}: ${JSON.stringify(r)}`);
+        };
+        const bestaetige = async () => {
+            const r = await this.mcp('update_kennel', this.O, { id: shell, besitzBestaetigen: true });
+            ShellLaufTests.erwarte(!r.isError, `Besitzer bestaetigt: ${r.text}`);
+        };
+        const bestaetigtVon = async () =>
+            ((await this.deps.kennelsController.getById(shell)).data as { besitzBestaetigtVon?: string | null } | null)
+                ?.besitzBestaetigtVon ?? null;
+        const kopfVersion = async () => (await this.deps.kennelsController.getVersionHead(shell))!.id!;
+        await erwarteLauf(z1, 'vorher');
+
+        await this.mitRest(async (http) => {
+            // 1. Editor speichert per REST PUT.
+            const put = await http.request('PUT', `/api/kennels/${shell}`, ShellLaufTests.kopf(this.E, 'session'), {
+                description: 'Editor REST',
+            });
+            ShellLaufTests.erwarte(put.status === 200, `Editor PUT: ${put.status} ${put.body}`);
+            await erwarteAbgelehnt(z1, 'nach Editor-PUT');
+            await bestaetige();
+            await erwarteLauf(z1, 'nach Bestaetigung (PUT)');
+
+            // 2. Editor speichert per MCP update_kennel.
+            const mcp = await this.mcp('update_kennel', this.E, { id: shell, description: 'Editor MCP' });
+            ShellLaufTests.erwarte(!mcp.isError, `Editor update_kennel: ${mcp.text}`);
+            await erwarteAbgelehnt(z1, 'nach Editor-update_kennel');
+            await bestaetige();
+            await erwarteLauf(z2, 'nach Bestaetigung (MCP)');
+
+            // 3. Der Besitzer nimmt z2 aus der Liste (neue, bestaetigte Kopfversion); der Editor loescht genau diese Version per
+            //    REST DELETE. Kopf wird die aeltere Version mit z2 in der Liste — ohne Bestaetigung, bis der Besitzer sie gibt.
+            const ohneZ2 = await this.mcp('update_kennel', this.O, { id: shell, shellLaufZiele: [z1] });
+            ShellLaufTests.erwarte(!ohneZ2.isError, `Besitzer nimmt z2 heraus: ${ohneZ2.text}`);
+            ShellLaufTests.erwarte(JSON.stringify(await this.ziele(shell)) === JSON.stringify([z1]), 'Liste ohne z2');
+            const z2Raus = await lauf(z2);
+            ShellLaufTests.erwarte(
+                z2Raus.status === 403 && (z2Raus.json as { fehler?: string }).fehler === 'ziel_nicht_erlaubt',
+                `z2 ausserhalb der Liste: ${JSON.stringify(z2Raus)}`,
+            );
+            const neuerKopf = await kopfVersion();
+            const weg = await http.request('DELETE', `/api/kennels/${neuerKopf}`, ShellLaufTests.kopf(this.E, 'session'));
+            ShellLaufTests.erwarte(
+                weg.status === 200 && ShellLaufTests.json(weg).scope === 'version',
+                `Editor DELETE: ${weg.status} ${weg.body}`,
+            );
+            ShellLaufTests.erwarte((await kopfVersion()) !== neuerKopf, 'Kopf nicht gewechselt');
+            ShellLaufTests.erwarte(JSON.stringify(await this.ziele(shell)) === JSON.stringify([z1, z2]), 'alte Liste nicht zurueck');
+            ShellLaufTests.erwarte((await bestaetigtVon()) === null, `Bestaetigung geerbt: ${await bestaetigtVon()}`);
+            await erwarteAbgelehnt(z2, 'z2 nach Editor-DELETE');
+            await erwarteAbgelehnt(z1, 'z1 nach Editor-DELETE');
+            await bestaetige();
+            await erwarteLauf(z2, 'nach Bestaetigung (DELETE)');
+
+            // 4. Der Besitzer loescht seine eigene Kopfversion: die Bestaetigung des neuen Kopfes bleibt.
+            const eigene = await this.mcp('update_kennel', this.O, { id: shell, description: 'Besitzer' });
+            ShellLaufTests.erwarte(!eigene.isError, `Besitzer speichert: ${eigene.text}`);
+            const kopfBesitzer = await kopfVersion();
+            const eigenWeg = await http.request('DELETE', `/api/kennels/${kopfBesitzer}`, ShellLaufTests.kopf(this.O, 'session'));
+            ShellLaufTests.erwarte(eigenWeg.status === 200, `Besitzer DELETE: ${eigenWeg.status} ${eigenWeg.body}`);
+            ShellLaufTests.erwarte((await kopfVersion()) !== kopfBesitzer, 'Kopf nicht gewechselt (Besitzer)');
+            ShellLaufTests.erwarte((await bestaetigtVon()) === this.O, `Bestaetigung nach Besitzer-DELETE: ${await bestaetigtVon()}`);
+            await erwarteLauf(z2, 'nach Besitzer-DELETE');
+        });
     }
 
     private async importFall(): Promise<void> {

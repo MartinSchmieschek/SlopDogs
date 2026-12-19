@@ -20,7 +20,7 @@ const SETTINGS: readonly ISettingRow[] = [
   { key: 'einwerfen', label: 'Feed in', roles: ['anonym', 'leser', 'editor', 'besitzer'], help: 'Who may drop items into the inbox (also anonymous, through a feed-in binding).' },
   { key: 'schreiben', label: 'Write', roles: ['leser', 'editor', 'besitzer'], help: 'Create, change, submit, answer, discard and finish nodes.' },
   { key: 'freigeben', label: 'Approve', roles: ['editor', 'besitzer'], help: 'Release a checked task for work.' },
-  { key: 'freigebenGemini', label: 'Gemini may approve', help: 'Allow approving through the Gemini shell.' },
+  { key: 'freigebenGemini', label: 'Gemini may decide', help: 'Gemini may approve, accept, reject, discard and reset (each still asks for a tap).' },
   { key: 'worker', label: 'Worker', roles: ['leser', 'editor', 'besitzer'], help: 'Check a task, take it, report it done.' },
   { key: 'abnahme', label: 'Acceptance', roles: ['editor', 'besitzer'], help: 'Accept or reject finished work.' },
   { key: 'binden', label: 'Bind kennels', roles: ['editor', 'besitzer'], help: 'Add, remove and rebind kennel bindings.' },

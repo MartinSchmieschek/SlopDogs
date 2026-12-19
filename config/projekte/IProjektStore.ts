@@ -15,10 +15,17 @@ export const MAX_BINDUNGEN_JE_PROJEKT = 20;
 /** Hoechstens so viele Lauscher je Projekt. */
 export const MAX_LAUSCHER_JE_PROJEKT = 5;
 /**
- * Hoechstens so viele Knoten je Projekt. Einzelne Knoten werden nie geloescht, `ProjektKopf.knotenNr` ist also ihre
- * Anzahl — `aendere` prueft unter der Kopfsperre ohne eigene Abfrage und lehnt mit `ungueltig`/`zu_viele_knoten` ab.
+ * Hoechstens so viele Knoten je Projekt, die nicht `verworfen` sind. Verworfenes zaehlt nicht (sonst legten verworfene
+ * Eingaenge ein Projekt dauerhaft still); `ProjektKopf.knotenNr` vergibt nur Nummern und waechst darueber hinaus.
+ * `aendere` zaehlt unter der Kopfsperre in der Transaktion und lehnt mit `ungueltig`/`zu_viele_knoten` ab.
  */
 export const MAX_KNOTEN_JE_PROJEKT = 2000;
+/**
+ * Reserve ueber MAX_KNOTEN_JE_PROJEKT nur fuer die Pflicht-Ops (`ProjektAenderung.reserve`: pruefen fragen, fertig
+ * fragen/gescheitert, zurueckweisen) — damit ein Worker sein Scheitern melden und eine Abnahme zurueckgewiesen werden
+ * kann, auch wenn das Projekt voll ist.
+ */
+export const KNOTEN_RESERVE_PFLICHT = 50;
 
 export interface ProjektKopfZeile {
     readonly pid: string;
@@ -198,6 +205,8 @@ export interface ProjektAenderung<T> {
     readonly knoten?: readonly ProjektKnotenUpdate[];
     readonly neu?: readonly ProjektKnotenNeu[];
     readonly ereignisse?: readonly ProjektEreignisNeu[];
+    /** Pflicht-Op: darf die Reserve KNOTEN_RESERVE_PFLICHT ueber MAX_KNOTEN_JE_PROJEKT nutzen. */
+    readonly reserve?: boolean;
 }
 
 /** Fachliche Ablehnung aus `plane` (z. B. `ungueltig`, `keine_rechte`): die Aenderung rollt zurueck. */
@@ -282,7 +291,8 @@ export interface IProjektStore {
      * EINE Transaktion: Kopf sperren, `plane` liest im selben tx und liefert bedingte Knoten-Updates, neue Knoten und
      * Ereignisse; die Ablage vergibt die Nummern lueckenlos und zaehlt den Kopf hoch. Trifft ein bedingtes Update nicht
      * → Rollback, `konflikt` mit dem aktuellen Knoten. `ProjektAbbruch` aus `plane` → Rollback. Kopf fehlt → `nicht_gefunden`.
-     * Mehr als MAX_KNOTEN_JE_PROJEKT Knoten → Rollback, Abbruch `ungueltig` mit grund `zu_viele_knoten`.
+     * Mehr als MAX_KNOTEN_JE_PROJEKT Knoten ausser `verworfen` (mit `reserve` zusaetzlich KNOTEN_RESERVE_PFLICHT) →
+     * Rollback, Abbruch `ungueltig` mit grund `zu_viele_knoten`.
      */
     aendere<T>(
         pid: string,
@@ -308,6 +318,17 @@ export interface IProjektStore {
     ): Promise<boolean>;
     /** Bindung entfernen. false = es gab keine. */
     loese(pid: string, kennelId: string, ereignis?: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<boolean>;
+    /**
+     * Bindung nur entfernen, wenn sie noch so aussieht wie beurteilt (Art, Geburt, Binder) — Bedingung, Loeschen und
+     * Ereignis in einer Transaktion unter der Kopfsperre. false = keine solche Zeile mehr (neu gebunden, entfernt): nichts
+     * geloescht, kein Ereignis.
+     */
+    loeseWenn(
+        pid: string,
+        kennelId: string,
+        erwartet: { readonly art: ProjektZugangArt; readonly geburt: string; readonly gebundenVon: string },
+        ereignis?: Omit<ProjektEreignisNeu, 'knotenNr'>,
+    ): Promise<boolean>;
 
     // ---- Lauscher-Merker
     /** Alle Lauscher-Zeilen mit gemeldetBis < ereignisNr ihres Projekts. */
