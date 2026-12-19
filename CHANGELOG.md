@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0 (2026-12-19)
+
+### Added
+- Version tree without content: `GET /api/kennels/:id/versions?inhalt=0` and `GET /api/nodes/:id/versions?inhalt=0` (also `inhalt=false`) answer `{ ok, data: [{ id, lineageId, parentId, createdAt, version, name }] }`, newest first, in the same order as the full history. MCP `get_node_versions { id, inhalt: false }` gives the same entries. Read from the store with only these columns (`findVersionTree`, SQLite and Postgres): `version` and the dog name come out of the config as single values, never `task`, `nodes`, `dogIds` or the whole config. Without the parameter the answer stays the full history.
+- Brief per version: `GET /api/kennels/:id/brief[?version=<GUID>]` and MCP `get_kennel_brief { id, version? }` → `{ versionId, lineageId, createdAt, parentId, task, notizen: [{ dogId, comment }] }` — `notizen` are the `nodes[]` entries with a non-empty `comment`, in node order. Without `version` the head, found through `KennelKopf` with exactly one row read (no entry: the head rule on slim headers); with `version` exactly that version, which must belong to the lineage of `:id`. `:id` may be the kennel id or any version GUID. Not in the heavy-request pot.
+- Docs (`mcp/skill.md`): how a worker reads the plan — notice a change with `GET /api/kennels?projekt=<p>&sort=updatedAt&dir=desc&limit=1`, read the brief, compare `versionId`, write back with `basisVersion` (409 `version_conflict` → read again).
+
+### Changed
+- `get_kennel_versions` reads the slim tree instead of every version with its content; the output is unchanged (`id`, `parentId`, `createdAt`, `displayName`).
+- The read check of `GET /api/:subpath/:id/versions`, `get_kennel_versions` and `get_node_versions` looks at the lineage head without loading the lineage (kennels: `KennelKopf` and one slim row; dogs: slim refs and one row). Unknown, another lineage and no read right still give the same 404 / `not found`.
+
 ## 0.11.1 (2026-12-18)
 
 ### Fixed

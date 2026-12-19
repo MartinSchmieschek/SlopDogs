@@ -10,6 +10,7 @@ import {
     type ReferenceHeadRow,
     type ReferenceTargetRow,
     type VersionHeaderRow,
+    type VersionsBaumZeile,
 } from './IStore';
 import {
     IKennelStatsStore,
@@ -41,6 +42,18 @@ import { KennelKopfTabelle } from './KennelKopfTabelle';
 import type { KennelAusgabeArt } from '../services/KennelAusgabe';
 import { KennelKopfRegel } from './KennelKopfRegel';
 import { istNeuer, naechsterStempel, neuesteZuerst } from './VersionsZeit';
+
+/** Eine Zeile von findVersionTree, wie der Treiber sie liefert (SQLite: ganze Zahlen als BigInt). */
+interface VersionsBaumRoh {
+    id: string;
+    lineageId: string | null;
+    parentId: string | null;
+    createdAt: Date | null;
+    name: string | null;
+    displayName: string | null;
+    cfgDisplayName: string | null;
+    cfgVersion: number | bigint | null;
+}
 
 export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, IUserPageStore, IKennelKopfStore {
     private prisma: PrismaClient;
@@ -378,6 +391,18 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
               )
             : Prisma.raw(
                   `CASE WHEN json_valid("serializedDogConfig") THEN CASE json_type("serializedDogConfig", '$.${k}') WHEN 'array' THEN json_extract("serializedDogConfig", '$.${k}') WHEN 'text' THEN json_quote(json_extract("serializedDogConfig", '$.${k}')) END END`,
+              );
+    }
+
+    /** Der Konfig-Wert als Zahl — nur wenn dort eine JSON-Zahl steht, sonst NULL. */
+    private cfgNumber(key: string): Prisma.Sql {
+        const k = PrismaStore.cfgKey(key);
+        return this.isPostgres
+            ? Prisma.raw(
+                  `CASE WHEN jsonb_typeof(("serializedDogConfig")::jsonb -> '${k}') = 'number' THEN (("serializedDogConfig")::jsonb ->> '${k}')::double precision END`,
+              )
+            : Prisma.raw(
+                  `CASE WHEN json_valid("serializedDogConfig") AND json_type("serializedDogConfig", '$.${k}') IN ('integer', 'real') THEN json_extract("serializedDogConfig", '$.${k}') END`,
               );
     }
 
@@ -921,6 +946,31 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                     updatedAt: r.updatedAt ?? null,
                 };
             })
+            .sort(neuesteZuerst);
+    }
+
+    /**
+     * Der Versionsbaum ohne Inhalt (0.12.0): dieselbe Menge und Reihenfolge wie findAllVersions, aber nur die Spalten
+     * des Baums. Aus der Konfig reisen nur `version` und `displayName` als einzelne Werte mit, nie der Blob. Die Spalte
+     * "createdAt" bleibt ohne CASE — sonst verliert SQLite den DATETIME-Typ (findVersionHeaders).
+     */
+    public async findVersionTree(lineageId: string): Promise<VersionsBaumZeile[]> {
+        const rows = await this.prisma.$queryRaw<VersionsBaumRoh[]>(Prisma.sql`
+      SELECT "id", "lineageId", "parentId", "createdAt", "name", "displayName",
+        ${this.cfgString('displayName')} AS "cfgDisplayName", ${this.cfgNumber('version')} AS "cfgVersion"
+      FROM "Dog" WHERE "lineageId" = ${lineageId}
+    `);
+        return rows
+            .map((r) => ({
+                id: r.id,
+                lineageId: r.lineageId ?? null,
+                parentId: r.parentId ?? null,
+                createdAt: r.createdAt ?? null,
+                // Wie findAllVersions (`config.version || 0`); SQLite liefert ganze Zahlen roh als BigInt.
+                version: Number(r.cfgVersion ?? 0) || 0,
+                name: r.name ?? null,
+                displayName: r.displayName ?? r.cfgDisplayName ?? null,
+            }))
             .sort(neuesteZuerst);
     }
 

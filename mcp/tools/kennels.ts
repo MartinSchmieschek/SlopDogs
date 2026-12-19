@@ -671,18 +671,39 @@ export function getKennelTools(): ToolDef[] {
             },
             handler: async (args, ctx, deps) => {
                 const id = String(args.id);
-                const head = await deps.kennelsController.getById(id);
-                if (!head.ok || !head.data) return fail(`Kennel ${id} not found`);
-                if (!canRead(head.data as any, ctx)) return fail(`Kennel ${id} not found`);
-                const versions = await deps.kennelsController.getVersions(id);
+                // 0.12.0: Rechte vom Kopf der Lineage und der Baum ohne Inhalt — die Ausgabe bleibt dieselbe.
+                const head = await deps.kennelsController.getVersionHead(id);
+                if (!head || !canRead(head, ctx)) return fail(`Kennel ${id} not found`);
+                const versions = await deps.kennelsController.getVersionTree(id);
                 return ok(
                     versions.map((v) => ({
                         id: v.id,
                         parentId: v.parentId ?? null,
                         createdAt: v.createdAt ?? null,
-                        displayName: (v.config as any)?.name ?? null,
+                        displayName: v.name ?? null,
                     })),
                 );
+            },
+        },
+        {
+            name: 'get_kennel_brief',
+            description:
+                "Returns the brief of one kennel version: task (markdown) and notizen (every nodes[] entry with a non-empty comment: { dogId, comment }, in node order), plus versionId, lineageId, createdAt, parentId. Without `version` the head; with `version` (a version GUID from get_kennel_versions) exactly that version of the same lineage. The read right is checked on the lineage head, never on the old version — 'not found' otherwise, also for a version of another lineage.",
+            inputSchema: {
+                type: 'object',
+                required: ['id'],
+                additionalProperties: false,
+                properties: {
+                    id: { type: 'string', description: 'kennel id (lineageId) or any version GUID of it' },
+                    version: { type: 'string', description: 'version GUID of this lineage (default: the head)' },
+                },
+            },
+            handler: async (args, ctx, deps) => {
+                const id = String(args.id);
+                const version = typeof args.version === 'string' && args.version !== '' ? args.version : null;
+                const gefunden = await deps.kennelsController.getBrief(id, version);
+                if (!gefunden || !canRead(gefunden.kopf, ctx)) return fail(`Kennel ${id} not found`);
+                return ok(gefunden.brief);
             },
         },
         {

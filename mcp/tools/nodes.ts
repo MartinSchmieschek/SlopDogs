@@ -25,6 +25,7 @@ import type { AuthCtx } from '../auth/middleware';
 import { ListQuery, USAGE_FILTERS, USAGE_FILTER_HELP } from '../../api/routes/ListQuery';
 import { type ToolDef, ok, fail, resolveTsCode, codeHinweise, BASIS_VERSION_FIELD } from './types';
 import { BesitzBestaetigung } from '../../services/dogAccess';
+import { VersionsBaum } from '../../api/VersionsBaum';
 import { checkSerializedDogCode, sanitizeLineDocs, selectLineDocs, sliceDogCodeLines } from '@martinschmieschek/slopdogs-core/runtime';
 
 /** Warum save_node/delete_node abgewiesen wird (der Aufrufer darf lesen): Landing-Sperre, frozen, ohne Besitzer, sonst keine Rechte. */
@@ -591,21 +592,22 @@ export function getNodeTools(): ToolDef[] {
         {
             name: 'get_node_versions',
             description:
-                'Returns the full version history of a node\'s lineage — every incarnation, newest first. Requires the read right — "not found" otherwise (also for run-only dogs).',
+                'Returns the full version history of a node\'s lineage — every incarnation, newest first. With `inhalt: false` only the tree: { id, lineageId, parentId, createdAt, version, name } per version, no code or config. Requires the read right on the lineage head — "not found" otherwise (also for run-only dogs).',
             inputSchema: {
                 type: 'object',
                 required: ['id'],
                 additionalProperties: false,
                 properties: {
                     id: { type: 'string', description: 'lineageId or any version GUID in the lineage' },
+                    inhalt: { type: 'boolean', description: 'false: only the version tree without content (default: full history)' },
                 },
             },
             handler: async (args, ctx, deps) => {
                 const id = String(args.id);
-                // Visibility gate via the latest incarnation's metadata.
-                const head = await deps.nodesController.getById(id);
-                if (!head.ok || !head.data) return fail(`Node ${id} not found`);
-                if (!canRead(head.data as any, ctx)) return fail(`Node ${id} not found`);
+                // Visibility gate via the lineage head (0.12.0: slim, also for an old version GUID).
+                const head = await deps.nodesController.getVersionHead(id);
+                if (!head || !canRead(head, ctx)) return fail(`Node ${id} not found`);
+                if (VersionsBaum.ohneInhalt(args.inhalt)) return ok(await deps.nodesController.getVersionTree(id));
                 const versions = await deps.nodesController.getVersions(id);
                 return ok(versions);
             },

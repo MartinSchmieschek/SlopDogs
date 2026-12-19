@@ -1,7 +1,9 @@
 // The AbstractController — the ancient pact that all controllers must honour.
 // From brooding gulfs are we beheld: every CRUD operation flows through these eldritch methods.
-import { IStore } from '../store/IStore';
+import { IStore, type ReferenceTargetRow, type VersionsBaumZeile } from '../store/IStore';
 import { istNeuer } from '../store/VersionsZeit';
+import type { AclEntity } from '../mcp/auth/visibility';
+import { VersionsBaum, type VersionsBaumEintrag } from './VersionsBaum';
 
 /**
  * The base form of all entities that sail under our flag.
@@ -403,6 +405,40 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
             }
             return { id: v.id, version: v.version, config, parentId: v.parentId ?? null, createdAt: v.createdAt ?? undefined };
         });
+    }
+
+    /**
+     * Der Versionsbaum ohne Inhalt (0.12.0) — dieselbe Aufloesung und Reihenfolge wie getVersions (erst als lineageId,
+     * sonst die Lineage der Version), aber nur Metadaten aus Store.findVersionTree.
+     * @param lineageIdOrVersionId - lineageId or any version GUID of the lineage
+     */
+    async getVersionTree(lineageIdOrVersionId: string): Promise<VersionsBaumEintrag[]> {
+        let zeilen = await this.store.findVersionTree(lineageIdOrVersionId);
+        if (zeilen.length === 0) {
+            const ziel = await this.store.findReferenceTarget(lineageIdOrVersionId);
+            const lineageId = ziel ? this.lineageVonVersion(ziel) : null;
+            if (lineageId) zeilen = await this.store.findVersionTree(lineageId);
+        }
+        return zeilen.map((zeile) => this.versionsEintrag(zeile));
+    }
+
+    /**
+     * Der Kopf der Lineage von `id` (lineageId oder Versions-GUID) mit den Rechten, an denen ein Lesen der Historie
+     * geprueft wird — null, wenn es nichts gibt. Grundform: getById; die Controller lesen den Kopf schlank.
+     */
+    async getVersionHead(id: string): Promise<AclEntity | null> {
+        const found = await this.getById(id);
+        return found.ok && found.data ? (found.data as AclEntity) : null;
+    }
+
+    /** Ein Baum-Eintrag dieses Typs: Dogs tragen displayName und die Nummer aus ihrer Konfig. */
+    protected versionsEintrag(zeile: VersionsBaumZeile): VersionsBaumEintrag {
+        return VersionsBaum.eintrag(zeile, zeile.displayName, zeile.version);
+    }
+
+    /** Die Lineage einer Version, wie getVersions sie findet: bei Dogs die aus der Konfig, sonst die Spalte. */
+    protected lineageVonVersion(ziel: ReferenceTargetRow): string | null {
+        return ziel.cfgLineageId || ziel.lineageId || null;
     }
 
     /**

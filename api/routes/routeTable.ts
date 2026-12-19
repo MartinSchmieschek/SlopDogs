@@ -78,6 +78,8 @@ export const API_ROUTE = {
     kennelFavorite: '/api/kennels/:id/favorite',
     /** Ergebnis-Cache (0.4.0): Klasse, Gruende, TTL fuer die Einstellungen — GET, Gate READ. */
     kennelResultCache: '/api/kennels/:id/result-cache',
+    /** 0.12.0: der Brief einer Kennel-Version (task + Notizen), `?version=<GUID>` — GET, Gate READ am Kopf. */
+    kennelBrief: '/api/kennels/:id/brief',
     /** Spur K: Trockenlauf des Loeschens eines Seed-Kennels — welche Dogs mitfallen, welche bleiben (Maintainer). */
     kennelDeletePreview: '/api/kennels/:id/delete-preview',
     /** Ranglisten fuer die Landing (P4), vor ConfigRouteHandler registriert. */
@@ -120,6 +122,7 @@ export const API_ROUTES = [
     '/api/kennels/import',
     '/api/kennels/:id',
     '/api/kennels/:id/versions',
+    '/api/kennels/:id/brief',
     '/api/kennels/:id/rename',
     '/api/kennels/:id/acl',
     '/api/kennels/:id/acl/transfer',
@@ -213,6 +216,7 @@ export const EXPRESS_APP_ROUTES = [
     API_ROUTE.kennelRating,
     API_ROUTE.kennelFavorite,
     API_ROUTE.kennelResultCache,
+    API_ROUTE.kennelBrief,
     API_ROUTE.kennelDeletePreview,
     API_ROUTE.kennelExport,
     API_ROUTE.kennelImport,

@@ -32,6 +32,21 @@ export interface VersionHeaderRow {
     updatedAt?: Date | string | null;
 }
 
+/**
+ * Eine Version im Versionsbaum, nur Metadaten (0.12.0): kein task, keine nodes, kein Konfig-Blob. `name` ist die Spalte
+ * (Kennels), `displayName` die Spalte oder ersatzweise der Wert aus der Konfig (Dogs), `version` die Zahl aus der Konfig
+ * (Dogs; sonst 0) — dieselben Werte, die findAllVersions liefert.
+ */
+export interface VersionsBaumZeile {
+    id: string;
+    lineageId: string | null;
+    parentId: string | null;
+    createdAt: Date | null;
+    version: number;
+    name: string | null;
+    displayName: string | null;
+}
+
 export interface MimicHeadRow {
     id: string;
     lineageId: string | null;
@@ -112,6 +127,13 @@ export interface IStore extends IKennelKopfStore {
         type: string,
         lineageId: string,
     ): Promise<Array<{ id: string; version: number; serializedDogConfig: string; parentId?: string | null; createdAt?: Date }>>;
+
+    /**
+     * Der Versionsbaum einer Lineage, nur Metadaten — dieselben Zeilen und dieselbe Reihenfolge wie findAllVersions
+     * (lineageId-Spalte, ohne Typfilter, neueste zuerst), aber ohne task, nodes, dogIds und Konfig im Ganzen.
+     * @param lineageId - The lineage GUID that binds all incarnations
+     */
+    findVersionTree(lineageId: string): Promise<VersionsBaumZeile[]>;
 
     /**
      * Summon all incarnations that share a lineage — every branch, every form.
