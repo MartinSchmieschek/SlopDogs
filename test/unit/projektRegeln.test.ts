@@ -2,7 +2,8 @@
  * Unit-Test (0.13.0 Projekt-Dog, Phase 3): die Tore eines Projekt-Laufs (ProjektRegeln) und die Einstellung
  * (ProjektEinstellungen), ohne DB. Matrix: Rolle × P1/P2/P3 × eingefroren × tote Bindung (Rolle keine) × anfrageBody ×
  * weg (fehlend = Lauf ohne Optionen, `sitzung` nie P1, Super-User nie P1) × Bindungsart × Einstellung. Besucher (P3)
- * nie freigeben/abnehmen/zurueckweisen/zuruecksetzen; `vonArt` folgt nur aus dem Weg.
+ * nie freigeben/abnehmen/zurueckweisen/zuruecksetzen; `vonArt` folgt nur aus dem Weg und ist nur Vermerk: Agent (mcp,
+ * bearer) und Seite (shell) entscheiden mit derselben Rolle gegen dieselbe Einstellung, voll und gemini schreiben gleich.
  *
  *   node -r ts-node/register --test test/unit/projektRegeln.test.ts
  */
@@ -178,8 +179,9 @@ test('Bindungsart eingang: nur einwerfen, immer P2 mit vonArt eingang — auch d
     // P2 braucht Dogs des Besitzers und den bestaetigten Kennel.
     erwarteFehler('einwerfen', kontext({ art: 'eingang', besitzerDogs: false }), 'lauf_nicht_eigen', 'fremde_dogs');
     erwarteFehler('einwerfen', kontext({ art: 'eingang', kennelBestaetigt: false }), 'lauf_nicht_eigen', 'nicht_bestaetigt');
-    // Shell und Lauscher schreiben nie in einen Eingang.
-    erwarteFehler('einwerfen', kontext({ art: 'eingang', weg: 'shell' }), 'keine_rechte', 'weg_shell');
+    // Ueber die Shell wie ueber jeden anderen Weg nur P2 (vonArt eingang); der Lauscher schreibt nie in einen Eingang.
+    erwarteOk('einwerfen', kontext({ art: 'eingang', weg: 'shell' }), 'P2', 'eingang');
+    erwarteFehler('anlegen', kontext({ art: 'eingang', weg: 'shell' }), 'keine_rechte', 'bindung_eingang');
     erwarteFehler('einwerfen', kontext({ art: 'eingang', weg: 'lauscher' }), 'keine_rechte', 'weg_lauscher');
 });
 
@@ -190,12 +192,45 @@ test('P2 anonym: nur wenn einwerfen auf anonym steht; run-only (darfLesen false)
     erwarteFehler('einwerfen', kontext({ ...anonym, rolle: 'keine', einstellung: einstellung({ einwerfen: 'anonym' }) }), 'keine_rechte');
 });
 
-test('Bindungsart gemini schreibt nur mit weg shell (vonArt gemini); shell nur ueber gemini; voll nicht ueber shell', () => {
-    erwarteOk('anlegen', kontext({ art: 'gemini', weg: 'shell' }), 'P1', 'gemini');
-    erwarteFehler('anlegen', kontext({ art: 'gemini', weg: 'mcp' }), 'keine_rechte', 'bindung_gemini');
-    erwarteFehler('anlegen', kontext({ art: 'gemini', weg: 'bearer' }), 'keine_rechte', 'bindung_gemini');
-    erwarteFehler('anlegen', kontext({ art: 'voll', weg: 'shell' }), 'keine_rechte', 'weg_shell');
-    erwarteFehler('anlegen', kontext({ art: 'lauscher', weg: 'shell' }), 'keine_rechte', 'weg_shell');
+test('voll und gemini (Alt-Name) schreiben gleich ueber mcp, bearer und shell; Herkunft agent bzw. seite', () => {
+    for (const art of ['voll', 'gemini'] as const) {
+        erwarteOk('anlegen', kontext({ art, weg: 'mcp' }), 'P1', 'agent');
+        erwarteOk('anlegen', kontext({ art, weg: 'bearer' }), 'P1', 'agent');
+        erwarteOk('anlegen', kontext({ art, weg: 'shell' }), 'P1', 'seite');
+        // Sitzung (Cookie auf /k/) und der Lauscher-Weg bleiben zu.
+        erwarteFehler('anlegen', kontext({ art, weg: 'sitzung' }), 'lauf_nicht_eigen', 'weg_sitzung');
+        erwarteFehler('anlegen', kontext({ art, weg: 'lauscher' }), 'keine_rechte', 'weg_lauscher');
+    }
+    erwarteFehler('anlegen', kontext({ art: 'lauscher', weg: 'shell' }), 'keine_rechte', 'bindung_lauscher');
+    erwarteFehler('anlegen', kontext({ art: 'lesen', weg: 'shell' }), 'keine_rechte', 'bindung_lesen');
+});
+
+test('Agent und Seite gleich: jede Op × Rolle × Einstellung × voll/gemini — derselbe Entscheid, nur vonArt anders', () => {
+    const einstellungen = [
+        PROJEKT_EINSTELLUNG_STANDARD,
+        einstellung({ freigeben: 'editor', worker: 'editor', abnahme: 'editor' }),
+        einstellung({ schreiben: 'leser', worker: 'leser' }),
+    ];
+    for (const e of einstellungen) {
+        for (const rolle of ROLLEN) {
+            for (const op of OPS) {
+                const bezug = ProjektRegeln.pruefeSchreiben(op, kontext({ art: 'voll', weg: 'mcp', rolle, einstellung: e }));
+                for (const art of ['voll', 'gemini'] as const) {
+                    for (const weg of ['mcp', 'bearer', 'shell'] as const) {
+                        const r = ProjektRegeln.pruefeSchreiben(op, kontext({ art, weg, rolle, einstellung: e }));
+                        const wo = `${op} ${rolle} ${art} ${weg} ${JSON.stringify(e)}`;
+                        assert.equal(r.ok, bezug.ok, wo);
+                        if (r.ok && bezug.ok) {
+                            assert.equal(r.regel, bezug.regel, wo);
+                            assert.equal(r.vonArt, weg === 'shell' ? 'seite' : 'agent', wo);
+                        } else if (!r.ok && !bezug.ok) {
+                            assert.deepEqual({ fehler: r.fehler, grund: r.grund }, { fehler: bezug.fehler, grund: bezug.grund }, wo);
+                        }
+                    }
+                }
+            }
+        }
+    }
 });
 
 test('Bindungsart lauscher schreibt nur mit weg lauscher und lauscherSchreiben', () => {
@@ -229,44 +264,39 @@ test('Einstellung worker leser: ein Leser (P1 nur mit eigenen Dogs) prueft; schr
     erwarteFehler('pruefen', kontext({ rolle: 'anonym', einstellung: e }), 'keine_rechte');
 });
 
-test('freigeben ueber die Shell nur mit freigebenGemini — und nie unter der Rolle', () => {
-    const shell = { art: 'gemini' as const, weg: 'shell' as const };
-    erwarteFehler('freigeben', kontext(shell), 'keine_rechte', 'freigeben_gemini_aus');
-    erwarteOk('freigeben', kontext({ ...shell, einstellung: einstellung({ freigebenGemini: true }) }), 'P1', 'gemini');
-    erwarteFehler(
-        'freigeben',
-        kontext({ ...shell, rolle: 'editor', einstellung: einstellung({ freigebenGemini: true }) }),
-        'keine_rechte',
-        'rolle_besitzer',
-    );
-    erwarteOk(
-        'freigeben',
-        kontext({ ...shell, rolle: 'editor', einstellung: einstellung({ freigebenGemini: true, freigeben: 'editor' }) }),
-        'P1',
-        'gemini',
-    );
-    // freigebenGemini wirkt nur auf der Shell: per MCP gilt die Rolle allein.
-    erwarteOk('freigeben', kontext({ einstellung: einstellung({ freigebenGemini: false }) }), 'P1', 'agent');
+test('Entscheidungen ueber die Shell nach Rolle und Einstellung wie ueber MCP — keine eigene Gemini-Einstellung', () => {
+    const shell = { art: 'voll' as const, weg: 'shell' as const };
+    // Der Besitzer entscheidet ueber die Seite alles, was ihm die Einstellung erlaubt (Standard: alles).
+    for (const op of ['freigeben', 'verwerfen', 'abnehmen', 'zurueckweisen', 'zuruecksetzen'] as const) {
+        erwarteOk(op, kontext(shell), 'P1', 'seite');
+    }
+    // Editor: freigeben nur mit freigeben=editor, abnehmen/zurueckweisen nur mit abnahme=editor, zuruecksetzen nie.
+    const editor = { ...shell, nutzerId: 'ed', rolle: 'editor' as const };
+    erwarteFehler('freigeben', kontext(editor), 'keine_rechte', 'rolle_besitzer');
+    erwarteOk('freigeben', kontext({ ...editor, einstellung: einstellung({ freigeben: 'editor' }) }), 'P1', 'seite');
+    erwarteOk('verwerfen', kontext(editor), 'P1', 'seite');
+    erwarteFehler('abnehmen', kontext(editor), 'keine_rechte', 'rolle_besitzer');
+    const abnahme = einstellung({ abnahme: 'editor' });
+    erwarteOk('abnehmen', kontext({ ...editor, einstellung: abnahme }), 'P1', 'seite');
+    erwarteOk('zurueckweisen', kontext({ ...editor, einstellung: abnahme }), 'P1', 'seite');
+    erwarteFehler('zuruecksetzen', kontext({ ...editor, einstellung: abnahme }), 'keine_rechte', 'rolle_besitzer');
 });
 
-test('Nira F7: alle Tipp-Ops der Gemini-Seite ueber die Shell nur mit freigebenGemini; per MCP ohne die Einstellung', () => {
-    const shell = { art: 'gemini' as const, weg: 'shell' as const };
-    const an = einstellung({ freigebenGemini: true });
-    for (const op of ['freigeben', 'verwerfen', 'abnehmen', 'zurueckweisen', 'zuruecksetzen'] as const) {
-        erwarteFehler(op, kontext(shell), 'keine_rechte', 'freigeben_gemini_aus');
-        erwarteOk(op, kontext({ ...shell, einstellung: an }), 'P1', 'gemini');
-        // Derselbe Besitzer per MCP ueber eine voll-Bindung: die Einstellung spielt keine Rolle.
-        erwarteOk(op, kontext({ einstellung: einstellung({ freigebenGemini: false }) }), 'P1', 'agent');
+test('Leser gibt nie frei und nimmt nie ab — auf keinem Weg; die Einstellung laesst dort nur editor|besitzer zu', () => {
+    const offen = einstellung({ freigeben: 'editor', abnahme: 'editor', schreiben: 'leser', worker: 'leser' });
+    for (const weg of ['mcp', 'bearer', 'shell'] as const) {
+        for (const art of ['voll', 'gemini'] as const) {
+            const leser = kontext({ art, weg, nutzerId: 'le', rolle: 'leser', einstellung: offen });
+            for (const op of ['freigeben', 'abnehmen', 'zurueckweisen'] as const) erwarteFehler(op, leser, 'keine_rechte', 'rolle_editor');
+            erwarteFehler('zuruecksetzen', leser, 'keine_rechte', 'rolle_besitzer');
+            // Schreiben und Worker-Ops nach Einstellung, auch ueber die Seite.
+            erwarteOk('anlegen', leser, 'P1', weg === 'shell' ? 'seite' : 'agent');
+            erwarteOk('pruefen', leser, 'P1', weg === 'shell' ? 'seite' : 'agent');
+        }
     }
-    // Die Einstellung hebt die Rolle nicht auf: ein Editor verwirft ueber die Shell (schreiben editor), nimmt aber nicht ab.
-    erwarteOk('verwerfen', kontext({ ...shell, rolle: 'editor', einstellung: an }), 'P1', 'gemini');
-    erwarteFehler('abnehmen', kontext({ ...shell, rolle: 'editor', einstellung: an }), 'keine_rechte', 'rolle_besitzer');
-    erwarteFehler('zuruecksetzen', kontext({ ...shell, rolle: 'editor', einstellung: an }), 'keine_rechte', 'rolle_besitzer');
-    // Ohne Einstellung zuerst die Rolle: ein Editor ohne Abnahme-Recht hoert rolle_besitzer.
-    erwarteFehler('abnehmen', kontext({ ...shell, rolle: 'editor' }), 'keine_rechte', 'rolle_besitzer');
-    // Die uebrigen Schreib-Ops gehen ueber die Shell wie bisher ohne die Einstellung.
-    for (const op of ['anlegen', 'aendern', 'antworten', 'erledigen', 'eingang_uebernehmen', 'vorlegen'] as const) {
-        erwarteOk(op, kontext(shell), 'P1', 'gemini');
+    const std = ProjektEinstellungen.standard();
+    for (const falsch of [{ freigeben: 'leser' }, { abnahme: 'leser' }, { freigeben: 'anonym' }]) {
+        assert.equal(std.aendere(falsch).ok, false, JSON.stringify(falsch));
     }
 });
 
@@ -286,6 +316,10 @@ test('Einstellung lesen: Standard ergaenzt, Unbekanntes und Ungueltiges verworfe
     const e = ProjektEinstellungen.ausJson(JSON.stringify({ worker: 'editor', binden: 'leser', besucher: 'ja', fremd: 1 }));
     assert.deepEqual(e.werte, { ...PROJEKT_EINSTELLUNG_STANDARD, worker: 'editor' });
     assert.equal('fremd' in e.werte, false);
+    // Alte Einstellung mit dem entfallenen Feld freigebenGemini: lesbar, das Feld faellt weg, der Rest bleibt.
+    const alt = ProjektEinstellungen.ausJson(JSON.stringify({ freigeben: 'editor', freigebenGemini: true }));
+    assert.deepEqual(alt.werte, { ...PROJEKT_EINSTELLUNG_STANDARD, freigeben: 'editor' });
+    assert.equal(JSON.parse(alt.json()).freigebenGemini, undefined);
     assert.deepEqual(ProjektEinstellungen.ausJson('{kaputt').werte, PROJEKT_EINSTELLUNG_STANDARD);
     assert.deepEqual(ProjektEinstellungen.ausJson(null).werte, PROJEKT_EINSTELLUNG_STANDARD);
     assert.deepEqual(ProjektEinstellungen.ausJson('[1,2]').werte, PROJEKT_EINSTELLUNG_STANDARD);
@@ -293,7 +327,7 @@ test('Einstellung lesen: Standard ergaenzt, Unbekanntes und Ungueltiges verworfe
 
 test('Einstellung aendern: Teil-Aenderung, Unbekanntes faellt weg, ein ungueltiger Wert lehnt alles ab', () => {
     const std = ProjektEinstellungen.standard();
-    const r = std.aendere({ abnahme: 'editor', besucher: true, unbekannt: 'x' });
+    const r = std.aendere({ abnahme: 'editor', besucher: true, unbekannt: 'x', freigebenGemini: true });
     assert.ok(r.ok);
     if (r.ok) {
         assert.deepEqual(r.einstellung.werte, { ...PROJEKT_EINSTELLUNG_STANDARD, abnahme: 'editor', besucher: true });
@@ -337,6 +371,7 @@ test('P3 braucht: Einstellung besucher, Bestaetigung am Kennel, Dogs des Besitze
     erwarteFehler('antworten', besucher({ besucherAmKennelBestaetigt: false }), 'lauf_nicht_eigen');
     erwarteFehler('antworten', besucher({ besitzerDogs: false }), 'lauf_nicht_eigen');
     erwarteFehler('antworten', besucher({ nutzerId: null, rolle: 'anonym' }), 'lauf_nicht_eigen', 'anonym');
+    erwarteFehler('antworten', besucher({ weg: 'shell' }), 'lauf_nicht_eigen');
     erwarteFehler('antworten', besucher({ weg: 'shell', art: 'gemini' }), 'lauf_nicht_eigen');
     erwarteFehler('antworten', besucher({ weg: 'lauscher', art: 'lauscher' }), 'lauf_nicht_eigen');
     // Und die Rolle bleibt Tor 3: schreiben auf editor → der Leser-Besucher darf nicht.
@@ -364,7 +399,7 @@ test('vonArt nur aus dem Weg: fremde Felder am Kontext aendern nichts', () => {
     const mitBody = { ...kontext({ weg: 'bearer' }), vonArt: 'nutzer', regel: 'P2', body: { vonArt: 'eingang' } } as ProjektTorKontext;
     erwarteOk('anlegen', mitBody, 'P1', 'agent');
     const shell = { ...kontext({ art: 'gemini', weg: 'shell' }), vonArt: 'agent' } as ProjektTorKontext;
-    erwarteOk('anlegen', shell, 'P1', 'gemini');
+    erwarteOk('anlegen', shell, 'P1', 'seite');
 });
 
 test('unbekannte Op → ungueltig, nie ein Wurf', () => {

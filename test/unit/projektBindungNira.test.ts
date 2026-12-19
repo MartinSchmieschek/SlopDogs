@@ -10,6 +10,8 @@
  * - Lesefehler (F1): wirft die Kennel-Welt, bricht Binden ab und loescht nichts; die echte ProjektKennelWelt unterscheidet
  *   „fehlt“ (getVersionHead null) von einem Lesefehler (getById scheitert an einem eben gefundenen Kopf → wirft).
  * - Lauscher (F6): ein Lauscher-Kennel mit Editoren laeuft nicht (grund `editoren`), auch nicht ueber `pruefe`.
+ * - Projektliste: `tot` zaehlt einen geloeschten Kennel (KennelKopf, ohne Kennel-Lesen); scheitert der Blick in KennelKopf,
+ *   zaehlt nur der Geburtsstempel und die Liste kommt trotzdem.
  *
  * Die Datei store/prisma/test-unit-projekt-nira.db wird je Lauf geloescht und per `prisma db push --skip-generate` neu
  * angelegt (wie projektStore.test.ts, eigene Datei: node --test laeuft die Dateien parallel).
@@ -90,6 +92,15 @@ class Welt implements ProjektKennelVerzeichnis {
 
     async inHand(nutzerId: string): Promise<readonly string[]> {
         return [...this.kennels].filter(([, k]) => k.ownerId === nutzerId || k.editors.includes(nutzerId)).map(([id]) => id);
+    }
+
+    /** Index-Tabelle gestoert: `vorhanden` wirft. */
+    vorhandenKaputt = false;
+
+    /** Wie KennelKopf: welche Lineages es gibt — ohne den Kopf zu lesen (auch ein „unlesbarer“ Kennel ist vorhanden). */
+    async vorhanden(ids: readonly string[]): Promise<ReadonlySet<string>> {
+        if (this.vorhandenKaputt) throw new Error('KennelKopf gestoert');
+        return new Set(ids.filter((id) => this.kennels.has(id)));
     }
 
     /** Wie KennelController.create: neuer Geburtsstempel, dann der Kennel. */
@@ -304,7 +315,7 @@ test('F1: Lesefehler beim Loesen → der Projekt-Besitzer entfernt trotzdem, ein
     assert.equal(await store.zugang(pid, k2), null, 'Besitzer konnte nicht entfernen');
 });
 
-test('Projektliste nur aus den Projekt-Tabellen: geloeschter, unlesbarer und gesunder Kennel; Sicht je Bindung lebt/tot/unbekannt', async () => {
+test('Projektliste nur aus den Projekt-Tabellen: geloeschter, unlesbarer und gesunder Kennel (tot=1); Sicht je Bindung lebt/tot/unbekannt', async () => {
     const O = id('o'),
         E = id('e');
     const p1 = await projekt(O, 'Liste mit Bindungen');
@@ -326,8 +337,17 @@ test('Projektliste nur aus den Projekt-Tabellen: geloeschter, unlesbarer und ges
         const liste = daten(await dienst.liste(O), 'Liste des Besitzers');
         const e1 = liste.find((e) => e.pid === p1);
         const e2 = liste.find((e) => e.pid === p2);
-        assert.deepEqual(e1 && { rolle: e1.rolle, bindungen: e1.bindungen }, { rolle: 'besitzer', bindungen: 3 });
+        // Der geloeschte Kennel zaehlt als tot (KennelKopf), der unlesbare nicht — die Liste liest ihn ja nicht.
+        assert.deepEqual(e1 && { rolle: e1.rolle, bindungen: e1.bindungen, tot: e1.tot }, { rolle: 'besitzer', bindungen: 3, tot: 1 });
         assert.deepEqual(e2 && { rolle: e2.rolle, bindungen: e2.bindungen, tot: e2.tot }, { rolle: 'besitzer', bindungen: 0, tot: 0 });
+        // KennelKopf gestoert: nur dieser Teil von `tot` faellt weg, die Liste kommt.
+        welt.vorhandenKaputt = true;
+        try {
+            const ohneIndex = daten(await dienst.liste(O), 'Liste ohne KennelKopf').find((e) => e.pid === p1);
+            assert.deepEqual(ohneIndex && { bindungen: ohneIndex.bindungen, tot: ohneIndex.tot }, { bindungen: 3, tot: 0 });
+        } finally {
+            welt.vorhandenKaputt = false;
+        }
         // Der Editor findet das Projekt ueber den gesunden Kennel (Index-Tabellen, kein Lesen).
         const listeE = daten(await dienst.liste(E), 'Liste des Editors');
         assert.deepEqual(
@@ -435,6 +455,35 @@ test('ProjektKennelWelt: fehlt nur ohne Kopf (null); scheitert getById an einem 
     assert.ok(nachWechsel && nachWechsel.acl.id === 'v2', JSON.stringify(nachWechsel));
 });
 
+test('ProjektKennelWelt.vorhanden: nur aus KennelKopf, in Stuecken; Dogs der Kopfversion im Kopf', async () => {
+    const abfragen: string[][] = [];
+    const index = {
+        kennelKopf: {
+            findMany: async (a: { where: { lineageId: { in: string[] } } }) => {
+                abfragen.push(a.where.lineageId.in);
+                return a.where.lineageId.in.filter((id) => id.startsWith('da-')).map((lineageId) => ({ lineageId }));
+            },
+        },
+    } as unknown as ProjektKopfIndex;
+    const ids = [...Array.from({ length: 600 }, (_, i) => `da-${i}`), 'weg-1', 'da-0', ''];
+    const da = await new ProjektKennelWelt(controller([], []), index, store).vorhanden(ids);
+    assert.equal(da.size, 600);
+    assert.ok(!da.has('weg-1'));
+    assert.deepEqual(
+        abfragen.map((a) => a.length),
+        [500, 101],
+        'in Stuecken zu 500, ohne Doppel und Leere',
+    );
+    const kopf = await new ProjektKennelWelt(
+        controller([async () => KOPF], [async () => ({ ok: true, data: { ...ZEILE.data, dogIds: ['base:ProjektDog', 42] } })]),
+        INDEX,
+        store,
+    ).kopf('kw');
+    assert.deepEqual(kopf?.dogIds, ['base:ProjektDog']);
+    const ohne = await new ProjektKennelWelt(controller([async () => KOPF], [async () => ZEILE]), INDEX, store).kopf('kw');
+    assert.deepEqual(ohne?.dogIds, [], 'ohne dogIds: leere Liste (Binden lehnt dann ab)');
+});
+
 test('ProjektKennelWelt im Dienst: getById scheitert beim Beurteilen der fremden Bindung → Binden wirft, nichts geloescht', async () => {
     const O = id('o'),
         Q = id('q'),
@@ -446,7 +495,10 @@ test('ProjektKennelWelt im Dienst: getById scheitert beim Beurteilen der fremden
     daten(await dienst.binden(Q, px, { kennel: k, art: 'voll' }), 'Q bindet');
     const vorher = await store.zugang(px, k);
     // Die Zeile des Kopfes liest sich fuer den Dienst des Dritten einmal (kennelZumBinden), danach scheitert getById.
-    const zeile = { ok: true, data: { id: `${k}-v`, lineageId: k, name: k, ownerId: O, editors: `${Q},${E}`, visibility: 'private' } };
+    const zeile = {
+        ok: true,
+        data: { id: `${k}-v`, lineageId: k, name: k, ownerId: O, editors: `${Q},${E}`, visibility: 'private', dogIds: ['base:ProjektDog'] },
+    };
     let lesungen = 0;
     const echteWelt = new ProjektKennelWelt(
         {

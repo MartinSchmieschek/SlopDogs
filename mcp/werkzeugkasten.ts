@@ -101,7 +101,8 @@ export function buildWerkzeugkasten(baseDogsList: BaseDogInfo[]): string {
             'Sitzung des Besuchers einen anderen Kennel laufen lassen (z. B. Gemini schreibt in ein Projekt), melde `kennel_lauf` an und nenne ' +
             'die Ziele in `shellLaufZiele` (hoechstens 10 eigene Kennels; nur der Besitzer setzt Faehigkeit und Liste). Die Shell laesst nur ' +
             'diese Ziele laufen und nur, wenn der Besucher den Kennel als eigenen ausfuehrt; die Antwort ist das Lead-Ergebnis des Ziels ' +
-            '(hoechstens 64 KB). Ein Projekt beschreibt so ein Lauf nur ueber eine Bindung der Art `gemini`.',
+            '(hoechstens 64 KB). Ein Projekt beschreibt so ein Lauf wie ein MCP-Lauf: ueber eine Bindung der Art `voll` (`gemini` ist ' +
+            'ein Alt-Name dafuer), mit der Projektrolle des Besuchers gegen die Einstellung; Herkunft `vonArt: seite`.',
         '',
     );
     lines.push(

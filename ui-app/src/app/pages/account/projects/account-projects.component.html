@@ -71,6 +71,9 @@
           {{ kindLabel(b.art) }}@if (b.art === 'lauscher') { · {{ b.arten ? 'events: ' + eventsText(b.arten) : 'all events' }} }
           · bound by {{ b.gebundenVon }} as {{ roleLabel(b.gebundenAls) }}
         </p>
+        @if (b.art === 'lauscher') {
+          <p class="sd-small" [class.dead]="b.lauscher && !b.lauscher.laeuft">Listener: {{ listenerText(b) }}</p>
+        }
         <div class="line">
           @if (isDead(b)) { <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="rebind(b)">Rebind</button> }
           <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="unbind(b)">Remove</button>

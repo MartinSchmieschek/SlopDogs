@@ -416,6 +416,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
                   vergiss: async (lineageId) => {
                       await projektKopienVergessen?.(lineageId);
                   },
+                  // Lauscher-Zustand in der Sicht: dieselbe Pruefung wie vor jedem Lauf des Melders.
+                  ...(projektLauscher ? { lauscherPruefe: (zugang) => projektLauscher.pruefe(zugang) } : {}),
               })
             : null;
     console.log(

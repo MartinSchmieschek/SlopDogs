@@ -14,8 +14,9 @@
 //      Pruefung beim Setzen der Liste ueberlebt keine Uebertragung und kein Neuanlegen unter derselben ID).
 //   4. Zulassung wie MCP (RunGates.requestRun: Heavy-Topf, Sperre je Quelle).
 //   5. Der Lauf: `runKennel` auf den Kopf des Ziels, Quelle `shell-lauf`, Weg `shell`, `anfrageBody` nur mit Body, `shellKennel` = die
-//      Lineage des Shell-Kennels. Kein Ergebnis-Cache: jeder Aufruf laeuft. Ins Projekt schreibt so ein Lauf nur ueber eine Bindung der
-//      Art `gemini` (ProjektRegeln, Tor 2), `freigeben` nur mit `freigebenGemini` (Tor 3).
+//      Lineage des Shell-Kennels. Kein Ergebnis-Cache: jeder Aufruf laeuft. Ins Projekt schreibt so ein Lauf wie ein MCP-Lauf ueber eine
+//      Bindung der Art `voll` (oder `gemini`, Alt-Name), mit der Rolle des Nutzers gegen die Einstellung (ProjektRegeln); Herkunft
+//      `vonArt: seite` ist nur Vermerk.
 // Die Antwort ist das Lead-Ergebnis wie bei execute_kennel (Schluessel-Werte des Laufs bereinigt, KeyRunState), hoechstens 64 KB (UTF-8);
 // ein Datei-Lead liefert nur seine Sicht. Fehlertexte des Leads gehen nie hinaus, nur Codes.
 import type { IKennelConfig, VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';

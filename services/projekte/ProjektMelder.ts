@@ -15,6 +15,8 @@
  *   andere Ereignisse den Lauf ausloesen. Nach dem Filter nichts uebrig → gemeldet ohne Lauf, ohne Sperre.
  * - Body nur aus einer festen Feldliste (nie Langtext, nie Nutzer-IDs): hoechstens 20 Ereignisse ab `gemeldetBis`,
  *   der Rest als Zahl `weitere`.
+ * - Jeder gestartete Lauf (gelungen oder gescheitert) setzt `letzterLaufAm` (Sicht des Lauschers); eine gescheiterte
+ *   Pruefung ohne Lauf und „gemeldet ohne Lauf“ nicht.
  * - Lauf ok → gemeldet, Sperre 60 s (Mindestabstand). Lauf oder Pruefung scheitert → Rueckfall 1, 5, 15 min (ein
  *   groesseres `erneutNachMs` des Laufs geht vor); der dritte Fehlschlag ueberspringt den Stapel. Gesamtfrist 60 s.
  * - Liegengebliebenes (Sperre, fremde Instanz, Rueckfall) holt ein Timer je (pid, kennel) nach Ablauf der Sperre nach;
@@ -260,9 +262,9 @@ export class ProjektMelder {
         const ergebnis = await this.laufeMitFrist(zugang, pruefung.ausfuehrender, meldung, steuerung);
         // Abbruch durch `schliesse`: nichts schreiben — der Anspruch laeuft ab, die naechste Runde holt es nach.
         if (this.geschlossen) return;
-        if (!ergebnis.ok) return this.scheitere(zugang, bis, ergebnis.grund, ergebnis.erneutNachMs);
         const ende = this.uhr();
-        await this.ab.store.gemeldet(pid, kennelId, bis, ende + MELDER_MINDESTABSTAND_MS);
+        if (!ergebnis.ok) return this.scheitere(zugang, bis, ergebnis.grund, ergebnis.erneutNachMs, ende);
+        await this.ab.store.gemeldet(pid, kennelId, bis, ende + MELDER_MINDESTABSTAND_MS, ende);
         this.protokolliere(pid, kennelId, `ok bis=${bis} dauer=${ende - start}ms`);
         this.fasseNach(pid, kennelId, ende + MELDER_MINDESTABSTAND_MS);
     }
@@ -335,13 +337,16 @@ export class ProjektMelder {
         }
     }
 
-    /** Rueckfall 1, 5, 15 min (oder `erneutNachMs`, wenn groesser); der dritte Fehlschlag ueberspringt den Stapel. */
-    private async scheitere(zugang: ProjektZugangZeile, bis: number, grund: string, erneutNachMs?: number): Promise<void> {
+    /**
+     * Rueckfall 1, 5, 15 min (oder `erneutNachMs`, wenn groesser); der dritte Fehlschlag ueberspringt den Stapel. `laufAm` nur,
+     * wenn ein Lauf gestartet wurde.
+     */
+    private async scheitere(zugang: ProjektZugangZeile, bis: number, grund: string, erneutNachMs?: number, laufAm?: number): Promise<void> {
         const folge = Math.min(zugang.fehlerFolge + 1, MELDER_RUECKFALL_MS.length);
         const erneut = typeof erneutNachMs === 'number' && Number.isFinite(erneutNachMs) && erneutNachMs > 0 ? erneutNachMs : 0;
         const sperreBis = this.uhr() + Math.max(MELDER_RUECKFALL_MS[folge - 1], erneut);
         const ueberspringen = folge >= MELDER_RUECKFALL_MS.length;
-        await this.ab.store.fehlgeschlagen(zugang.pid, zugang.kennelId, sperreBis, ueberspringen ? bis : undefined);
+        await this.ab.store.fehlgeschlagen(zugang.pid, zugang.kennelId, sperreBis, ueberspringen ? bis : undefined, laufAm);
         this.protokolliere(zugang.pid, zugang.kennelId, ueberspringen ? `${grund} uebersprungen_bis=${bis}` : `${grund} versuch=${folge}`);
         this.fasseNach(zugang.pid, zugang.kennelId, sperreBis);
     }

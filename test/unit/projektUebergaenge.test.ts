@@ -10,7 +10,7 @@
  * - Bau an ver gebunden: Inhalt in in_arbeit/abnahme gesperrt, fertig erledigt/abnehmen nur bei freigabeVer == ver;
  * - Grenzen: Tiefe 50, 200 offene Eingaenge, 2000 Knoten ohne Verworfenes, Reserve 50 nur fuer die Pflicht-Ops (Nira
  *   F3); tiefe Zweige und Zyklen in den Ansichten ohne Rekursion;
- * - Gemini (vonArt gemini): kein neuer Knoten unter einer Aufgabe in in_arbeit/abnahme, ganze Kette (Nira F7);
+ * - Seite (vonArt seite, weg shell) wie Agent: Kinder unter in_arbeit/abnahme gleich erlaubt, Inhalt gleich gesperrt;
  * - Detail ohne Nutzer-ID des Halters (`genommen`, `vonDir`).
  *
  * Eigene Datei store/prisma/test-unit-projekt-uebergaenge.db (ignoriert per store/prisma/*.db), je Lauf geloescht und per
@@ -70,8 +70,8 @@ const MENSCH: ProjektAufrufer = { nutzerId: 'u1', vonArt: 'agent' };
 const WORKER: ProjektAufrufer = { nutzerId: 'w1', vonArt: 'agent' };
 const ANDERER: ProjektAufrufer = { nutzerId: 'x1', vonArt: 'agent' };
 const EINGANG: ProjektAufrufer = { nutzerId: null, vonArt: 'eingang' };
-/** Der Besitzer ueber die Gemini-Seite (weg shell → vonArt gemini). */
-const GEMINI: ProjektAufrufer = { nutzerId: 'u1', vonArt: 'gemini' };
+/** Der Besitzer ueber die Seite (weg shell → vonArt seite). */
+const SEITE: ProjektAufrufer = { nutzerId: 'u1', vonArt: 'seite' };
 
 let laufend = 0;
 async function neuesProjekt(): Promise<string> {
@@ -231,9 +231,9 @@ test('einwerfen: Eingang oberste Ebene, neu, wartet mensch; Herkunft aus dem Auf
     );
     // Auch beim Aendern zaehlt nur der Aufrufer.
     const a = await ok(MENSCH, pid, { op: 'anlegen', art: 'aufgabe', titel: 'A' });
-    await ok({ nutzerId: 'g1', vonArt: 'gemini' }, pid, { op: 'aendern', knoten: a.knoten, ver: 1, text: 'neu', vonArt: 'nutzer' });
+    await ok({ nutzerId: 'g1', vonArt: 'seite' }, pid, { op: 'aendern', knoten: a.knoten, ver: 1, text: 'neu', vonArt: 'nutzer' });
     const [g] = await store.ereignisse(pid, { grenze: 1 });
-    assert.deepEqual({ art: g.art, vonArt: g.vonArt, von: g.von }, { art: 'geaendert', vonArt: 'gemini', von: 'g1' });
+    assert.deepEqual({ art: g.art, vonArt: g.vonArt, von: g.von }, { art: 'geaendert', vonArt: 'seite', von: 'g1' });
 });
 
 // ------------------------------------------------------------------ Der Weg einer Aufgabe
@@ -1062,58 +1062,57 @@ test('Nira F3: an der Grenze nutzen nur die Pflicht-Ops die Reserve (zurueckweis
     await nein(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'neu' }, 'ungueltig', 'zu_viele_knoten');
 });
 
-test('Nira F7: Gemini legt nichts unter in_arbeit oder abnahme an (ganze Kette); unter freigegeben und pruefung schon', async () => {
-    const pid = await neuesProjekt();
-    const arbeit = await aufgabeIn(pid, 'in_arbeit');
-    // Unter der Aufgabe in Arbeit: ein Bereich (ein Agent darf das) und darin eine Unteraufgabe in pruefung.
-    const bereich = await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'Teil', eltern: arbeit });
-    const unter = await aufgabeInPruefung(pid, bereich.knoten);
-
-    const r = await nein(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'Tu das', eltern: arbeit }, 'keine_rechte', 'gesperrt_gemini');
-    assert.deepEqual(r.aktuell, { knoten: arbeit, ver: 1, status: 'in_arbeit' });
-    await nein(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'Tu das', eltern: bereich.knoten }, 'keine_rechte', 'gesperrt_gemini');
-    await nein(GEMINI, pid, { op: 'anlegen', art: 'bereich', titel: 'Tu das', eltern: unter }, 'keine_rechte', 'gesperrt_gemini');
-    // eingang_uebernehmen mit Ziel darunter: nein, der Eingang bleibt neu.
-    const e = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'Hinweis' });
-    await nein(
-        GEMINI,
-        pid,
-        { op: 'eingang_uebernehmen', knoten: e.knoten, ver: 1, als: 'aufgabe', eltern: bereich.knoten },
-        'keine_rechte',
-        'gesperrt_gemini',
+test('Seite wie Agent: Kinder unter in_arbeit/abnahme fuer beide gleich (mit Rueckfall), Inhalt der Aufgabe fuer beide gesperrt', async () => {
+    type Schritt = { ok: true; status: string; wartetAuf: string } | { ok: false; fehler: string; grund?: string };
+    const lauf = async (wer: ProjektAufrufer) => {
+        const pid = await neuesProjekt();
+        const arbeit = await aufgabeIn(pid, 'in_arbeit');
+        const bereich = await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'Teil', eltern: arbeit });
+        const unter = await aufgabeInPruefung(pid, bereich.knoten);
+        const frage = await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'Agent', eltern: bereich.knoten });
+        const e = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'Hinweis' });
+        const abnahme = await aufgabeIn(pid, 'abnahme');
+        const frei = await aufgabeIn(pid, 'freigegeben');
+        const schritte: Schritt[] = [];
+        let zuletzt: number | null = null;
+        const schritt = async (anfrage: Record<string, unknown>): Promise<void> => {
+            const r = await op(wer, pid, anfrage);
+            schritte.push(
+                r.ok ? { ok: true, status: r.daten.status, wartetAuf: r.daten.wartetAuf } : { ok: false, fehler: r.fehler, grund: r.grund },
+            );
+            if (r.ok && r.daten.angelegt?.length) zuletzt = r.daten.angelegt[r.daten.angelegt.length - 1];
+            else if (r.ok && anfrage.op === 'anlegen') zuletzt = r.daten.knoten;
+        };
+        await schritt({ op: 'anlegen', art: 'frage', titel: 'Tu das', eltern: arbeit });
+        await schritt({ op: 'anlegen', art: 'frage', titel: 'Tu das', eltern: bereich.knoten });
+        await schritt({ op: 'anlegen', art: 'bereich', titel: 'Tu das', eltern: unter });
+        await schritt({ op: 'eingang_uebernehmen', knoten: e.knoten, ver: 1, als: 'aufgabe', eltern: bereich.knoten });
+        await schritt({ op: 'aendern', knoten: bereich.knoten, ver: 1, titel: 'Neu' });
+        await schritt({ op: 'antworten', knoten: frage.knoten, ver: 1, text: 'Tu das' });
+        await schritt({ op: 'pruefen', knoten: unter, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] });
+        // Die Aufgabe selbst bleibt fuer jeden gesperrt (auch fuer den Besitzer): gebaut wird die freigegebene Version.
+        await schritt({ op: 'aendern', knoten: arbeit, ver: 1, text: 'anders' });
+        // Unter abnahme und freigegeben anlegen: Rueckfall der Aufgabe auf pruefung, wie bei jedem anderen.
+        await schritt({ op: 'anlegen', art: 'frage', titel: 'x', eltern: abnahme });
+        await schritt({ op: 'anlegen', art: 'frage', titel: 'Noch offen?', eltern: frei });
+        const staende = await Promise.all(
+            [arbeit, bereich.knoten, unter, abnahme, frei, e.knoten].map(async (nr) => (await knoten(pid, nr)).status),
+        );
+        const herkunft = zuletzt === null ? null : (await knoten(pid, zuletzt)).vonArt;
+        return { schritte, staende, herkunft };
+    };
+    const agent = await lauf(MENSCH);
+    const seite = await lauf(SEITE);
+    assert.deepEqual(seite.schritte, agent.schritte);
+    assert.deepEqual(seite.staende, agent.staende);
+    assert.deepEqual(
+        seite.schritte.map((s) => (s.ok ? 'ok' : `${s.fehler}/${s.grund}`)),
+        ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'konflikt/gesperrt', 'ok', 'ok'],
     );
-    assert.equal((await knoten(pid, e.knoten)).status, 'neu');
-    // Fragen einer Unteraufgabe laegen ebenso unter der Aufgabe in Arbeit.
-    await nein(
-        GEMINI,
-        pid,
-        { op: 'pruefen', knoten: unter, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] },
-        'keine_rechte',
-        'gesperrt_gemini',
-    );
-    // Ein Agent darf all das (Kinder unter in_arbeit bleiben erlaubt).
-    const agentFrage = await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'Agent', eltern: bereich.knoten });
-    // Vorhandene Kinder darunter: Gemini aendert und beantwortet sie nicht.
-    await nein(GEMINI, pid, { op: 'aendern', knoten: bereich.knoten, ver: 1, titel: 'Neu' }, 'keine_rechte', 'gesperrt_gemini');
-    await nein(GEMINI, pid, { op: 'antworten', knoten: agentFrage.knoten, ver: 1, text: 'Tu das' }, 'keine_rechte', 'gesperrt_gemini');
-    await ok(WORKER, pid, { op: 'pruefen', knoten: unter, ver: 1, ergebnis: 'fragen', fragen: [{ titel: 'Q' }] });
-
-    // abnahme: anlegen darunter nein (die Aufgabe bleibt in abnahme); zurueckweisen ja — die Aufgabe selbst geht nach
-    // rueckfrage, ihre Frage zaehlt nicht als Kind unter abnahme.
-    const abnahme = await aufgabeIn(pid, 'abnahme');
-    await nein(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'x', eltern: abnahme }, 'keine_rechte', 'gesperrt_gemini');
-    assert.equal((await knoten(pid, abnahme)).status, 'abnahme');
-    const z = await ok(GEMINI, pid, { op: 'zurueckweisen', knoten: abnahme, ver: 1, kurz: 'nein' });
-    assert.equal(z.status, 'rueckfrage');
-    assert.equal((await knoten(pid, z.angelegt![0])).vonArt, 'gemini');
-
-    // freigegeben und pruefung: ja (freigegeben faellt dabei wie immer auf pruefung zurueck).
-    const frei = await aufgabeIn(pid, 'freigegeben');
-    await ok(GEMINI, pid, { op: 'anlegen', art: 'frage', titel: 'Noch offen?', eltern: frei });
-    assert.equal((await knoten(pid, frei)).status, 'pruefung');
-    const pr = await aufgabeInPruefung(pid);
-    await ok(GEMINI, pid, { op: 'anlegen', art: 'bereich', titel: 'Teil', eltern: pr });
-    await ok(GEMINI, pid, { op: 'eingang_uebernehmen', knoten: e.knoten, ver: 1, als: 'frage', eltern: pr });
+    // in_arbeit bleibt stehen (kein Rueckfall ueber eine gebaute Aufgabe), abnahme und freigegeben fallen auf pruefung.
+    assert.deepEqual(seite.staende, ['in_arbeit', 'offen', 'rueckfrage', 'pruefung', 'pruefung', 'uebernommen']);
+    assert.equal(agent.herkunft, 'agent');
+    assert.equal(seite.herkunft, 'seite');
 });
 
 test('Ansichten: tiefer Zweig ohne Rekursion (Teilbaum, Zaehler, Verlauf ueber mehr als 500 Knoten), Zyklus endet', async () => {

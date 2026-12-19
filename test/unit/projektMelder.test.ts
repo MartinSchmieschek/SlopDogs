@@ -570,3 +570,30 @@ test('schliesse waehrend der Pruefung: kein Lauf, nichts geschrieben', async () 
     assert.equal(laeufe.length, 0);
     assert.equal((await store.zugang(pid, 'lau'))?.fehlerFolge, 0);
 });
+
+test('letzterLaufAm: gesetzt bei gelungenem und gescheitertem Lauf, nicht bei gescheiterter Pruefung oder gemeldet ohne Lauf', async () => {
+    const pid = await neuesProjekt();
+    await bindeLauscher(pid, 'lau-ok');
+    await bindeLauscher(pid, 'lau-fehl');
+    await bindeLauscher(pid, 'lau-pruef');
+    await bindeLauscher(pid, 'lau-filter', ['abgenommen']);
+    const { melder } = neuerMelder({
+        pruefe: async (z) =>
+            z.kennelId === 'lau-pruef' ? { ok: false, grund: 'editoren' } : { ok: true, ausfuehrender: 'kennel-besitzer' },
+        laufe: async (z) => (z.kennelId === 'lau-fehl' ? { ok: false, grund: 'lead_fehler' } : { ok: true }),
+    });
+    assert.equal((await store.zugang(pid, 'lau-ok'))?.letzterLaufAm, null, 'vor dem ersten Lauf: null');
+    await ereignis(pid);
+    melder.angestossen(pid);
+    await zeit.spule(30 * SEK);
+    const lauf = zeit.jetzt;
+    assert.equal((await store.zugang(pid, 'lau-ok'))?.letzterLaufAm, lauf, 'gelungen');
+    assert.equal((await store.zugang(pid, 'lau-fehl'))?.letzterLaufAm, lauf, 'gescheitert');
+    assert.equal((await store.zugang(pid, 'lau-pruef'))?.letzterLaufAm, null, 'Pruefung gescheitert: kein Lauf');
+    const filter = await store.zugang(pid, 'lau-filter');
+    assert.deepEqual([filter?.gemeldetBis, filter?.letzterLaufAm], [1, null], 'gemeldet ohne Lauf');
+    // Ein spaeterer „gemeldet ohne Lauf“ laesst den letzten Lauf stehen.
+    await store.gemeldet(pid, 'lau-ok', 5, 0);
+    assert.equal((await store.zugang(pid, 'lau-ok'))?.letzterLaufAm, lauf);
+    await melder.schliesse();
+});

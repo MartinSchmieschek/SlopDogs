@@ -159,7 +159,7 @@ const SHELL_LAUF_ZIELE_FIELD = {
             `Target kennels for the shell capability kennel_lauf: at most ${SHELL_LAUF_ZIELE_MAX} kennel ids (lineageId or version GUID; stored as the lineageId). ` +
             'The page of this kennel may let the shell run exactly these kennels (always their newest version) with the session of the visitor who opened it — ' +
             'the visitor must run this kennel as his own (owner, or editor of a kennel of base dogs only, confirmed, no dogs of other authors) and may run the target. ' +
-            'A run through the shell writes into a project only over a binding of kind gemini (vonArt gemini). ' +
+            'A run through the shell writes into a project like an MCP run: over a binding of kind voll (gemini is an old name for the same), with the project role of the visitor against the project settings (vonArt seite). ' +
             'Only the kennel owner may set or change the list, and only with kennels the owner owns; an editor sending a different list is refused. ' +
             'Needs kennel_lauf in shellFaehigkeiten to have any effect. On update_kennel the array replaces the stored one; [] clears it; omitted = unchanged.',
     },

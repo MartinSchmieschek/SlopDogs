@@ -9,10 +9,8 @@
 // - Gebaut wird, was freigegeben wurde: in `in_arbeit` und `abnahme` ist der Inhalt der Aufgabe gesperrt (aendern →
 //   `konflikt`/`gesperrt`; Kinder darunter bleiben erlaubt), und `fertig erledigt` wie `abnehmen` verlangen zusaetzlich
 //   freigabeVer == ver (sonst `konflikt`/`freigabe_veraltet`).
-// - Gemini (vonArt `gemini`, nur weg shell): kein neuer Knoten unter einem Vorfahren in `in_arbeit` oder `abnahme` (die
-//   ganze Kette; anlegen, eingang_uebernehmen, die Fragen von pruefen/fertig/zurueckweisen) → `keine_rechte`/
-//   `gesperrt_gemini` — sonst laese ein Worker im Teilbaum Anweisungen, die niemand freigegeben hat. Die Aufgabe, deren
-//   eigene Fragen eine Op anlegt, zaehlt nicht mit: sie geht in derselben Op nach `rueckfrage`.
+// - Die Herkunft (`vonArt`: agent, seite, ...) aendert hier nichts: die Inhaltssperre gilt fuer alle gleich, Kinder unter
+//   einer Aufgabe in `in_arbeit`/`abnahme` sind fuer jeden erlaubt, der die Rolle dafuer hat.
 // - Grenzen: hoechstens MAX_TIEFE_KNOTEN Ebenen (anlegen/uebernehmen unter einem Knoten dieser Tiefe → `ungueltig`/
 //   `zu_tief`), hoechstens MAX_OFFENE_EINGAENGE_JE_PROJEKT Eingaenge in `neu` (einwerfen → `ungueltig`/
 //   `zu_viele_eingaenge`); die Knotenzahl je Projekt prueft die Ablage (`ungueltig`/`zu_viele_knoten`, Verworfenes
@@ -267,7 +265,6 @@ export class ProjektUebergaenge {
 
     private async anlegen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const ort = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
-        if (ort) this.pruefeGeminiOrt([ort.knoten, ...ort.vorfahren]);
         const eltern = ort?.knoten ?? null;
         const art = f.art!;
         const status = art === 'aufgabe' ? 'entwurf' : 'offen';
@@ -323,8 +320,6 @@ export class ProjektUebergaenge {
         if (ABGESCHLOSSEN.has(k.status)) throw new Abgelehnt(abbruch('konflikt', 'status', k));
         // Auch der Halter nicht: sonst baute er eine Version, die niemand freigegeben hat.
         if (k.art === 'aufgabe' && INHALT_GESPERRT.has(k.status)) throw new Abgelehnt(abbruch('konflikt', 'gesperrt', k));
-        // Gemini schreibt auch vorhandene Kinder einer gebauten oder abzunehmenden Aufgabe nicht um (Freigabe-Sperre).
-        if (k.elternNr !== null) this.pruefeGeminiOrt(await leser.vorfahren(k.nr));
         const ver = k.ver + 1;
         const faellt = k.art === 'aufgabe' && RUECKFALL_STATUS.has(k.status);
         const status = faellt ? 'pruefung' : k.status;
@@ -364,7 +359,6 @@ export class ProjektUebergaenge {
         if (e.art !== 'eingang') throw new Abgelehnt(abbruch('ungueltig', `art_${e.art}`));
         ProjektUebergaenge.pruefeStand(e, f.ver, 'neu');
         const ort = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
-        if (ort) this.pruefeGeminiOrt([ort.knoten, ...ort.vorfahren]);
         const eltern = ort?.knoten ?? null;
         const als = f.als!;
         const status = als === 'aufgabe' ? 'entwurf' : 'offen';
@@ -485,10 +479,6 @@ export class ProjektUebergaenge {
         fragen: readonly NeueFrage[],
         zusatz: ProjektKnotenFelder = {},
     ): Promise<ProjektAenderung<ProjektSchreibDaten>> {
-        // k selbst geht nach rueckfrage — fuer Gemini zaehlen nur seine Vorfahren.
-        if (fragen.length > 0 && k.elternNr !== null && this.aufrufer.vonArt === 'gemini') {
-            this.pruefeGeminiOrt(await leser.vorfahren(k.nr));
-        }
         p.nutztReserve();
         p.aendere(k, { status: 'rueckfrage', wartetAuf: 'mensch', ...zusatz });
         const ereignis = p.ereignis({
@@ -569,8 +559,6 @@ export class ProjektUebergaenge {
     /** Die einfachen Statuswechsel: ein Knoten, ein Ereignis, ggf. Rueckfall der Vorfahrin. */
     private async wechsel(op: ProjektOp, p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.knoten(leser, f.knoten!, f.ver);
-        // Eine Antwort ist neuer Inhalt fuer den Bau: Gemini antwortet nicht unter einer gebauten/abzunehmenden Aufgabe.
-        if (op === 'antworten' && k.elternNr !== null) this.pruefeGeminiOrt(await leser.vorfahren(k.nr));
         const w = this.regelFuer(op, k, f);
         p.aendere(k, { status: w.nach, wartetAuf: w.wartetAuf, ...(w.setze ?? {}) });
         const ereignis = p.ereignis({
@@ -662,16 +650,6 @@ export class ProjektUebergaenge {
     /** Gebaut und abgenommen wird nur die freigegebene Version (zweite Sperre neben INHALT_GESPERRT). */
     private static pruefeFreigabe(k: ProjektKnotenZeile): void {
         if (k.freigabeVer !== k.ver) throw new Abgelehnt(abbruch('konflikt', 'freigabe_veraltet', k));
-    }
-
-    /**
-     * Gemini legt nichts unter einer Aufgabe an, die gebaut oder abgenommen wird: `kette` = der kuenftige Elternknoten und
-     * alle seine Vorfahren (bzw. nur die Vorfahren, wenn der Elternknoten in derselben Op nach rueckfrage geht).
-     */
-    private pruefeGeminiOrt(kette: readonly ProjektKnotenZeile[]): void {
-        if (this.aufrufer.vonArt !== 'gemini') return;
-        const gesperrt = kette.find((k) => INHALT_GESPERRT.has(k.status));
-        if (gesperrt) throw new Abgelehnt(abbruch('keine_rechte', 'gesperrt_gemini', gesperrt));
     }
 
     /** In `in_arbeit` handelt nur der Halter (anonym nie). */

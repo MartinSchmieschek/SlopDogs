@@ -13,6 +13,9 @@
 // - Im Verlauf nennen Bindungs-Ereignisse nur die Art, nie die Kennel-ID (jeder Leser sieht den Verlauf).
 // - Eine tote exklusive Bindung in einem fremden Projekt blockiert einen Kennel nicht: `binden` entfernt sie und versucht es
 //   noch einmal (toteExklusiveLoesen).
+// - Die Ansichten bekommen die Rolle des Lesenden (ProjektAnsichten: anonym/leser sehen keine Eingaenge, keine Versionen).
+// - Binden (ausser Lauscher) verlangt `base:ProjektDog` in den Dogs der Kopfversion — sonst liest und schreibt der Kennel
+//   das Projekt nie, und die Bindung saehe nur gesund aus.
 
 import { randomInt } from 'crypto';
 import {
@@ -23,6 +26,7 @@ import {
     type ProjektBindungSicht,
     type ProjektBindungsArt,
     type ProjektFehler,
+    type ProjektLauscherZustand,
     type ProjektLaufErgebnis,
     type ProjektListenEintrag,
     type ProjektRolle,
@@ -44,6 +48,7 @@ import { aclOf, canMutate, canRead, isCommunityOwned, isFrozen, parseList, type 
 import { ProjektAnsichten } from './ProjektAnsichten';
 import { ProjektEinstellungen } from './ProjektEinstellungen';
 import { ProjektRegeln, type ProjektTorKontext } from './ProjektRegeln';
+import type { ProjektMelderPruefung } from './ProjektMelder';
 import { ProjektRollen, type ProjektKennelAcl, type ProjektKennelAuskunft, type ProjektNutzerRolle } from './ProjektRollen';
 import { ProjektUebergaenge } from './ProjektUebergaenge';
 import { ProjektRang } from './projektTypen';
@@ -60,6 +65,10 @@ const MAX_EIGENE_PROJEKTE = 50;
 const BINDUNGSARTEN: readonly ProjektBindungsArt[] = ['voll', 'lesen', 'eingang', 'gemini', 'lauscher'];
 /** Aus diesen Bindungen des Besitzers kann ein anderer Nutzer Editor werden (lesen gibt hoechstens leser). */
 const EDITOR_ARTEN: ReadonlySet<string> = new Set(['voll', 'gemini']);
+/** Der Dog, ohne den eine Bindung (ausser Lauscher) nichts bewirkt. */
+const PROJEKT_DOG_ID = 'base:ProjektDog';
+/** So viele Lineages je Abfrage an KennelKopf (Parametergrenze von SQLite). */
+const VORHANDEN_STUECK = 500;
 
 /** Der Kopf eines Kennels liess sich nicht lesen (kein „gibt es nicht“): der Aufruf bricht ab, nichts wird geloescht. */
 export class ProjektKennelLesefehler extends Error {
@@ -80,6 +89,11 @@ const KOPF_VERSUCHE = 2;
 export interface ProjektKennelVerzeichnis extends ProjektKennelAuskunft {
     /** Lineages, die der Nutzer besitzt oder editiert — Kandidaten der Liste; die Rolle rechnet der Dienst danach. */
     inHand(nutzerId: string): Promise<readonly string[]>;
+    /**
+     * Welche dieser Lineages es gibt (Index-Tabelle KennelKopf, kein Kennel-Lesen) — fuer `tot` in der Projektliste. Fehlt
+     * die Methode oder wirft sie, zaehlt `tot` nur die Geburtsstempel.
+     */
+    vorhanden?(lineageIds: readonly string[]): Promise<ReadonlySet<string>>;
 }
 
 /** Was die Kennel-Welt aus dem Haupt-Schema liest: nur die Rechte-Spalten der Kopf-Tabellen (gepflegt vom Store). */
@@ -131,6 +145,7 @@ export class ProjektKennelWelt implements ProjektKennelVerzeichnis {
             frozen: isFrozen(acl),
             besitzBestaetigtVon: text(daten.besitzBestaetigtVon),
             besucherSchreibenVon: text(daten.besucherSchreibenVon),
+            dogIds: Array.isArray(daten.dogIds) ? daten.dogIds.filter((d): d is string => typeof d === 'string') : [],
             acl,
         };
     }
@@ -146,6 +161,19 @@ export class ProjektKennelWelt implements ProjektKennelVerzeichnis {
         ]);
         return [...new Set([...eigene, ...editiert].map((z) => z.lineageId))];
     }
+
+    async vorhanden(lineageIds: readonly string[]): Promise<ReadonlySet<string>> {
+        const ids = [...new Set(lineageIds.filter((id) => typeof id === 'string' && id.length > 0))];
+        const da = new Set<string>();
+        for (let i = 0; i < ids.length; i += VORHANDEN_STUECK) {
+            const zeilen = await this.index.kennelKopf.findMany({
+                where: { lineageId: { in: ids.slice(i, i + VORHANDEN_STUECK) } },
+                select: { lineageId: true },
+            });
+            for (const z of zeilen) da.add(z.lineageId);
+        }
+        return da;
+    }
 }
 
 export interface ProjektDienstOptionen {
@@ -160,6 +188,11 @@ export interface ProjektDienstOptionen {
      * Kopie Projektinhalte nach dem Ende der Bindung weiter zeigt. Fehler werden geschluckt.
      */
     vergiss?: (lineageId: string) => void | Promise<void>;
+    /**
+     * Die Pruefung des Melders (ProjektLauscherLauf.pruefe) — fuer den Lauscher-Zustand in der Sicht (laeuft er, oder warum
+     * ruht er). Fehlt sie, zeigt die Sicht `grund: unbekannt`.
+     */
+    lauscherPruefe?: (zugang: ProjektZugangZeile) => Promise<ProjektMelderPruefung>;
 }
 
 /** Was ein Lauf ueber seine Bindung weiss — frisch gelesen, nur fuer einen Aufruf. */
@@ -189,6 +222,7 @@ export class ProjektDienst implements IPluginProjekte {
     private readonly uhr: () => number;
     private readonly beiAenderung?: (pid: string) => void | Promise<void>;
     private readonly vergiss?: (lineageId: string) => void | Promise<void>;
+    private readonly lauscherPruefe?: (zugang: ProjektZugangZeile) => Promise<ProjektMelderPruefung>;
 
     constructor(optionen: ProjektDienstOptionen) {
         this.store = optionen.store;
@@ -196,6 +230,7 @@ export class ProjektDienst implements IPluginProjekte {
         this.uhr = optionen.uhr ?? (() => Date.now());
         this.beiAenderung = optionen.beiAenderung;
         this.vergiss = optionen.vergiss;
+        this.lauscherPruefe = optionen.lauscherPruefe;
     }
 
     // ================================================================== Lauf (Andockstelle `projekt`)
@@ -287,7 +322,8 @@ export class ProjektDienst implements IPluginProjekte {
         if (anfrage.op === undefined) {
             const lesen = ProjektRegeln.pruefeLesen(tor);
             if (!lesen.ok) return nein(lesen.fehler, lesen.grund);
-            const ansicht = await new ProjektAnsichten(this.store, stand.kopf, ctx.nutzerId).zeige(anfrage);
+            // Die Rolle des Lesenden entscheidet, was die Ansicht zeigt (anonym/leser: keine Eingaenge, keine Versionen).
+            const ansicht = await new ProjektAnsichten(this.store, stand.kopf, ctx.nutzerId, rolle.rolle).zeige(anfrage);
             return ansicht.ok ? { ok: true, projekt: pid, daten: ansicht.daten } : nein(ansicht.fehler, ansicht.grund, ansicht.aktuell);
         }
 
@@ -337,7 +373,8 @@ export class ProjektDienst implements IPluginProjekte {
     /**
      * Die Projektliste kommt nur aus den Projekt-Tabellen (Kopf, Bindungen, Geburtsstempel) und den Index-Tabellen der
      * Kennel-Rechte — nie aus einem Kennel-Lesen oder Lauf: ein geloeschter, kaputter oder unlesbarer Kennel laesst sie nie
-     * scheitern. `tot` zaehlt Bindungen, deren Geburtsstempel nicht mehr passt; den vollen Zustand zeigt die Sicht.
+     * scheitern. `tot` zaehlt Bindungen, deren Kennel fehlt (KennelKopf) oder deren Geburtsstempel nicht mehr passt; ein
+     * Fehler beim Blick in KennelKopf laesst nur diesen Teil weg. Den vollen Zustand zeigt die Sicht.
      */
     async liste(nutzerId: string): Promise<Verwaltung<readonly ProjektListenEintrag[]>> {
         if (!ProjektDienst.echterNutzer(nutzerId)) return ProjektDienst.fehler('keine_rechte', 'Sign in first.');
@@ -356,8 +393,10 @@ export class ProjektDienst implements IPluginProjekte {
         }
         const fremde = (await this.store.koepfe([...kandidaten.keys()])).filter((k) => k.besitzerId !== nutzerId);
         for (const kopf of fremde) bindungen.set(kopf.pid, await this.store.zugaenge(kopf.pid));
-        const geburten = await this.store.geburtenVon([...bindungen.values()].flat().map((z) => z.kennelId));
-        const passt = (z: ProjektZugangZeile): boolean => geburten.get(z.kennelId) === z.geburt;
+        const gebunden = [...bindungen.values()].flat().map((z) => z.kennelId);
+        const [geburten, vorhanden] = await Promise.all([this.store.geburtenVon(gebunden), this.vorhandenOderNichts(gebunden)]);
+        const passt = (z: ProjektZugangZeile): boolean =>
+            geburten.get(z.kennelId) === z.geburt && (vorhanden === null || vorhanden.has(z.kennelId));
 
         const eintraege: ProjektListenEintrag[] = eigene.map((kopf) =>
             ProjektDienst.eintrag(kopf, 'besitzer', bindungen.get(kopf.pid)!, passt),
@@ -444,6 +483,8 @@ export class ProjektDienst implements IPluginProjekte {
         if (arten === false) return ProjektDienst.fehler('ungueltig', 'Event kinds are only for listeners and must be known event kinds.');
         const kennel = await this.kennelZumBinden(nutzerId, e.kennel);
         if (!kennel.ok) return kennel;
+        const ohneDog = ProjektDienst.ohneProjektDog(art, kennel.wert);
+        if (ohneDog) return ohneDog;
         const lineageId = kennel.wert.lineageId;
         const geburt = await this.store.geburtSichern(lineageId);
         // Im Verlauf steht keine Kennel-ID (jeder Leser saehe sie): nur die Art.
@@ -602,6 +643,19 @@ export class ProjektDienst implements IPluginProjekte {
         return { ok: true, wert: kennel };
     }
 
+    /**
+     * Eine Bindung ausser Lauscher braucht `base:ProjektDog` in den Dogs der Kopfversion: ohne ihn liest und schreibt der Kennel
+     * das Projekt nie. Ohne Dog-Liste (eine Welt ohne Dogs) wird nicht geprueft. Die Reihenfolge prueft das Binden nicht —
+     * eine eigene Seite als Lead mit dem ProjektDog dahinter ist gewollt; nur ein BodyRetriever als Lead gibt den Body zurueck.
+     */
+    private static ohneProjektDog(art: ProjektBindungsArt, kennel: ProjektKennelAcl): Extract<Verwaltung<never>, { ok: false }> | null {
+        if (art === 'lauscher' || kennel.dogIds === undefined || kennel.dogIds.includes(PROJEKT_DOG_ID)) return null;
+        return ProjektDienst.fehler(
+            'ungueltig',
+            `Add ${PROJEKT_DOG_ID} to this kennel first — as lead, or behind your own page dog; put base:BodyRetriever after it, never before. Without it the kennel never reads or writes the project.`,
+        );
+    }
+
     /** canMutate am Kopf ohne Super-User-Sonderweg (eingefroren und gepflegt: nein). */
     private static inDerHand(kennel: ProjektKennelAcl, nutzerId: string): boolean {
         return canMutate({ ...kennel.acl, lineageId: kennel.acl.lineageId ?? kennel.lineageId }, ProjektDienst.ctx(nutzerId));
@@ -680,6 +734,7 @@ export class ProjektDienst implements IPluginProjekte {
                 gebundenAls: z.gebundenAls,
                 lebt: stand?.lebt ?? false,
                 grund: stand === null ? 'unbekannt' : stand.lebt ? null : stand.grund,
+                ...(z.art === 'lauscher' ? { lauscher: await this.lauscherZustand(z) } : {}),
             });
         }
         return {
@@ -692,6 +747,33 @@ export class ProjektDienst implements IPluginProjekte {
         };
     }
 
+    /**
+     * Der Zustand eines Lauschers fuer die Sicht: `laeuft`/`grund` aus der Pruefung des Melders (frisch, wie vor einem Lauf;
+     * wirft sie oder fehlt sie: `unbekannt`), dazu die Merker der Zustellung. `gesperrt` nur nach Fehlschlaegen
+     * (fehlerFolge > 0 und Sperre laeuft) — die Sperre nach einem guten Lauf (Mindestabstand 60 s) und beim Beanspruchen ist
+     * kein Ruhen; sie steht nur als `sperreBis` da.
+     */
+    private async lauscherZustand(z: ProjektZugangZeile): Promise<ProjektLauscherZustand> {
+        let pruefung: ProjektMelderPruefung;
+        try {
+            pruefung = this.lauscherPruefe ? await this.lauscherPruefe(z) : { ok: false, grund: 'unbekannt' };
+        } catch {
+            pruefung = { ok: false, grund: 'unbekannt' };
+        }
+        const jetzt = this.uhr();
+        const sperre = z.sperreBis > jetzt ? z.sperreBis : null;
+        const gesperrt = sperre !== null && z.fehlerFolge > 0;
+        const grund = !pruefung.ok ? pruefung.grund || 'unbekannt' : gesperrt ? 'gesperrt' : null;
+        return {
+            laeuft: grund === null,
+            grund,
+            gemeldetBis: z.gemeldetBis,
+            sperreBis: sperre,
+            fehlerFolge: z.fehlerFolge,
+            letzterLauf: typeof z.letzterLaufAm === 'number' ? z.letzterLaufAm : null,
+        };
+    }
+
     private static eintrag(
         kopf: ProjektKopfZeile,
         rolle: ProjektRolle,
@@ -699,6 +781,16 @@ export class ProjektDienst implements IPluginProjekte {
         passt: (z: ProjektZugangZeile) => boolean,
     ): ProjektListenEintrag {
         return { pid: kopf.pid, titel: kopf.titel, rolle, bindungen: zugaenge.length, tot: zugaenge.filter((z) => !passt(z)).length };
+    }
+
+    /** Welche gebundenen Kennels es gibt (KennelKopf); ohne Methode oder bei einem Fehler null (dann zaehlt nur der Stempel). */
+    private async vorhandenOderNichts(lineageIds: readonly string[]): Promise<ReadonlySet<string> | null> {
+        if (!this.kennels.vorhanden || lineageIds.length === 0) return null;
+        try {
+            return await this.kennels.vorhanden(lineageIds);
+        } catch {
+            return null;
+        }
     }
 
     /** Kennels in der Hand eines Nutzers (Index-Tabellen); ein Fehler dort kuerzt nur die Liste, nie die eigenen Projekte. */

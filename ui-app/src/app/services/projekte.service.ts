@@ -70,7 +70,6 @@ export interface IProjektEinstellung {
   einwerfen: ProjektRolle;
   schreiben: ProjektRolle;
   freigeben: ProjektRolle;
-  freigebenGemini: boolean;
   worker: ProjektRolle;
   abnahme: ProjektRolle;
   binden: ProjektRolle;
@@ -88,6 +87,20 @@ export interface IProjektBindungSicht {
   lebt: boolean;
   /** `unbekannt`: the kennel could not be read just now — the state is open, not dead. */
   grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | 'unbekannt' | null;
+  /** Listener bindings only: does it run, or why it rests; delivery markers (ms since epoch). */
+  lauscher?: IProjektLauscherZustand | null;
+}
+
+export interface IProjektLauscherZustand {
+  laeuft: boolean;
+  /** Why it rests (editoren, nicht_bestaetigt, fremde_dogs, binder_nicht_besitzer, gesperrt, unbekannt, ...); null when it runs. */
+  grund: string | null;
+  /** Delivered up to this event number. */
+  gemeldetBis: number;
+  /** No run before this time (minimum gap or back-off after failures). */
+  sperreBis: number | null;
+  fehlerFolge: number;
+  letzterLauf: number | null;
 }
 
 export interface IProjektSicht {

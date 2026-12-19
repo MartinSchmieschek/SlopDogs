@@ -9,8 +9,10 @@
  *   - Bestaetigung: speichert ein Editor (REST PUT, MCP update_kennel) oder loescht er die Kopfversion (REST DELETE, alte
  *     bestaetigte Version mit alter Liste wird Kopf), laeuft nichts, bis der Besitzer bestaetigt; loescht der Besitzer seine
  *     eigene Kopfversion, bleibt die Bestaetigung.
- *   - Projekt: Ziel als `gemini` gebunden → anlegen schreibt (Ereignis vonArt gemini), lesen ohne op geht; als `voll` gebunden
- *     schreibt die Shell nicht; freigeben ueber die Shell nur mit freigebenGemini (auch fuer den Projekt-Besitzer).
+ *   - Projekt: Ziel als `gemini` (Alt-Name) oder `voll` gebunden → anlegen schreibt (Ereignis vonArt seite), lesen ohne op geht.
+ *     Entscheidungen nach Rolle und Einstellung wie ueber MCP: der Besitzer gibt frei; ein Editor des Projekts erst mit
+ *     freigeben=editor; ein Leser (Rolle leser ueber die Bindung, auch im eigenen Kennel) schreibt und entscheidet nie.
+ *   - Lokaler Modus (via local, LAN ohne Login): die Route nimmt den lokalen Nutzer als Sitzung, der Lauf schreibt als weg shell.
  *   - Lauf: Quelle `shell-lauf` gezaehlt, Antwort > 64 KB → 502 zu_gross, Zulassung 429/503 mit Wartezeit.
  *   - Auskunft: `laufZiele` nur mit kennel_lauf; eine geaenderte Liste aendert den Erlaubnis-Schluessel, ohne kennel_lauf bleibt er.
  */
@@ -125,11 +127,15 @@ export class ShellLaufTests {
                 'Shell-Lauf: Route — ohne Sitzung 401, Bearer 403, Origin null 403, Ziel ausserhalb der Liste 403 ohne Lauf',
                 () => this.routeFall(),
             );
-            await this.fall('Shell-Lauf: gemini-Bindung — anlegen (vonArt gemini), lesen ohne op, Quelle shell-lauf gezaehlt', () =>
+            await this.fall('Shell-Lauf: gemini-Bindung — anlegen (vonArt seite), lesen ohne op, Quelle shell-lauf gezaehlt', () =>
                 this.erfolgFall(),
             );
-            await this.fall('Shell-Lauf: freigeben nur mit freigebenGemini (auch als Projekt-Besitzer); voll-Bindung schreibt nicht', () =>
-                this.freigebenFall(),
+            await this.fall(
+                'Shell-Lauf: voll-Bindung schreibt; Besitzer gibt frei, Editor erst mit freigeben=editor (vonArt seite), Leser nie',
+                () => this.freigebenFall(),
+            );
+            await this.fall('Shell-Lauf: lokaler Modus — Route nimmt via local, Lauf schreibt als weg shell (vonArt seite)', () =>
+                this.lokalFall(),
             );
             await this.fall('Shell-Lauf: Shell-Kennel mit fremdem Dog abgelehnt; Editor nur an Ziele, die er laufen darf', () =>
                 this.handFall(),
@@ -219,7 +225,7 @@ export class ShellLaufTests {
             const a = ShellLaufTests.json(anlegen) as Antwort;
             ShellLaufTests.erwarte(a.ok === true && a.projekt === pid, `anlegen: ${anlegen.body}`);
             const e = await this.letztesEreignis(pid);
-            ShellLaufTests.erwarte(e.vonArt === 'gemini' && e.von === this.O && e.art === 'angelegt', `Ereignis: ${JSON.stringify(e)}`);
+            ShellLaufTests.erwarte(e.vonArt === 'seite' && e.von === this.O && e.art === 'angelegt', `Ereignis: ${JSON.stringify(e)}`);
             // Lesen ohne op (ohne Body: die Ansicht), auch mit Query.
             const lesen = await this.post(http, this.O, shell, ziel);
             const l = ShellLaufTests.json(lesen) as Antwort;
@@ -236,46 +242,100 @@ export class ShellLaufTests {
 
     private async freigebenFall(): Promise<void> {
         const pid = await this.projekt(this.O, 'Freigabe');
-        const ziel = (await this.kennel('f-ziel', { ownerId: this.O }, ZIEL_DOGS)).id;
-        await this.binde(this.O, pid, ziel, 'gemini');
-        const voll = (await this.kennel('f-voll', { ownerId: this.O }, ZIEL_DOGS)).id;
-        await this.binde(this.O, pid, voll, 'voll');
-        const shell = (await this.shellKennel('f-shell', [ziel, voll])).id;
+        // Ziel als voll gebunden (frueher las die Shell darueber nur); E ist Editor am Ziel und am Shell-Kennel (nur Base-Dogs),
+        // also Editor des Projekts und mit eigener Hand an beiden.
+        const ziel = (await this.kennel('f-ziel', { ownerId: this.O, editors: [this.E] }, ZIEL_DOGS)).id;
+        await this.binde(this.O, pid, ziel, 'voll');
+        const shell = (await this.shellKennel('f-shell', [ziel], SHELL_DOGS, { editors: [this.E] })).id;
         await this.mitPlugin(async (http) => {
-            const ok = async (body: Record<string, unknown>): Promise<Antwort> => {
-                const r = await this.post(http, this.O, shell, ziel, body);
-                const a = ShellLaufTests.json(r) as Antwort;
-                ShellLaufTests.erwarte(r.status === 200 && a.ok === true, `${String(body.op)}: ${r.status} ${r.body}`);
-                return a;
+            const schreibe = async (nutzer: string, body: Record<string, unknown>, ueber = shell, an = ziel): Promise<Antwort> => {
+                const r = await this.post(http, nutzer, ueber, an, body);
+                ShellLaufTests.erwarte(r.status === 200, `${String(body.op)}: ${r.status} ${r.body}`);
+                return ShellLaufTests.json(r) as Antwort;
             };
-            await ok({ op: 'anlegen', art: 'aufgabe', titel: 'Bauen' });
-            const aufgabe = await this.letzterKnoten(pid);
-            await ok({ op: 'vorlegen', knoten: aufgabe.nr, ver: 1 });
-            await ok({ op: 'pruefen', knoten: aufgabe.nr, ver: 1, ergebnis: 'bereit' });
+            const ok = async (nutzer: string, body: Record<string, unknown>): Promise<void> => {
+                const a = await schreibe(nutzer, body);
+                ShellLaufTests.erwarte(a.ok === true, `${nutzer} ${String(body.op)}: ${JSON.stringify(a)}`);
+            };
+            // Der Besitzer bringt zwei Aufgaben bis bereit (worker steht auf besitzer) und gibt die erste ueber die Seite frei.
+            for (const titel of ['Bauen', 'Auch bauen']) {
+                await ok(this.O, { op: 'anlegen', art: 'aufgabe', titel });
+                const k = await this.letzterKnoten(pid);
+                await ok(this.O, { op: 'vorlegen', knoten: k.nr, ver: 1 });
+                await ok(this.O, { op: 'pruefen', knoten: k.nr, ver: 1, ergebnis: 'bereit' });
+            }
+            const zweite = (await this.letzterKnoten(pid)).nr;
+            const erste = zweite - 1;
+            await ok(this.O, { op: 'freigeben', knoten: erste, ver: 1 });
+            ShellLaufTests.erwarte((await this.knoten(pid, erste)).status === 'freigegeben', 'Besitzer: freigegeben');
+            ShellLaufTests.erwarte((await this.letztesEreignis(pid)).vonArt === 'seite', 'Freigabe vonArt seite');
+
+            // Editor E: schreibt (schreiben=editor), gibt aber erst frei, wenn die Einstellung freigeben=editor sagt.
+            await ok(this.E, { op: 'anlegen', art: 'frage', titel: 'Vom Editor' });
             const stand = (await this.deps.projekte.store.kopf(pid))!.ereignisNr;
-            // freigebenGemini = false (Standard): abgelehnt, obwohl die Sitzung dem Projekt-Besitzer gehoert.
-            const zu = ShellLaufTests.json(
-                await this.post(http, this.O, shell, ziel, { op: 'freigeben', knoten: aufgabe.nr, ver: 1 }),
-            ) as Antwort;
+            const zu = await schreibe(this.E, { op: 'freigeben', knoten: zweite, ver: 1 });
             ShellLaufTests.erwarte(
-                zu.ok === false && zu.fehler === 'keine_rechte' && zu.grund === 'freigeben_gemini_aus',
-                `freigeben ohne freigebenGemini: ${JSON.stringify(zu)}`,
+                zu.ok === false && zu.fehler === 'keine_rechte' && zu.grund === 'rolle_besitzer',
+                `Editor ohne freigeben=editor: ${JSON.stringify(zu)}`,
             );
             ShellLaufTests.erwarte((await this.deps.projekte.store.kopf(pid))!.ereignisNr === stand, 'abgelehnt, aber geschrieben');
-            ShellLaufTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { freigebenGemini: true } }), 'freigebenGemini an');
-            await ok({ op: 'freigeben', knoten: aufgabe.nr, ver: 1 });
-            ShellLaufTests.erwarte((await this.knoten(pid, aufgabe.nr)).status === 'freigegeben', 'freigegeben');
-            ShellLaufTests.erwarte((await this.letztesEreignis(pid)).vonArt === 'gemini', 'Freigabe vonArt gemini');
-            // Derselbe Nutzer ueber die Shell an eine voll-Bindung: lesen ja, schreiben nein.
-            const vollSchreiben = ShellLaufTests.json(
-                await this.post(http, this.O, shell, voll, { op: 'anlegen', art: 'frage', titel: 'ueber voll' }),
-            ) as Antwort;
+            ShellLaufTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { freigeben: 'editor' } }), 'freigeben=editor');
+            await ok(this.E, { op: 'freigeben', knoten: zweite, ver: 1 });
+            ShellLaufTests.erwarte((await this.knoten(pid, zweite)).status === 'freigegeben', 'Editor: freigegeben');
+            const e = await this.letztesEreignis(pid);
+            ShellLaufTests.erwarte(e.vonArt === 'seite' && e.von === this.E && e.art === 'freigegeben', `Ereignis: ${JSON.stringify(e)}`);
+
+            // Leser: E bindet als Editor des Projekts einen eigenen Kennel; danach nimmt O ihm die Editor-Rolle am Ziel (nur noch
+            // Viewer). Ueber seinen eigenen Kennel hat E die eigene Hand (P1), seine Rolle ueber die Bindung ist aber nur noch leser
+            // (min(ACL, Rolle des Binders)) — er liest, schreibt und entscheidet nicht, auch mit freigeben=editor.
+            const eigen = (await this.kennel('f-eigen', { ownerId: this.E }, ZIEL_DOGS)).id;
+            await this.binde(this.E, pid, eigen, 'voll');
+            const eShell = (
+                await this.kennel('f-eshell', { ownerId: this.E, shellFaehigkeiten: ['kennel_lauf'], shellLaufZiele: [eigen] }, SHELL_DOGS)
+            ).id;
+            const herab = await this.deps.kennelsController.save({ id: ziel, editors: [], viewers: [this.E] } as never);
+            ShellLaufTests.erwarte(herab.ok, 'E am Ziel nur noch Viewer');
+            const vorher = (await this.deps.projekte.store.kopf(pid))!.ereignisNr;
+            for (const body of [
+                { op: 'freigeben', knoten: zweite, ver: 1 },
+                { op: 'anlegen', art: 'frage', titel: 'Vom Leser' },
+            ]) {
+                const nein = await schreibe(this.E, body, eShell, eigen);
+                ShellLaufTests.erwarte(
+                    nein.ok === false && nein.fehler === 'keine_rechte' && nein.grund === 'rolle_editor',
+                    `Leser ${body.op}: ${JSON.stringify(nein)}`,
+                );
+            }
+            ShellLaufTests.erwarte((await this.deps.projekte.store.kopf(pid))!.ereignisNr === vorher, 'Leser abgelehnt, aber geschrieben');
+            const lesen = ShellLaufTests.json(await this.post(http, this.E, eShell, eigen)) as Antwort;
+            ShellLaufTests.erwarte(lesen.ok === true && lesen.projekt === pid, `Leser liest: ${JSON.stringify(lesen)}`);
+        });
+    }
+
+    private async lokalFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Lokal');
+        const ziel = (await this.kennel('l-ziel', { ownerId: this.O }, ZIEL_DOGS)).id;
+        await this.binde(this.O, pid, ziel, 'voll');
+        const shell = (await this.shellKennel('l-shell', [ziel])).id;
+        await this.mitPlugin(async (http) => {
+            const r = await http.request('POST', '/api/shell/lauf', ShellLaufTests.kopf(this.O, 'local'), {
+                kennel: shell,
+                ziel,
+                body: { op: 'anlegen', art: 'frage', titel: 'Lokal' },
+            });
+            const a = ShellLaufTests.json(r) as Antwort;
+            ShellLaufTests.erwarte(r.status === 200 && a.ok === true && a.projekt === pid, `lokal anlegen: ${r.status} ${r.body}`);
+            const e = await this.letztesEreignis(pid);
+            ShellLaufTests.erwarte(e.vonArt === 'seite' && e.von === this.O && e.art === 'angelegt', `Ereignis: ${JSON.stringify(e)}`);
+            // Ein Ziel ausserhalb der Liste bleibt auch lokal 403.
+            const fremd = await http.request('POST', '/api/shell/lauf', ShellLaufTests.kopf(this.O, 'local'), {
+                kennel: shell,
+                ziel: `${PREFIX}${this.lauf}-gibtsnicht`,
+            });
             ShellLaufTests.erwarte(
-                vollSchreiben.ok === false && vollSchreiben.fehler === 'keine_rechte' && vollSchreiben.grund === 'weg_shell',
-                `voll ueber die Shell: ${JSON.stringify(vollSchreiben)}`,
+                fremd.status === 403 && ShellLaufTests.json(fremd).fehler === 'ziel_nicht_erlaubt',
+                `lokal, Ziel ausserhalb: ${fremd.status} ${fremd.body}`,
             );
-            const vollLesen = ShellLaufTests.json(await this.post(http, this.O, shell, voll)) as Antwort;
-            ShellLaufTests.erwarte(vollLesen.ok === true, `voll lesen ueber die Shell: ${JSON.stringify(vollLesen)}`);
         });
     }
 
@@ -751,7 +811,7 @@ export class ShellLaufTests {
         }
     }
 
-    private static kopf(nutzer: string, via: 'session' | 'bearer'): Record<string, string> {
+    private static kopf(nutzer: string, via: 'session' | 'bearer' | 'local'): Record<string, string> {
         return { [MiniHttp.USER]: nutzer, [MiniHttp.VIA]: via, accept: 'application/json' };
     }
 

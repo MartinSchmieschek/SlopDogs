@@ -96,6 +96,16 @@ export interface ProjektEreignisZeile {
     readonly wartetAuf: string;
 }
 
+/** Was `ereignisse` lesen soll. */
+export interface ProjektEreignisAbfrage {
+    readonly knotenNrs?: readonly number[];
+    readonly vorNr?: number;
+    readonly grenze: number;
+    readonly mitText?: boolean;
+    /** Nur Ereignisse dieser Art. */
+    readonly art?: string;
+}
+
 export interface ProjektZugangZeile {
     readonly pid: string;
     readonly kennelId: string;
@@ -108,6 +118,8 @@ export interface ProjektZugangZeile {
     readonly gemeldetBis: number;
     readonly sperreBis: number;
     readonly fehlerFolge: number;
+    /** Nur lauscher: ms des letzten Laufs (gelungen oder gescheitert); null/fehlt = noch keiner. */
+    readonly letzterLaufAm?: number | null;
     readonly angelegtAm: number;
 }
 
@@ -277,12 +289,10 @@ export interface IProjektStore {
     wartet(pid: string, auf: string, grenze: number, vorGeaendertAm?: number, vorNr?: number): Promise<ProjektKnotenZeile[]>;
     /**
      * Ereignisse absteigend nach Nummer; `vorNr` = Fortsetzung (nur kleinere Nummern). `knotenNrs` darf beliebig lang
-     * sein (die Ablage fragt in Stuecken und fuehrt zusammen); leer = keine Ereignisse, fehlt = alle.
+     * sein (die Ablage fragt in Stuecken und fuehrt zusammen); leer = keine Ereignisse, fehlt = alle. `art` = nur
+     * Ereignisse dieser Art (z. B. `gebaut` fuer die Versionen einer Aufgabe).
      */
-    ereignisse(
-        pid: string,
-        abfrage: { readonly knotenNrs?: readonly number[]; readonly vorNr?: number; readonly grenze: number; readonly mitText?: boolean },
-    ): Promise<ProjektEreignisZeile[]>;
+    ereignisse(pid: string, abfrage: ProjektEreignisAbfrage): Promise<ProjektEreignisZeile[]>;
     /** Ereignisse mit Nummer > abNr, aufsteigend, ohne Langtext — fuer den Lauscher. */
     ereignisseAb(pid: string, abNr: number, grenze: number): Promise<ProjektEreignisZeile[]>;
 
@@ -335,10 +345,16 @@ export interface IProjektStore {
     lauscherFaellig(): Promise<ProjektLauscherFaellig[]>;
     /** Meldung beanspruchen: nur wenn gemeldetBis < bisNr und sperreBis < jetzt; true nur fuer genau einen Aufrufer. */
     beanspruche(pid: string, kennelId: string, bisNr: number, jetzt: number, sperreMs: number): Promise<boolean>;
-    /** Gemeldet bis `bisNr` (nie rueckwaerts), Sperre setzen, fehlerFolge 0. */
-    gemeldet(pid: string, kennelId: string, bisNr: number, sperreBis: number): Promise<void>;
-    /** Meldung gescheitert: Sperre setzen, fehlerFolge + 1 — oder mit `ueberspringenBis` gemeldetBis setzen und fehlerFolge 0. */
-    fehlgeschlagen(pid: string, kennelId: string, sperreBis: number, ueberspringenBis?: number): Promise<void>;
+    /**
+     * Gemeldet bis `bisNr` (nie rueckwaerts), Sperre setzen, fehlerFolge 0. `laufAm` = Zeit des Laufs, der gemeldet hat
+     * (letzterLaufAm); fehlt bei „gemeldet ohne Lauf“ (Binden, nichts im Filter) — dann bleibt letzterLaufAm stehen.
+     */
+    gemeldet(pid: string, kennelId: string, bisNr: number, sperreBis: number, laufAm?: number): Promise<void>;
+    /**
+     * Meldung gescheitert: Sperre setzen, fehlerFolge + 1 — oder mit `ueberspringenBis` gemeldetBis setzen und fehlerFolge 0.
+     * `laufAm` nur, wenn ein Lauf gestartet wurde (nicht bei gescheiterter Pruefung).
+     */
+    fehlgeschlagen(pid: string, kennelId: string, sperreBis: number, ueberspringenBis?: number, laufAm?: number): Promise<void>;
 
     // ---- Loeschen
     /** Alle Zeilen der vier Projekt-Tabellen dieser pid, in einer Transaktion. false = es gab keinen Kopf. */

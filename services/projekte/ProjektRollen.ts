@@ -33,6 +33,11 @@ export interface ProjektKennelAcl {
     readonly besitzBestaetigtVon: string | null;
     readonly besucherSchreibenVon: string | null;
     /**
+     * Die Dogs der Kopfversion (fuer die Bindungspruefung „ProjektDog im Kennel“). Fehlt es (eine Welt ohne Dogs, z. B. in
+     * Tests), prueft der Dienst nicht — die echte ProjektKennelWelt setzt es immer.
+     */
+    readonly dogIds?: readonly string[];
+    /**
      * Die ACL-Spalten des Kopfes (aclOf) — die eine Quelle fuer alle Rechte (Besitzer, Editoren, canRead/canRun/canMutate);
      * die Felder oben sind nur Anzeige. Fehlt `lineageId`, ergaenzen die Rollen sie (Landing-Sperre).
      */

@@ -19,7 +19,6 @@ const WERTE: Readonly<Record<Feld, readonly (string | boolean)[]>> = {
     einwerfen: ['anonym', 'leser', 'editor', 'besitzer'],
     schreiben: ['leser', 'editor', 'besitzer'],
     freigeben: ['editor', 'besitzer'],
-    freigebenGemini: [true, false],
     worker: ['leser', 'editor', 'besitzer'],
     abnahme: ['editor', 'besitzer'],
     binden: ['editor', 'besitzer'],

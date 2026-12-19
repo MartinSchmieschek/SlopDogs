@@ -49,7 +49,7 @@ export type ProjektKnotenArt = 'bereich' | 'aufgabe' | 'frage' | 'entscheidung' 
 /** Auf wen ein Knoten wartet; '' = auf niemanden. */
 export type ProjektWartetAuf = 'mensch' | 'worker' | '';
 /** Herkunft eines Knotens oder Ereignisses — setzt nur der Server, aus dem Weg (nie aus dem Body). */
-export type ProjektVonArt = 'agent' | 'gemini' | 'eingang' | 'lauscher' | 'nutzer';
+export type ProjektVonArt = 'agent' | 'seite' | 'eingang' | 'lauscher' | 'nutzer';
 
 /** Zaehler je Zweig, aus der schlanken Sicht gerechnet (nichts gespeichert). Nur im `ueberblick`. */
 export interface ProjektZaehler {
@@ -65,7 +65,17 @@ export interface ProjektPfadStueck {
     readonly titel: string;
 }
 
-/** Eine Zeile einer Liste: `zaehler` nur im Ueberblick, `pfad` nur in `wartet` und `detail`. */
+/** Ein gebauter Stand aus `fertig` (Ereignis `gebaut`, Feld `versionen`). */
+export interface ProjektVersionVerweis {
+    readonly lineageId: string;
+    readonly versionId: string;
+}
+
+/**
+ * Eine Zeile einer Liste: `zaehler` nur im Ueberblick, `pfad` nur in `wartet` und `detail`. Nur in `wartet`: `kurz` und
+ * `geaendert` (ms, mit `nr` der Cursor der Fortsetzung). `versionen` (die zuletzt gebauten Staende einer Aufgabe) nur ab
+ * Rolle editor: im Detail einer Aufgabe und in `wartet` bei Aufgaben in `abnahme`.
+ */
 export interface ProjektZeile {
     readonly nr: number;
     readonly art: ProjektKnotenArt;
@@ -75,6 +85,15 @@ export interface ProjektZeile {
     readonly ver: number;
     readonly zaehler?: ProjektZaehler;
     readonly pfad?: readonly ProjektPfadStueck[];
+    readonly kurz?: string;
+    readonly geaendert?: number;
+    readonly versionen?: readonly ProjektVersionVerweis[];
+}
+
+/** Fortsetzung von `wartet`: die naechste Seite beginnt nach dieser Zeile (geaendertAm `am`, Knoten `vor`). */
+export interface ProjektWartetFortsetzung {
+    readonly vor: number;
+    readonly am: number;
 }
 
 /** Ein Ereignis fuer das Paket — ohne `von` (Nutzer-ID) und ohne Langtext. */
@@ -88,6 +107,10 @@ export interface ProjektEreignisDaten {
     readonly kurz: string;
 }
 
+/**
+ * `verborgeneEingaenge` nur, wenn die Rolle (anonym, leser) Eingaenge nicht sieht und welche ausgelassen wurden: nur die
+ * Zahl, nie Titel oder Text. `fortsetzung` nur in `wartet`, wenn es nach der letzten Zeile weitergeht.
+ */
 export interface ProjektListeDaten {
     readonly ansicht: 'ueberblick' | 'wartet' | 'knoten';
     readonly titel: string;
@@ -95,6 +118,8 @@ export interface ProjektListeDaten {
     readonly knoten: number | null;
     readonly zeilen: readonly ProjektZeile[];
     readonly weitere: number;
+    readonly verborgeneEingaenge?: number;
+    readonly fortsetzung?: ProjektWartetFortsetzung;
 }
 
 export interface ProjektDetailDaten {

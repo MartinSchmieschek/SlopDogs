@@ -290,6 +290,7 @@ model ProjektZugang {
   gemeldetBis  Int     @default(0)      // nur lauscher: bis zu dieser Ereignis-Nr gemeldet
   sperreBis    BigInt  @default(0)      // nur lauscher: ms, bis dahin meldet niemand sonst (bedingtes updateMany)
   fehlerFolge  Int     @default(0)      // nur lauscher: gescheiterte Meldungen in Folge
+  letzterLaufAm BigInt?                 // nur lauscher: ms des letzten Laufs (gelungen oder gescheitert), null = noch keiner
   angelegtAm   BigInt
   @@id([pid, kennelId])
   @@index([kennelId])

@@ -20,7 +20,6 @@ const SETTINGS: readonly ISettingRow[] = [
   { key: 'einwerfen', label: 'Feed in', roles: ['anonym', 'leser', 'editor', 'besitzer'], help: 'Who may drop items into the inbox (also anonymous, through a feed-in binding).' },
   { key: 'schreiben', label: 'Write', roles: ['leser', 'editor', 'besitzer'], help: 'Create, change, submit, answer, discard and finish nodes.' },
   { key: 'freigeben', label: 'Approve', roles: ['editor', 'besitzer'], help: 'Release a checked task for work.' },
-  { key: 'freigebenGemini', label: 'Gemini may decide', help: 'Gemini may approve, accept, reject, discard and reset (each still asks for a tap).' },
   { key: 'worker', label: 'Worker', roles: ['leser', 'editor', 'besitzer'], help: 'Check a task, take it, report it done.' },
   { key: 'abnahme', label: 'Acceptance', roles: ['editor', 'besitzer'], help: 'Accept or reject finished work.' },
   { key: 'binden', label: 'Bind kennels', roles: ['editor', 'besitzer'], help: 'Add, remove and rebind kennel bindings.' },
@@ -31,6 +30,22 @@ const SETTINGS: readonly ISettingRow[] = [
 const ROLE_LABEL: Record<string, string> = { anonym: 'anonymous', leser: 'reader', editor: 'editor', besitzer: 'owner' };
 const KIND_LABEL: Record<ProjektBindungsArt, string> = { voll: 'full', lesen: 'read', eingang: 'feed-in', gemini: 'gemini', lauscher: 'listener' };
 const DEAD_REASON: Record<string, string> = { kennel_fehlt: 'kennel deleted', neu_angelegt: 'kennel re-created', binder_ohne_recht: 'binder lost rights' };
+/** Why a listener rests (codes of the server's listener check). */
+const REST_REASON: Record<string, string> = {
+  gesperrt: 'paused after failed runs',
+  unbekannt: 'unknown (could not check right now)',
+  editoren: 'the listener kennel has editors',
+  nicht_bestaetigt: 'kennel or its dogs not confirmed by the owner',
+  fremde_dogs: 'dogs of someone else in the kennel',
+  binder_nicht_besitzer: 'bound by someone who does not own the kennel',
+  binder_ohne_rolle: 'the binder has no role in the project any more',
+  eingefroren: 'kennel frozen',
+  ohne_besitzer: 'kennel without owner',
+  besitzer_gewechselt: 'kennel owner changed',
+  ohne_dogs: 'kennel without dogs',
+  kennel_fehlt: 'kennel deleted',
+  nicht_bereit: 'server is starting',
+};
 
 /** Event kinds a listener can filter on (stored as the German keys), shown in English; `wartet_mensch` = waits for a human. */
 const EVENT_KINDS: readonly { value: string; label: string }[] = [
@@ -108,6 +123,26 @@ export class AccountProjectsComponent implements OnInit {
   }
   eventLabel(v: string): string {
     return EVENT_KINDS.find((e) => e.value === v)?.label ?? v;
+  }
+  /** One line for a listener binding: runs or rests (why), last run, delivered up to, pause and failures. */
+  listenerText(b: IProjektBindungSicht): string {
+    const l = b.lauscher;
+    if (!l) return 'state unknown';
+    const teile: string[] = [];
+    if (l.laeuft) teile.push('runs');
+    else {
+      const grund = l.grund ?? 'unbekannt';
+      const tot = grund.startsWith('bindung_tot:') ? DEAD_REASON[grund.slice('bindung_tot:'.length)] : undefined;
+      teile.push('rests: ' + (tot ?? REST_REASON[grund] ?? grund));
+    }
+    teile.push(l.letzterLauf ? 'last run ' + this.time(l.letzterLauf) : 'no run yet');
+    teile.push('delivered up to E' + l.gemeldetBis);
+    if (l.sperreBis) teile.push('next run not before ' + this.time(l.sperreBis));
+    if (l.fehlerFolge > 0) teile.push(l.fehlerFolge + ' failed in a row');
+    return teile.join(' · ');
+  }
+  private time(ms: number): string {
+    return new Date(ms).toLocaleString();
   }
   eventsText(arten: readonly string[]): string {
     return arten.map((a) => this.eventLabel(a)).join(', ');

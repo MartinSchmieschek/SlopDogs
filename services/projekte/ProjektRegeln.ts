@@ -2,6 +2,10 @@
 // Eingang, P3 Besucher), Tor 2 Bindungsart, Tor 3 Rolle gegen die Einstellung. Tor 4 (der Uebergang mit bedingtem
 // Schreiben) ist ProjektUebergaenge. Alles kommt aus dem Kontext, den der Dienst aus dem Lauf baut; kein Body-Feld
 // fliesst ein — auch die Herkunft `vonArt` folgt nur aus `weg` bzw. der Regel.
+//
+// Die Herkunft ist nur ein Vermerk, kein Recht: ob ein Agent (mcp/bearer) oder die Seite (shell) schreibt, entscheidet
+// dieselbe Rolle gegen dieselbe Einstellung. Leser geben nie frei und nehmen nie ab (die Einstellung kennt dort nur
+// editor|besitzer). Was gegen fremden Dog-Code schuetzt, bleibt: eigene Hand und Kopfversion je Weg (P1), P2, P3.
 
 import { ProjektEinstellungen } from './ProjektEinstellungen';
 import {
@@ -59,22 +63,11 @@ const P1_WEGE: ReadonlySet<ProjektWeg> = new Set(['mcp', 'bearer', 'shell', 'lau
 const P3_WEGE: ReadonlySet<ProjektWeg> = new Set(['mcp', 'bearer']);
 /** Was Besucher nie duerfen. */
 const NICHT_FUER_BESUCHER: ReadonlySet<ProjektOp> = new Set(['freigeben', 'abnehmen', 'zurueckweisen', 'zuruecksetzen']);
-/**
- * Die Entscheidungen, die auf der Gemini-Seite einen Tipp verlangen: ueber die Shell nur mit `freigebenGemini` — so haengt
- * die Bestaetigung serverseitig an einer Entscheidung des Besitzers, die Karte auf der Seite ist nur Komfort dazu.
- */
-const GEMINI_NUR_MIT_EINSTELLUNG: ReadonlySet<ProjektOp> = new Set([
-    'freigeben',
-    'verwerfen',
-    'abnehmen',
-    'zurueckweisen',
-    'zuruecksetzen',
-]);
-/** Herkunft aus dem Weg (P1, P3). */
+/** Herkunft aus dem Weg (P1, P3) — nur Vermerk im Verlauf, kein Kriterium fuer Rechte. */
 const VON_ART_JE_WEG: Readonly<Partial<Record<ProjektWeg, ProjektVonArt>>> = {
     mcp: 'agent',
     bearer: 'agent',
-    shell: 'gemini',
+    shell: 'seite',
     lauscher: 'lauscher',
 };
 
@@ -84,7 +77,7 @@ export class ProjektRegeln {
         return typeof op === 'string' && PROJEKT_OPS.includes(op);
     }
 
-    /** Lesen (Ansichten): Bindungsart voll/lesen/gemini, lauscher nur im Lauscher-Lauf; Rolle >= anonym mit Lesen. */
+    /** Lesen (Ansichten): Bindungsart voll/gemini/lesen, lauscher nur im Lauscher-Lauf; Rolle >= anonym mit Lesen. */
     static pruefeLesen(ctx: ProjektTorKontext): ProjektLesenEntscheid {
         const artLiest =
             ctx.art === 'voll' || ctx.art === 'lesen' || ctx.art === 'gemini' || (ctx.art === 'lauscher' && ctx.weg === 'lauscher');
@@ -152,35 +145,28 @@ export class ProjektRegeln {
         return ctx.eigeneDogsLuecke ?? 'nicht_eigen';
     }
 
-    /** Tor 2: was die Bindungsart auf welchem Weg schreiben darf. */
+    /**
+     * Tor 2: was die Bindungsart schreiben darf. `voll` und `gemini` (Alt-Name, wirkt wie voll) schreiben gleich, auf jedem
+     * Weg, den Tor 1 durchlaesst (mcp, bearer, shell); der Lauscher-Weg nur ueber eine Lauscher-Bindung.
+     */
     private static bindungsart(op: ProjektOp, regel: ProjektRegel, ctx: ProjektTorKontext): ProjektTorAblehnung | { readonly ok: true } {
         const nein = (grund: string): ProjektTorAblehnung => ({ ok: false, fehler: 'keine_rechte', grund });
         const weg = ctx.weg;
         if (ctx.art === 'lesen') return nein('bindung_lesen');
-        // Shell und Gemini gehoeren zusammen, ebenso Lauscher-Weg und Lauscher-Bindung.
-        if (weg === 'shell' && ctx.art !== 'gemini') return nein('weg_shell');
         if (weg === 'lauscher' && ctx.art !== 'lauscher') return nein('weg_lauscher');
         if (ctx.art === 'eingang') return op === 'einwerfen' && regel === 'P2' ? { ok: true } : nein('bindung_eingang');
-        if (ctx.art === 'gemini' && weg !== 'shell') return nein('bindung_gemini');
         if (ctx.art === 'lauscher') {
             if (weg !== 'lauscher') return nein('bindung_lauscher');
             if (!ctx.einstellung.lauscherSchreiben) return nein('lauscher_schreiben_aus');
         }
-        if (ctx.art === 'voll' && weg !== 'mcp' && weg !== 'bearer') return nein('bindung_voll');
         return { ok: true };
     }
 
-    /**
-     * Tor 3: Rolle >= Mindestrolle der Operation; freigeben, verwerfen, abnehmen, zurueckweisen und zuruecksetzen ueber
-     * die Shell nur mit freigebenGemini (grund bleibt `freigeben_gemini_aus`, nach dem Namen der Einstellung).
-     */
+    /** Tor 3: Rolle >= Mindestrolle der Operation laut Einstellung — gleich auf jedem Weg, gleich fuer Agent und Seite. */
     private static rolle(op: ProjektOp, ctx: ProjektTorKontext): ProjektTorAblehnung | { readonly ok: true } {
         const einstellung = ProjektEinstellungen.aus(ctx.einstellung);
         const mindest = einstellung.mindestRolle(op);
         if (!ProjektRang.mindestens(ctx.rolle, mindest)) return { ok: false, fehler: 'keine_rechte', grund: `rolle_${mindest}` };
-        if (GEMINI_NUR_MIT_EINSTELLUNG.has(op) && ctx.weg === 'shell' && ctx.einstellung.freigebenGemini !== true) {
-            return { ok: false, fehler: 'keine_rechte', grund: 'freigeben_gemini_aus' };
-        }
         return { ok: true };
     }
 }

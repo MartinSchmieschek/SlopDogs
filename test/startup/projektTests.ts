@@ -147,6 +147,10 @@ export class ProjektTests {
                 this.mehrereFall(),
             );
             await this.fall(
+                'Projekte Leck: anonym GET am oeffentlichen lesen-Kennel ohne Eingangstext; ?op= ohne Body → kein_anfrage_body; Binden ohne ProjektDog abgelehnt',
+                () => this.leckFall(),
+            );
+            await this.fall(
                 'Projekte Bindungen: Kennel geloescht → tot, gleiche ID neu → tot, entfernbar; Projekt bleibt in der Liste',
                 () => this.totFall(),
             );
@@ -384,6 +388,84 @@ export class ProjektTests {
         ProjektTests.erwarte((await this.roh(kv, null)).isError, 'privater Kennel anonym gelaufen');
         const sicht = ProjektTests.daten(await this.dienst.sicht(this.O, pid), 'sicht');
         ProjektTests.erwarte(sicht.bindungen.length === 2 && sicht.bindungen.every((b) => b.lebt), 'zwei lebende Bindungen');
+    }
+
+    /**
+     * Leck 19.12.: eine oeffentliche lesen-Bindung gab per Query jede Ansicht frei, auch den Volltext fremder Eingaenge. Anonym
+     * per GET /k/ (ohne Body, Ansicht aus der Query): kein Titel, Kurz oder Text eines Eingangs in irgendeiner Ansicht; der
+     * Besitzer sieht denselben Eingang ueber seinen voll-Kennel. Dazu: ein op nur in der Query schreibt nie und sagt es.
+     */
+    private async leckFall(): Promise<void> {
+        const pid = await this.projekt(this.O, 'Leck');
+        const kv = (await this.kennel('lk1', { ownerId: this.O })).id;
+        const kl = (await this.kennel('lk2', { ownerId: this.O, visibility: 'public' })).id;
+        const ke = (await this.kennel('lk3', { ownerId: this.O, visibility: 'public' })).id;
+        await this.binde(this.O, pid, kv, 'voll');
+        await this.binde(this.O, pid, kl, 'lesen');
+        await this.binde(this.O, pid, ke, 'eingang');
+        ProjektTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { einwerfen: 'anonym' } }), 'einwerfen anonym');
+        await this.ok(kv, this.O, { op: 'anlegen', art: 'frage', titel: 'Oeffentliche Frage' });
+        const marke = 'LECKMARKE-7f3';
+        const json = { accept: 'application/json' };
+        await this.mitApp(async (http) => {
+            const einwurf = await http.request(
+                'POST',
+                `/k/${ke}`,
+                {},
+                { op: 'einwerfen', titel: `${marke} Titel`, kurz: `${marke} kurz`, text: `${marke} Text` },
+            );
+            const e = JSON.parse(einwurf.body) as Antwort;
+            const eingang = Number(/K(\d+)/.exec(String(e.text))?.[1]);
+            ProjektTests.erwarte(e.ok === true && eingang > 0, `anonym einwerfen: ${einwurf.status} ${einwurf.body}`);
+            const abfragen = [
+                `?ansicht=detail&knoten=${eingang}`,
+                '?ansicht=verlauf&n=50',
+                `?ansicht=verlauf&knoten=${eingang}`,
+                '?ansicht=wartet&auf=mensch',
+                '?ansicht=knoten&tiefe=5',
+                `?ansicht=knoten&knoten=${eingang}`,
+                '',
+            ];
+            for (const q of abfragen) {
+                const r = await http.request('GET', `/k/${kl}${q}`, json);
+                ProjektTests.erwarte(
+                    r.status === 200 && !r.body.includes(marke),
+                    `anonym GET ${q || '(ohne Query)'}: ${r.status} ${r.body.slice(0, 300)}`,
+                );
+            }
+            const detail = JSON.parse((await http.request('GET', `/k/${kl}?ansicht=detail&knoten=${eingang}`, json)).body) as Antwort;
+            ProjektTests.erwarte(
+                detail.ok === false && detail.fehler === 'nicht_gefunden',
+                `anonym detail Eingang: ${JSON.stringify(detail)}`,
+            );
+            const blick = JSON.parse((await http.request('GET', `/k/${kl}`, json)).body) as Antwort;
+            ProjektTests.erwarte(
+                blick.ok === true &&
+                    String(blick.text).includes('Oeffentliche Frage') &&
+                    String(blick.text).includes('1 Eingaenge nicht sichtbar'),
+                `anonym ueberblick: ${JSON.stringify(blick)}`,
+            );
+            // Gegenprobe: dieselbe Abfrage des Besitzers ueber den voll-Kennel zeigt den Eingang (sonst bestuende auch ein Fehler).
+            const besitzer = await http.request('GET', `/k/${kv}?ansicht=detail&knoten=${eingang}`, ProjektTests.kopf(this.O, 'bearer'));
+            ProjektTests.erwarte(
+                besitzer.status === 200 && besitzer.body.includes(`${marke} Text`),
+                `Besitzer detail: ${besitzer.body.slice(0, 300)}`,
+            );
+
+            // GET mit op nur in der Query: nie geschrieben, nie still eine Ansicht.
+            const stand = (await this.store.kopf(pid))!.ereignisNr;
+            const get = await http.request('GET', `/k/${kv}?op=anlegen&art=frage&titel=GETschreib`, ProjektTests.kopf(this.O, 'bearer'));
+            const g = JSON.parse(get.body) as Antwort;
+            ProjektTests.erwarte(g.ok === false && g.fehler === 'kein_anfrage_body' && g.grund === 'op_in_query', `GET ?op=: ${get.body}`);
+            ProjektTests.erwarte((await this.store.kopf(pid))!.ereignisNr === stand, 'GET ?op= hat geschrieben');
+        });
+        // Binden ohne base:ProjektDog: abgelehnt, mit Hinweis; als Lauscher geht es.
+        const ohne = (await this.kennel('lk4', { ownerId: this.O }, ['base:BodyRetriever'])).id;
+        const r = await this.dienst.binden(this.O, pid, { kennel: ohne, art: 'voll' });
+        ProjektTests.erwarte(
+            !r.ok && r.fehler === 'ungueltig' && r.text.startsWith('Add base:ProjektDog'),
+            `ohne ProjektDog: ${JSON.stringify(r)}`,
+        );
     }
 
     private async totFall(): Promise<void> {

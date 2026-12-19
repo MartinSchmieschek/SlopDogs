@@ -26,6 +26,7 @@ import {
     type ProjektAenderung,
     type ProjektAendernErgebnis,
     type ProjektBindeErgebnis,
+    type ProjektEreignisAbfrage,
     type ProjektEreignisNeu,
     type ProjektEreignisZeile,
     type ProjektKnotenFelder,
@@ -114,7 +115,12 @@ type KnotenRoh = Omit<ProjektKnotenZeile, 'text' | 'nimmtSeit' | 'angelegtAm' | 
     geaendertAm: bigint;
 };
 type EreignisRoh = Omit<ProjektEreignisZeile, 'am'> & { am: bigint };
-type ZugangRoh = Omit<ProjektZugangZeile, 'art' | 'sperreBis' | 'angelegtAm'> & { art: string; sperreBis: bigint; angelegtAm: bigint };
+type ZugangRoh = Omit<ProjektZugangZeile, 'art' | 'sperreBis' | 'angelegtAm' | 'letzterLaufAm'> & {
+    art: string;
+    sperreBis: bigint;
+    angelegtAm: bigint;
+    letzterLaufAm?: bigint | null;
+};
 
 export class PrismaProjektStore implements IProjektStore {
     readonly name = 'prisma';
@@ -219,10 +225,7 @@ export class PrismaProjektStore implements IProjektStore {
         return zeilen.map(PrismaProjektStore.knotenZeile);
     }
 
-    async ereignisse(
-        pid: string,
-        abfrage: { readonly knotenNrs?: readonly number[]; readonly vorNr?: number; readonly grenze: number; readonly mitText?: boolean },
-    ): Promise<ProjektEreignisZeile[]> {
+    async ereignisse(pid: string, abfrage: ProjektEreignisAbfrage): Promise<ProjektEreignisZeile[]> {
         const take = PrismaProjektStore.grenze(abfrage.grenze);
         const lies = async (knotenNrs?: readonly number[]) =>
             this.prisma.projektEreignis.findMany({
@@ -230,6 +233,7 @@ export class PrismaProjektStore implements IProjektStore {
                     pid,
                     ...(knotenNrs ? { knotenNr: { in: [...knotenNrs] } } : {}),
                     ...(abfrage.vorNr !== undefined ? { nr: { lt: abfrage.vorNr } } : {}),
+                    ...(abfrage.art !== undefined ? { art: abfrage.art } : {}),
                 },
                 select: abfrage.mitText ? { ...EREIGNIS_OHNE_TEXT, text: true } : EREIGNIS_OHNE_TEXT,
                 orderBy: { nr: 'desc' },
@@ -456,20 +460,26 @@ export class PrismaProjektStore implements IProjektStore {
         return r.count === 1;
     }
 
-    async gemeldet(pid: string, kennelId: string, bisNr: number, sperreBis: number): Promise<void> {
+    async gemeldet(pid: string, kennelId: string, bisNr: number, sperreBis: number, laufAm?: number): Promise<void> {
         await this.prisma.projektZugang.updateMany({
             where: { pid, kennelId, art: 'lauscher', gemeldetBis: { lte: bisNr } },
-            data: { gemeldetBis: bisNr, sperreBis: BigInt(sperreBis), fehlerFolge: 0 },
+            data: {
+                gemeldetBis: bisNr,
+                sperreBis: BigInt(sperreBis),
+                fehlerFolge: 0,
+                ...(laufAm !== undefined ? { letzterLaufAm: BigInt(laufAm) } : {}),
+            },
         });
     }
 
-    async fehlgeschlagen(pid: string, kennelId: string, sperreBis: number, ueberspringenBis?: number): Promise<void> {
+    async fehlgeschlagen(pid: string, kennelId: string, sperreBis: number, ueberspringenBis?: number, laufAm?: number): Promise<void> {
+        const lauf = laufAm !== undefined ? { letzterLaufAm: BigInt(laufAm) } : {};
         await this.prisma.projektZugang.updateMany({
             where: { pid, kennelId, art: 'lauscher' },
             data:
                 ueberspringenBis === undefined
-                    ? { sperreBis: BigInt(sperreBis), fehlerFolge: { increment: 1 } }
-                    : { sperreBis: BigInt(sperreBis), fehlerFolge: 0, gemeldetBis: ueberspringenBis },
+                    ? { sperreBis: BigInt(sperreBis), fehlerFolge: { increment: 1 }, ...lauf }
+                    : { sperreBis: BigInt(sperreBis), fehlerFolge: 0, gemeldetBis: ueberspringenBis, ...lauf },
         });
     }
 
@@ -717,7 +727,13 @@ export class PrismaProjektStore implements IProjektStore {
     }
 
     private static zugangZeile(z: ZugangRoh): ProjektZugangZeile {
-        return { ...z, art: z.art as ProjektZugangArt, sperreBis: Number(z.sperreBis), angelegtAm: Number(z.angelegtAm) };
+        return {
+            ...z,
+            art: z.art as ProjektZugangArt,
+            sperreBis: Number(z.sperreBis),
+            letzterLaufAm: z.letzterLaufAm === null || z.letzterLaufAm === undefined ? null : Number(z.letzterLaufAm),
+            angelegtAm: Number(z.angelegtAm),
+        };
     }
 
     private static grenze(n: number): number {
