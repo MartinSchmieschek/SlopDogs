@@ -54,6 +54,8 @@ interface VersionsBaumRoh {
     displayName: string | null;
     cfgDisplayName: string | null;
     cfgVersion: number | bigint | null;
+    /** Die Konfig roh, wenn SQL sie nicht liest (PrismaStore.sichereKonfigRoh) — dann liest JS die beiden Werte. */
+    roh: string | null;
 }
 
 export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, IUserPageStore, IKennelKopfStore {
@@ -431,9 +433,18 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
 
     /** Ein Konfig-Schluessel der Zeilen `wo` (sonst NULL); auf Postgres nur fuer Konfigs, die der Cast liest. */
     private sichererKonfigWert(key: string, alleRoh: boolean, wo: Prisma.Sql): Prisma.Sql {
+        return this.sichererKonfigAusdruck(this.cfgString(key), alleRoh, wo);
+    }
+
+    /** Wie sichererKonfigWert, als Zahl (cfgNumber). */
+    private sichereKonfigZahl(key: string, alleRoh: boolean, wo: Prisma.Sql): Prisma.Sql {
+        return this.sichererKonfigAusdruck(this.cfgNumber(key), alleRoh, wo);
+    }
+
+    private sichererKonfigAusdruck(ausdruck: Prisma.Sql, alleRoh: boolean, wo: Prisma.Sql): Prisma.Sql {
         if (alleRoh) return Prisma.sql`NULL`;
-        if (!this.isPostgres) return Prisma.sql`CASE WHEN ${wo} THEN ${this.cfgString(key)} END`;
-        return Prisma.sql`CASE WHEN ${wo} AND NOT ${PrismaStore.KONFIG_MIT_NUL} THEN ${this.cfgString(key)} END`;
+        if (!this.isPostgres) return Prisma.sql`CASE WHEN ${wo} THEN ${ausdruck} END`;
+        return Prisma.sql`CASE WHEN ${wo} AND NOT ${PrismaStore.KONFIG_MIT_NUL} THEN ${ausdruck} END`;
     }
 
     /** Die rohe Konfig der Zeilen `wo`, die SQL nicht liest (oder aller, wenn `alleRoh`) — sonst NULL. */
@@ -462,15 +473,19 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         const roh = row.roh;
         delete row.roh;
         if (typeof roh !== 'string') return;
-        let cfg: Record<string, unknown> | null = null;
-        try {
-            const geparst: unknown = JSON.parse(roh);
-            cfg = geparst && typeof geparst === 'object' && !Array.isArray(geparst) ? (geparst as Record<string, unknown>) : null;
-        } catch {
-            cfg = null;
-        }
+        const cfg = PrismaStore.konfigObjekt(roh);
         row.cfgLineageId = typeof cfg?.lineageId === 'string' ? cfg.lineageId : null;
         if ('imitates' in row) row.imitates = typeof cfg?.imitates === 'string' ? cfg.imitates : null;
+    }
+
+    /** Die rohe Konfig als Objekt; kaputtes JSON oder etwas anderes als ein Objekt ergibt null. */
+    private static konfigObjekt(roh: string): Record<string, unknown> | null {
+        try {
+            const geparst: unknown = JSON.parse(roh);
+            return geparst && typeof geparst === 'object' && !Array.isArray(geparst) ? (geparst as Record<string, unknown>) : null;
+        } catch {
+            return null;
+        }
     }
 
     public async findFirstOfType(
@@ -522,15 +537,21 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
     }
 
     public async findReferenceTarget(id: string): Promise<ReferenceTargetRow | null> {
-        const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
+        // Auch der Weg der Kennel-Versionen und des Briefs (KennelController.kopfVon): eine Konfig, die SQL nicht liest,
+        // kommt roh und JS liest die Lineage (wie findVersionRefsByType).
+        const rows = await this.mitKonfigRueckfall('findReferenceTarget', (alleRoh) =>
+            this.prisma.$queryRaw<any[]>(Prisma.sql`
       SELECT "id", "lineageId",
         CASE WHEN ${PrismaStore.KENNELISH} THEN 1 ELSE 0 END AS "kennelish",
         CASE WHEN "serializedDogConfig" IS NOT NULL AND "serializedDogConfig" <> '' THEN 1 ELSE 0 END AS "hasConfig",
-        ${this.cfgString('lineageId')} AS "cfgLineageId"
+        ${this.sichererKonfigWert('lineageId', alleRoh, PrismaStore.JEDE_ZEILE)} AS "cfgLineageId",
+        ${this.sichereKonfigRoh(alleRoh, PrismaStore.JEDE_ZEILE)} AS "roh"
       FROM "Dog" WHERE "id" = ${id}
-    `);
+    `),
+        );
         const r = rows[0];
         if (!r) return null;
+        PrismaStore.konfigAusRoh(r);
         return {
             id: r.id,
             lineageId: r.lineageId ?? null,
@@ -1050,24 +1071,39 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
      * des Baums. Aus der Konfig reisen nur `version` und `displayName` als einzelne Werte mit, nie der Blob. Die Spalte
      * "createdAt" bleibt ohne CASE — sonst verliert SQLite den DATETIME-Typ (findVersionHeaders).
      */
-    public async findVersionTree(lineageId: string): Promise<VersionsBaumZeile[]> {
-        const rows = await this.prisma.$queryRaw<VersionsBaumRoh[]>(Prisma.sql`
+    public async findVersionTree(type: string, lineageId: string): Promise<VersionsBaumZeile[]> {
+        // Nur Zeilen der Art (Dog-Kopfregel, wie findAllVersions). Eine Konfig, die SQL nicht liest, kommt roh und JS liest
+        // die beiden Werte (wie findVersionRefsByType) — eine einzelne Zeile bringt den Baum nicht zum Scheitern.
+        const zeilen = (alleRoh: boolean) =>
+            this.prisma.$queryRaw<VersionsBaumRoh[]>(Prisma.sql`
       SELECT "id", "lineageId", "parentId", "createdAt", "name", "displayName",
-        ${this.cfgString('displayName')} AS "cfgDisplayName", ${this.cfgNumber('version')} AS "cfgVersion"
-      FROM "Dog" WHERE "lineageId" = ${lineageId}
+        ${this.sichererKonfigWert('displayName', alleRoh, PrismaStore.JEDE_ZEILE)} AS "cfgDisplayName",
+        ${this.sichereKonfigZahl('version', alleRoh, PrismaStore.JEDE_ZEILE)} AS "cfgVersion",
+        ${this.sichereKonfigRoh(alleRoh, PrismaStore.JEDE_ZEILE)} AS "roh"
+      FROM "Dog" WHERE "lineageId" = ${lineageId} AND "type" IN (${Prisma.join(DogKopfRegel.kopfTypen(type))})
     `);
-        return rows
-            .map((r) => ({
-                id: r.id,
-                lineageId: r.lineageId ?? null,
-                parentId: r.parentId ?? null,
-                createdAt: r.createdAt ?? null,
-                // Wie findAllVersions (`config.version || 0`); SQLite liefert ganze Zahlen roh als BigInt.
-                version: Number(r.cfgVersion ?? 0) || 0,
-                name: r.name ?? null,
-                displayName: r.displayName ?? r.cfgDisplayName ?? null,
-            }))
-            .sort(neuesteZuerst);
+        const rows = await this.mitKonfigRueckfall('findVersionTree', zeilen);
+        return rows.map((r) => PrismaStore.baumZeile(r)).sort(neuesteZuerst);
+    }
+
+    /** Eine Baum-Zeile; mit roher Konfig liest JS displayName und version (dieselbe Typpruefung wie cfgString/cfgNumber). */
+    private static baumZeile(r: VersionsBaumRoh): VersionsBaumZeile {
+        let { cfgDisplayName, cfgVersion } = r;
+        if (typeof r.roh === 'string') {
+            const cfg = PrismaStore.konfigObjekt(r.roh);
+            cfgDisplayName = typeof cfg?.displayName === 'string' ? cfg.displayName : null;
+            cfgVersion = typeof cfg?.version === 'number' ? cfg.version : null;
+        }
+        return {
+            id: r.id,
+            lineageId: r.lineageId ?? null,
+            parentId: r.parentId ?? null,
+            createdAt: r.createdAt ?? null,
+            // Wie findAllVersions (`config.version || 0`); SQLite liefert ganze Zahlen roh als BigInt.
+            version: Number(cfgVersion ?? 0) || 0,
+            name: r.name ?? null,
+            displayName: r.displayName ?? cfgDisplayName ?? null,
+        };
     }
 
     /**

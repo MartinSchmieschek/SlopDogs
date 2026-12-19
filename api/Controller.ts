@@ -420,19 +420,26 @@ export class Controller<
 
     /**
      * Der Kopf fuer das Lesen der Historie (0.12.0), schlank: welche Zeile der Kopf ist, entscheiden die schmalen
-     * Versions-Referenzen (dieselbe Aufloesung wie getById: Versions-GUID, lineageId, displayName); eine Versions-GUID
-     * fuehrt auf den Kopf ihrer Lineage. Geladen wird genau EINE volle Zeile — die des Kopfes, mit seinen Rechten.
+     * Versions-Referenzen ueber beide Dog-Typen (Dog-Kopfregel) — dieselbe Aufloesung wie getById (Versions-GUID, lineageId,
+     * displayName). Ein Treffer, der nicht ueber seine lineageId kam, fuehrt auf den Kopf seiner Lineage (wie withHeadAcl).
+     * Geladen wird genau EINE volle Zeile — die des Kopfes, mit seinen Rechten, seiner id und lineageId.
      */
     async getVersionHead(id: string): Promise<AclEntity | null> {
-        const [treffer] = await this.store.findVersionRefsByType(this.entityType, [id]);
+        const [treffer] = await this.store.findVersionRefsByType(this.kopfTypen, [id]);
         if (!treffer) return null;
         let kopfId = treffer.id;
-        if (treffer.id === id && treffer.lineageId && treffer.lineageId !== id) {
-            const [kopf] = await this.store.findVersionRefsByType(this.entityType, [treffer.lineageId]);
+        if (treffer.lineageId && !(treffer.lineageId === id && treffer.id !== id)) {
+            const [kopf] = await this.store.findVersionRefsByType(this.kopfTypen, [treffer.lineageId]);
             if (kopf) kopfId = kopf.id;
         }
-        const [zeile] = await this.store.findLatestVersionsByType(this.entityType, [kopfId]);
-        return zeile ? (this.entityAusZeile(zeile) as AclEntity) : null;
+        const [zeile] = await this.store.findLatestVersionsByType(this.kopfTypen, [kopfId]);
+        if (!zeile) return null;
+        try {
+            return this.entityAusZeile(zeile) as AclEntity;
+        } catch {
+            // Die Konfig des Kopfes ist kein JSON: wie getById nicht gefunden — nie ein Fehler, nie Rechte ohne sie.
+            return null;
+        }
     }
 
     /** Die Versions-GUID des Kopfes einer Lineage (dieselbe Aufloesung wie save und getById), null ohne Version. */

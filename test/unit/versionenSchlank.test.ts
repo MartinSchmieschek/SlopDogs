@@ -5,8 +5,10 @@
  * - KennelController.getBrief: Kopf ueber KennelKopf mit genau einer geladenen Zeile, alte Version derselben Lineage,
  *   fremde Lineage und Dog-GUID -> null, Rechte immer vom Kopf, :id als alte Versions-GUID, Rueckfall ohne KennelKopf
  *   (Kopfregel: Blaetter vor Zeit), KennelKopf zeigt auf eine verschwundene Zeile;
- * - getVersionTree: Kennel (Spalte name, Nummer 0) und Dog (displayName, Nummer aus der Konfig), auch ueber eine
- *   Versions-GUID; MCP get_kennel_versions behaelt die Form { id, parentId, createdAt, displayName }.
+ * - getVersionTree: Kennel (Spalte name, Nummer 0) und Dog (displayName, Nummer aus der Konfig) aus der Lineage des
+ *   geprueften Kopfes, nur Zeilen der Art; MCP get_kennel_versions behaelt die Form { id, parentId, createdAt, displayName };
+ * - Dog-Kopfregel (0.11.2) in getVersionHead: Kopf ueber SerializedDog und MimicDog, auch ueber eine alte Versions-GUID;
+ * - getBrief: eine Zeile in Dog-Form (ohne Typ) in der Kennel-Lineage ist keine Version des Kennels.
  *
  *   node -r ts-node/register --test test/unit/versionenSchlank.test.ts
  */
@@ -20,6 +22,7 @@ import { Controller } from '../../api/Controller';
 import { getKennelTools } from '../../mcp/tools/kennels';
 import { getNodeTools } from '../../mcp/tools/nodes';
 import type { IStore, VersionsBaumZeile } from '../../store/IStore';
+import { DogKopfRegel } from '../../store/DogKopfRegel';
 import type { ToolDeps } from '../../mcp/tools/types';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 
@@ -76,18 +79,21 @@ class FakeStore {
             }));
     }
 
+    /** Wie formatTypeRow: nur Zeilen in Kennel-Form zeigen ihren Typ. */
     async findRowsByIds(ids: string[]) {
         this.geladen.push([...ids]);
-        return this.zeilen.filter((z) => ids.includes(z.id)).map((z) => ({ ...z }));
+        return this.zeilen
+            .filter((z) => ids.includes(z.id))
+            .map(({ type, ...rest }) => (type === 'KennelConfig' ? { type, ...rest } : { ...rest }));
     }
 
     async findKennelListRows(ids: string[]) {
         return this.zeilen.filter((z) => ids.includes(z.id)).map((z) => ({ ...z }));
     }
 
-    async findVersionTree(lineageId: string): Promise<VersionsBaumZeile[]> {
+    async findVersionTree(type: string, lineageId: string): Promise<VersionsBaumZeile[]> {
         return this.zeilen
-            .filter((z) => z.lineageId === lineageId)
+            .filter((z) => z.lineageId === lineageId && DogKopfRegel.kopfTypen(type).includes(z.type))
             .map((z) => ({
                 id: z.id,
                 lineageId: z.lineageId,
@@ -98,6 +104,25 @@ class FakeStore {
                 displayName: z.displayName ?? null,
             }))
             .sort((a, b) => b.createdAt!.getTime() - a.createdAt!.getTime());
+    }
+
+    /** Version-GUID vor Lineage (neueste Zeile der Typen) vor displayName — wie der Store. */
+    async findVersionRefsByType(types: readonly string[], ids: string[]) {
+        const zeilen = this.zeilen.filter((z) => types.includes(z.type));
+        const neueste = (liste: Zeile[]) => [...liste].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
+        return ids
+            .map(
+                (id) =>
+                    zeilen.find((z) => z.id === id) ??
+                    neueste(zeilen.filter((z) => z.lineageId === id)) ??
+                    neueste(zeilen.filter((z) => z.displayName === id)),
+            )
+            .filter((z): z is Zeile => Boolean(z))
+            .map((z) => ({ ...z, cfgLineageId: null }));
+    }
+
+    async findLatestVersionsByType(types: readonly string[], ids: string[]) {
+        return (await this.findVersionRefsByType(types, ids)).map((z) => ({ ...z, serializedDogConfig: JSON.stringify({ theRun: z.id }) }));
     }
 }
 
@@ -129,6 +154,8 @@ function bestand(): Zeile[] {
         ]),
         { ...kennel('fremd-1', null, 4, 'Fremd', 'public'), lineageId: 'anderer' },
         { id: 'dog-1', type: 'SerializedDog', lineageId: 'dog-l', parentId: null, createdAt: t(5), displayName: 'Hund', version: 3 },
+        // Altbestand: eine Dog-Zeile mit der Lineage des Kennels — sie ist keine Kennel-Version.
+        { id: 'dog-in-plan', type: 'SerializedDog', lineageId: L, parentId: null, createdAt: t(6), displayName: 'Eindringling' },
     ];
 }
 
@@ -205,6 +232,9 @@ test('getBrief: fremde Lineage, Dog-GUID und Unbekanntes -> null', async () => {
     assert.equal(await c.getBrief(L, 'gibt-es-nicht'), null);
     assert.equal(await c.getBrief('gibt-es-nicht'), null);
     assert.equal(await c.getBrief('dog-1'), null);
+    assert.equal(await c.getBrief(L, 'dog-in-plan'), null, 'Dog-Zeile in der Kennel-Lineage');
+    assert.equal(await c.getBrief('dog-in-plan'), null, 'Dog-GUID als :id fuehrt nicht auf den Kennel');
+    assert.equal(await c.getVersionHead('dog-in-plan'), null);
 });
 
 test('getBrief: :id als alte Versions-GUID fuehrt auf die Lineage und ihren Kopf', async () => {
@@ -234,25 +264,58 @@ test('getVersionHead (Kennel): Rechte des Kopfes, auch ueber eine alte Versions-
     const c = kennelController(new FakeStore(bestand(), { [L]: 'v3' }));
     assert.equal((await c.getVersionHead('v1'))?.visibility, 'private');
     assert.equal((await c.getVersionHead(L))?.ownerId, 'u1');
+    const kopf = await c.getVersionHead('v1');
+    assert.deepEqual([kopf?.id, kopf?.lineageId], ['v3', L], 'id und lineageId des Kopfes, nicht der angefragten Version');
     assert.equal(await c.getVersionHead('gibt-es-nicht'), null);
+});
+
+/** Gemischte Lineage: v1 SerializedDog oeffentlich, v2 MimicDog privat (Kopf). */
+function mischLinie(): Zeile[] {
+    const dog = (id: string, type: string, s: number, visibility: string): Zeile => ({
+        id,
+        type,
+        lineageId: 'misch',
+        parentId: null,
+        createdAt: t(s),
+        displayName: 'Misch',
+        visibility,
+        ownerId: 'u1',
+        version: s,
+    });
+    return [dog('m1', 'SerializedDog', 1, 'public'), dog('m2', 'MimicDog', 2, 'private'), ...bestand()];
+}
+
+test('getVersionHead (Dog): Kopf ueber SerializedDog und MimicDog, auch ueber eine alte Versions-GUID und den Namen', async () => {
+    const c = new Controller(new FakeStore(mischLinie()) as unknown as IStore, 'SerializedDog');
+    for (const id of ['misch', 'm1', 'm2', 'Misch']) {
+        const kopf = await c.getVersionHead(id);
+        assert.deepEqual([kopf?.id, kopf?.lineageId, kopf?.visibility], ['m2', 'misch', 'private'], id);
+    }
+    const baum = await c.getVersionTree((await c.getVersionHead('m1'))!);
+    assert.deepEqual(
+        baum.map((e) => e.id),
+        ['m2', 'm1'],
+        'der Baum traegt beide Dog-Typen',
+    );
 });
 
 test('getVersionTree: Kennel mit Spalte name und Nummer 0, neueste zuerst, auch ueber eine Versions-GUID', async () => {
     const c = kennelController(new FakeStore(bestand(), { [L]: 'v3' }));
-    const baum = await c.getVersionTree(L);
+    const baum = await c.getVersionTree((await c.getVersionHead(L))!);
     assert.deepEqual(
         baum.map((e) => e.id),
         ['v3', 'v2', 'v1'],
+        'ohne die Dog-Zeile in der Kennel-Lineage',
     );
     assert.deepEqual(baum[0], { id: 'v3', lineageId: L, parentId: 'v2', createdAt: t(3), version: 0, name: 'Plan' });
     assert.deepEqual(Object.keys(baum[0]), ['id', 'lineageId', 'parentId', 'createdAt', 'version', 'name']);
-    assert.deepEqual(await c.getVersionTree('v2'), baum);
-    assert.deepEqual(await c.getVersionTree('gibt-es-nicht'), []);
+    assert.deepEqual(await c.getVersionTree((await c.getVersionHead('v2'))!), baum);
+    assert.deepEqual(await c.getVersionTree({}), []);
 });
 
 test('getVersionTree: Dog mit displayName und Nummer aus der Konfig', async () => {
     const c = new Controller(new FakeStore(bestand()) as unknown as IStore, 'SerializedDog');
-    assert.deepEqual(await c.getVersionTree('dog-l'), [
+    assert.deepEqual(await c.getVersionTree({ id: 'dog-1', lineageId: 'dog-l' }), [
         { id: 'dog-1', lineageId: 'dog-l', parentId: null, createdAt: t(5), version: 3, name: 'Hund' },
     ]);
 });
@@ -281,7 +344,7 @@ test('MCP get_kennel_versions: Form unveraendert, Rechte vom Kopf; get_node_vers
 
     const dogDeps = {
         nodesController: Object.assign(new Controller(store as unknown as IStore, 'SerializedDog'), {
-            getVersionHead: async () => ({ visibility: 'public', ownerId: null }),
+            getVersionHead: async () => ({ id: 'dog-1', lineageId: 'dog-l', visibility: 'public', ownerId: null }),
         }),
     } as unknown as ToolDeps;
     const nodeTool = getNodeTools().find((x) => x.name === 'get_node_versions')!;

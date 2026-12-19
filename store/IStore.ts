@@ -134,10 +134,13 @@ export interface IStore extends IKennelKopfStore {
 
     /**
      * Der Versionsbaum einer Lineage, nur Metadaten — dieselben Zeilen und dieselbe Reihenfolge wie findAllVersions
-     * (lineageId-Spalte, ohne Typfilter, neueste zuerst), aber ohne task, nodes, dogIds und Konfig im Ganzen.
+     * (lineageId-Spalte, nur Zeilen der Art von `type`: beide Dog-Typen fuer Dogs, sonst der Typ selbst; neueste zuerst),
+     * aber ohne task, nodes, dogIds und Konfig im Ganzen. Eine Konfig, die SQL nicht liest, bringt die Abfrage nicht zum
+     * Scheitern.
+     * @param type - The entity type
      * @param lineageId - The lineage GUID that binds all incarnations
      */
-    findVersionTree(lineageId: string): Promise<VersionsBaumZeile[]>;
+    findVersionTree(type: string, lineageId: string): Promise<VersionsBaumZeile[]>;
 
     /**
      * Summon all incarnations that share a lineage — every branch, every form.

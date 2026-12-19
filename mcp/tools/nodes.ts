@@ -612,9 +612,8 @@ export function getNodeTools(): ToolDef[] {
                 // Visibility gate via the lineage head (0.12.0: slim, also for an old version GUID).
                 const head = await deps.nodesController.getVersionHead(id);
                 if (!head || !canRead(head, ctx)) return fail(`Node ${id} not found`);
-                const ref = AbstractController.gepruefteRef(id, head);
-                if (VersionsBaum.ohneInhalt(args.inhalt)) return ok(await deps.nodesController.getVersionTree(ref));
-                const versions = await deps.nodesController.getVersions(ref);
+                if (VersionsBaum.ohneInhalt(args.inhalt)) return ok(await deps.nodesController.getVersionTree(head));
+                const versions = await deps.nodesController.getVersions(AbstractController.gepruefteRef(id, head));
                 return ok(versions);
             },
         },

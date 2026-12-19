@@ -10,6 +10,8 @@
 ### Changed
 - `get_kennel_versions` reads the slim tree instead of every version with its content; the output is unchanged (`id`, `parentId`, `createdAt`, `displayName`).
 - The read check of `GET /api/:subpath/:id/versions`, `get_kennel_versions` and `get_node_versions` looks at the lineage head without loading the lineage (kennels: `KennelKopf` and one slim row; dogs: slim refs and one row). Unknown, another lineage and no read right still give the same 404 / `not found`.
+- Tree and brief follow the 0.11.2 head rule: the dog head is chosen across SerializedDog and MimicDog, the tree lists exactly the lineage of the checked head and only rows of its kind (dogs: both dog types, kennels: `KennelConfig`), and a brief `version` must be a kennel row.
+- Postgres: the slim tree and the version lookup of the kennel routes read a config that SQL cannot parse in JS instead of failing.
 
 ## 0.11.2 (2026-12-19)
 

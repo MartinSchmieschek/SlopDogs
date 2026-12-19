@@ -1,7 +1,7 @@
 // The KennelController — keeper of the kennels, master of which hounds hunt together.
 // Now versioned: every save breeds a new incarnation, and the lineage branches like cursed coral.
 import { AbstractController, ICreateInput, IUpdateInput, IControllerResponse } from './AbstractController';
-import { IStore, type ReferenceTargetRow, type VersionsBaumZeile } from '../store/IStore';
+import { IStore, type VersionsBaumZeile } from '../store/IStore';
 import {
     IKennelConfig,
     IKennelNodeAnnotation,
@@ -1194,23 +1194,20 @@ export class KennelController extends AbstractController<IKennelConfig> {
         return VersionsBaum.eintrag(zeile, zeile.name, 0);
     }
 
-    /** Wie getVersions: die lineageId-Spalte der Version. */
-    protected lineageVonVersion(ziel: ReferenceTargetRow): string | null {
-        return ziel.lineageId || null;
-    }
-
     /**
      * Der Kopf fuer das Lesen der Historie (0.12.0): Kopfversion aus KennelKopf (Rueckfall: Kopfregel auf schlanken
-     * Headern), dann genau EINE schlanke Zeile mit ihren Rechten — die Lineage wird nicht voll geladen.
+     * Headern), dann genau EINE schlanke Zeile mit ihren Rechten — die Lineage wird nicht voll geladen. Dazu id und
+     * lineageId des Kopfes: an genau dieser Entitaet liest der Aufrufer danach Baum oder Historie (gepruefteRef).
      */
     async getVersionHead(id: string): Promise<AclEntity | null> {
-        const kopf = await this.kopfVon(id);
+        let kopf = await this.kopfVon(id);
         if (!kopf) return null;
-        const [zeile] = await this.store.findKennelListRows([kopf.versionId]);
-        if (zeile) return aclOf(zeile);
-        const neu = await this.kopfNachRegel(kopf.lineageId);
-        const [ersatz] = neu ? await this.store.findKennelListRows([neu.versionId]) : [];
-        return ersatz ? aclOf(ersatz) : null;
+        let [zeile] = await this.store.findKennelListRows([kopf.versionId]);
+        if (!zeile) {
+            kopf = await this.kopfNachRegel(kopf.lineageId);
+            [zeile] = kopf ? await this.store.findKennelListRows([kopf.versionId]) : [];
+        }
+        return kopf && zeile ? { ...aclOf(zeile), id: kopf.versionId, lineageId: kopf.lineageId } : null;
     }
 
     /**
@@ -1232,19 +1229,21 @@ export class KennelController extends AbstractController<IKennelConfig> {
             if (!kopf || !kopfZeile) return null;
         }
         const zeile = !gesucht || gesucht === kopfZeile.id ? kopfZeile : zeilen.get(gesucht);
-        if (!zeile || !this.gehoertZu(zeile, kopf.lineageId)) return null;
+        if (!zeile || !this.gehoertZu(zeile, kopf.lineageId, zeile === kopfZeile)) return null;
         return { brief: KennelBrief.aus(zeile, kopf.lineageId), kopf: aclOf(kopfZeile) };
     }
 
     /**
      * Die Kopfversion der Lineage von `id` (lineageId oder Versions-GUID): erst KennelKopf, ohne Eintrag die Kopfregel
-     * auf schlanken Headern (findVersionHeaders + KennelKopfRegel.pick). null = keine Kennel-Lineage.
+     * auf schlanken Headern (findVersionHeaders + KennelKopfRegel.pick). null = keine Kennel-Lineage. Eine Versions-GUID
+     * fuehrt nur als Kennel-Zeile (Kennel-Form, wie KennelKopf sie erkennt) auf ihre Lineage — eine Dog-Zeile mit derselben
+     * Lineage nie.
      */
     private async kopfVon(id: string): Promise<{ lineageId: string; versionId: string } | null> {
         const direkt = await this.kopfAusTabelle(id);
         if (direkt) return direkt;
         const ziel = await this.store.findReferenceTarget(id);
-        const lineageId = ziel ? KennelKopfRegel.keyOf(ziel) : id;
+        const lineageId = ziel?.kennelish ? KennelKopfRegel.keyOf(ziel) : id;
         if (lineageId !== id) {
             const ueberVersion = await this.kopfAusTabelle(lineageId);
             if (ueberVersion) return ueberVersion;
@@ -1270,10 +1269,14 @@ export class KennelController extends AbstractController<IKennelConfig> {
         return new Map(zeilen.map((zeile) => [String(zeile.id), zeile]));
     }
 
-    /** Gehoert die Zeile zur Kennel-Lineage? Gleicher Schluessel und — wo die Zeile ihn zeigt — Typ KennelConfig. */
-    private gehoertZu(zeile: KennelZeile, lineageId: string): boolean {
-        if (zeile.type !== undefined && zeile.type !== this.KENNEL_TYPE) return false;
-        return KennelKopfRegel.keyOf(zeile) === lineageId;
+    /**
+     * Gehoert die Zeile als Version zur Kennel-Lineage? Gleicher Schluessel und Typ KennelConfig (Typfilter wie
+     * findAllVersions). Eine Zeile in Dog-Form zeigt keinen Typ (formatTypeRow): als gewaehlte Version gehoert sie nie
+     * dazu; der Kopf kommt aus KennelKopf oder der Kopfregel auf Kennel-Headern und ist schon ein Kennel.
+     */
+    private gehoertZu(zeile: KennelZeile, lineageId: string, istKopf: boolean): boolean {
+        const typ = zeile.type ?? (istKopf ? this.KENNEL_TYPE : undefined);
+        return typ === this.KENNEL_TYPE && KennelKopfRegel.keyOf(zeile) === lineageId;
     }
 
     /**

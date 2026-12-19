@@ -2,7 +2,6 @@
 // granular kennel-detail accessors (defaultBody, defaultQuery, task, layout, versions).
 // Each respects the visibility/ownership rules; super-user (dev mode) bypasses.
 
-import { AbstractController } from '../../api/AbstractController';
 import { KennelListe } from '../../services/KennelListe';
 import {
     accessOf,
@@ -674,7 +673,7 @@ export function getKennelTools(): ToolDef[] {
                 // 0.12.0: Rechte vom Kopf der Lineage und der Baum ohne Inhalt — die Ausgabe bleibt dieselbe.
                 const head = await deps.kennelsController.getVersionHead(id);
                 if (!head || !canRead(head, ctx)) return fail(`Kennel ${id} not found`);
-                const versions = await deps.kennelsController.getVersionTree(AbstractController.gepruefteRef(id, head));
+                const versions = await deps.kennelsController.getVersionTree(head);
                 return ok(
                     versions.map((v) => ({
                         id: v.id,

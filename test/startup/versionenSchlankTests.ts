@@ -10,6 +10,10 @@
  *    anonym nicht lesbar, fuer den Besitzer schon; :id als alte Versions-GUID fuehrt auf den Kopf.
  * 5. Rueckfall: ohne KennelKopf-Eintrag liefert der Brief trotzdem den richtigen Kopf (der Abgleich setzt ihn danach neu).
  * 6. MCP get_kennel_versions: Ausgabe Byte fuer Byte wie mit dem alten Weg (getVersions + config.name).
+ * 7. Kopfregel (0.11.2) und kaputte Konfigs: gemischte Lineages S→M→S (Kopf privat) und S→M (Mimic-Kopf privat) geben
+ *    anonym 404 auf /versions?inhalt=0, /brief und MCP inhalt:false, der Besitzer sieht beide Dog-Typen; eine Dog-Zeile in
+ *    einer Kennel-Lineage erscheint weder im Kennel-Baum noch als Brief-Version; ein Dog mit \u0000 in der description
+ *    und eine Version mit kaputtem JSON bringen ?inhalt=0 nicht zum Werfen (kaputter Kopf: 404 wie getById).
  */
 import express from 'express';
 import { SerializedDog, type ISerializedDogConfig } from '@martinschmieschek/slopdogs-core/runtime';
@@ -98,6 +102,15 @@ export class VersionenSchlankTests {
             );
             await this.check('Brief: ohne KennelKopf-Eintrag der richtige Kopf (Kopfregel)', () => this.rueckfall());
             await this.check('MCP get_kennel_versions: Ausgabe wie mit dem alten Weg', () => this.mcpVersionenUnveraendert());
+            await this.check('Kopfregel: gemischte Lineages S→M→S und S→M mit privatem Kopf anonym 404 (Baum, Brief, MCP)', () =>
+                this.mischLinien(),
+            );
+            await this.check('Typfilter: Dog-Zeile in einer Kennel-Lineage weder im Kennel-Baum noch als Brief-Version', () =>
+                this.dogInKennelLinie(),
+            );
+            await this.check('Baum: NUL in der description und kaputtes JSON bringen ?inhalt=0 nicht zum Werfen', () =>
+                this.kaputteKonfig(),
+            );
         } finally {
             await this.server?.close();
             await this.kennels.cleanup();
@@ -204,7 +217,7 @@ export class VersionenSchlankTests {
     private async baumKennel(): Promise<void> {
         const T = VersionenSchlankTests;
         const alt = await this.deps.kennelsController.getVersions(T.PLAN);
-        const baum = await this.deps.kennelsController.getVersionTree(T.PLAN);
+        const baum = await this.baumVon(this.deps.kennelsController, T.PLAN);
         VersionenSchlankTests.erwarte(alt.length, 4, 'getVersions Anzahl');
         VersionenSchlankTests.erwarte(
             JSON.stringify(baum),
@@ -239,7 +252,7 @@ export class VersionenSchlankTests {
 
     private async baumDog(): Promise<void> {
         const alt = await this.deps.nodesController.getVersions(this.dogLineage);
-        const baum = await this.deps.nodesController.getVersionTree(this.dogLineage);
+        const baum = await this.baumVon(this.deps.nodesController, this.dogLineage);
         VersionenSchlankTests.erwarte(alt.length, 3, 'Dog getVersions Anzahl');
         VersionenSchlankTests.erwarte(
             JSON.stringify(baum),
@@ -296,7 +309,7 @@ export class VersionenSchlankTests {
         const fremdeLineage = await this.rest(`/api/kennels/${T.PLAN}/brief?version=${this.fremd}`, T.A);
         const unbekannt = await this.rest(`/api/kennels/${T.PLAN}/brief?version=${generateVersionId()}`, T.A);
         const dogVersion = await this.rest(
-            `/api/kennels/${T.PLAN}/brief?version=${(await this.deps.nodesController.getVersionTree(this.dogLineage))[0].id}`,
+            `/api/kennels/${T.PLAN}/brief?version=${(await this.baumVon(this.deps.nodesController, this.dogLineage))[0].id}`,
             T.A,
         );
         const nichtLesbar = await this.rest(`/api/kennels/${T.PLAN}/brief`, T.FREMDER);
@@ -404,7 +417,162 @@ export class VersionenSchlankTests {
         }
     }
 
+    // --- 7. Kopfregel, Typfilter, kaputte Konfig -------------------------------------------------------------------
+
+    /** Eine Dog-Zeile direkt im Store (Typ, Sichtbarkeit, Konfig frei), `versatzMs` spaeter als jetzt. */
+    private async dogZeile(lineageId: string, type: string, visibility: string, versatzMs: number, konfig?: string): Promise<string> {
+        const T = VersionenSchlankTests;
+        const id = generateVersionId();
+        const config = {
+            id,
+            lineageId,
+            displayName: 'SchlankMisch',
+            theRun: `return "${visibility}";`,
+            parentsRequired: [],
+            parentsOptional: [],
+        };
+        await this.deps.nodesStore.save({
+            id,
+            type,
+            lineageId,
+            parentId: null,
+            displayName: 'SchlankMisch',
+            serializedDogConfig: konfig ?? JSON.stringify(type === 'MimicDog' ? { ...config, imitates: 'SchlankPact' } : config),
+            visibility,
+            ownerId: T.A,
+            besitzBestaetigtVon: T.A,
+            createdAt: new Date(Date.now() + versatzMs),
+        });
+        return id;
+    }
+
+    private async mischLinien(): Promise<void> {
+        const T = VersionenSchlankTests;
+        const sms = generateLineageId();
+        const smsIds = [
+            await this.dogZeile(sms, 'SerializedDog', 'public', 0),
+            await this.dogZeile(sms, 'MimicDog', 'public', 1000),
+            await this.dogZeile(sms, 'SerializedDog', 'private', 2000),
+        ];
+        const sm = generateLineageId();
+        const smIds = [await this.dogZeile(sm, 'SerializedDog', 'public', 0), await this.dogZeile(sm, 'MimicDog', 'private', 1000)];
+        await this.kennels.trackDog(sms);
+        await this.kennels.trackDog(sm);
+
+        for (const [linie, ids] of [
+            [sms, smsIds],
+            [sm, smIds],
+        ] as const) {
+            for (const id of [linie, ...ids]) {
+                for (const pfad of [
+                    `/api/nodes/${id}/versions?inhalt=0`,
+                    `/api/kennels/${id}/brief`,
+                    `/api/kennels/${id}/versions?inhalt=0`,
+                ]) {
+                    VersionenSchlankTests.erwarte((await this.rest(pfad, null)).status, 404, `anonym ${pfad}`);
+                }
+                const mcp = await this.tool('get_node_versions', { id, inhalt: false }, ANON, 'nodes');
+                if (!mcp.isError) throw new Error(`get_node_versions inhalt:false anonym ${id}: ${mcp.text.slice(0, 120)}`);
+            }
+            // Der Besitzer sieht die ganze Lineage, beide Dog-Typen, auch ueber die GUID der Mimic-Version.
+            const besitzer = await this.rest(`/api/nodes/${ids[1]}/versions?inhalt=0`, T.A);
+            VersionenSchlankTests.erwarte(besitzer.status, 200, `Besitzer ${linie}`);
+            const baum = (JSON.parse(besitzer.body) as { data: Array<{ id: string }> }).data.map((e) => e.id);
+            VersionenSchlankTests.erwarte(JSON.stringify(baum), JSON.stringify([...ids].reverse()), `Besitzer-Baum ${linie}`);
+        }
+    }
+
+    private async dogInKennelLinie(): Promise<void> {
+        const T = VersionenSchlankTests;
+        // Altbestand: eine Dog-Zeile mit der Lineage des fremden Kennels, juenger als dessen Kopf.
+        const dogZeile = await this.dogZeile(T.FREMD, 'SerializedDog', 'public', 5000);
+        try {
+            const kennelBaum = await this.rest(`/api/kennels/${T.FREMD}/versions?inhalt=0`, T.FREMDER);
+            VersionenSchlankTests.erwarte(kennelBaum.status, 200, 'Kennel-Baum Status');
+            const kennelIds = (JSON.parse(kennelBaum.body) as { data: Array<{ id: string }> }).data.map((e) => e.id);
+            VersionenSchlankTests.erwarte(JSON.stringify(kennelIds), JSON.stringify([this.fremd]), 'Kennel-Baum nur Kennel-Zeilen');
+            const brief = await this.rest(`/api/kennels/${T.FREMD}/brief?version=${dogZeile}`, T.FREMDER);
+            VersionenSchlankTests.erwarte(brief.status, 404, 'Dog-Zeile als Brief-Version');
+            // Die GUID der Dog-Zeile als :id fuehrt nicht auf den Kennel (der Leser darf den Kennel lesen: 404 vom Typ).
+            for (const pfad of [`/api/kennels/${dogZeile}/brief`, `/api/kennels/${dogZeile}/versions?inhalt=0`]) {
+                VersionenSchlankTests.erwarte((await this.rest(pfad, T.FREMDER)).status, 404, `Dog-GUID als :id ${pfad}`);
+            }
+            // Umgekehrt: der Dog-Baum unter derselben id zeigt nur die Dog-Zeile, nie die Kennel-Version.
+            const dogBaum = await this.rest(`/api/nodes/${T.FREMD}/versions?inhalt=0`, T.A);
+            const dogIds = (JSON.parse(dogBaum.body) as { data?: Array<{ id: string }> }).data?.map((e) => e.id);
+            VersionenSchlankTests.erwarte(JSON.stringify(dogIds), JSON.stringify([dogZeile]), 'Dog-Baum nur Dog-Zeilen');
+        } finally {
+            await this.deps.nodesStore.delete(dogZeile);
+        }
+    }
+
+    private async kaputteKonfig(): Promise<void> {
+        const T = VersionenSchlankTests;
+        const gespeichert = await this.deps.nodesController.save({
+            id: `startup-schlank-nul-${Date.now()}`,
+            displayName: 'SchlankNul',
+            theRun: 'return "nul";',
+            description: 'a\u0000b',
+            visibility: 'public',
+            ownerId: T.A,
+        } as never);
+        const kopf = gespeichert.data as { id?: string; lineageId?: string } | null;
+        if (!gespeichert.ok || !kopf?.lineageId || !kopf.id) throw new Error(`Speichern mit NUL: ${gespeichert.error}`);
+        const lineageId = kopf.lineageId;
+        const nul = kopf.id;
+        try {
+            // Der NUL-Dog allein.
+            let baum = await this.schlankerBaum([lineageId, nul], [nul]);
+            VersionenSchlankTests.erwarte(baum[0].name, 'SchlankNul', 'Name des NUL-Dogs');
+            // Eine Version mit kaputtem JSON wird Kopf: nicht lesbar wie bei getById (404), kein Fehler.
+            const kaputt = await this.dogZeile(lineageId, 'SerializedDog', 'public', 0, '{kaputt');
+            for (const id of [lineageId, kaputt]) {
+                for (const nutzer of [null, T.A]) {
+                    const r = await this.rest(`/api/nodes/${id}/versions?inhalt=0`, nutzer);
+                    VersionenSchlankTests.erwarte(r.status, 404, `kaputter Kopf ueber ${id} (${nutzer ?? 'anonym'})`);
+                }
+            }
+            // Darueber eine gute Version: der Baum traegt alle drei, die kaputte mit Nummer 0.
+            const gut = await this.dogZeile(lineageId, 'SerializedDog', 'public', 0);
+            baum = await this.schlankerBaum([lineageId, nul, kaputt, gut], [gut, kaputt, nul]);
+            VersionenSchlankTests.erwarte(baum[1].version, 0, 'kaputte Version: Nummer 0');
+            VersionenSchlankTests.erwarte(baum[2].name, 'SchlankNul', 'NUL-Version im Baum');
+            const mcp = await this.json('get_node_versions', { id: lineageId, inhalt: false }, ANON, 'nodes');
+            VersionenSchlankTests.erwarte((mcp as unknown as unknown[]).length, 3, 'get_node_versions inhalt:false');
+            // Der Kennel-Weg ueber dieselben GUIDs (findReferenceTarget liest die Konfig): 404, kein Fehler.
+            for (const id of [nul, kaputt]) {
+                VersionenSchlankTests.erwarte(
+                    (await this.rest(`/api/kennels/${id}/versions?inhalt=0`, T.A)).status,
+                    404,
+                    `Kennel-Weg ${id}`,
+                );
+                VersionenSchlankTests.erwarte((await this.rest(`/api/kennels/${id}/brief`, T.A)).status, 404, `Brief-Weg ${id}`);
+            }
+        } finally {
+            await this.kennels.trackDog(lineageId);
+        }
+    }
+
+    /** `?inhalt=0` anonym ueber jede id: 200 und genau diese Versionen, neueste zuerst. */
+    private async schlankerBaum(ids: string[], erwartet: string[]): Promise<Array<{ id: string; name: string | null; version: number }>> {
+        let baum: Array<{ id: string; name: string | null; version: number }> = [];
+        for (const id of ids) {
+            const r = await this.rest(`/api/nodes/${id}/versions?inhalt=0`, null);
+            VersionenSchlankTests.erwarte(r.status, 200, `?inhalt=0 ueber ${id} Status`);
+            baum = (JSON.parse(r.body) as { data: typeof baum }).data;
+            VersionenSchlankTests.erwarte(JSON.stringify(baum.map((e) => e.id)), JSON.stringify(erwartet), `Baum ueber ${id}`);
+        }
+        return baum;
+    }
+
     // --- Helfer ---------------------------------------------------------------------------------------------------
+
+    /** Der Baum, wie die Routen ihn lesen: am geprueften Kopf. */
+    private async baumVon(controller: KennelController | Controller<ISerializedDogConfig>, id: string) {
+        const kopf = await controller.getVersionHead(id);
+        if (!kopf) throw new Error(`kein Kopf fuer ${id}`);
+        return controller.getVersionTree(kopf);
+    }
 
     private rest(pfad: string, nutzer: string | null): Promise<MiniReply> {
         return this.server!.request('GET', pfad, nutzer ? { [MiniHttp.USER]: nutzer } : {});

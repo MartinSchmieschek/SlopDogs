@@ -154,7 +154,7 @@
   },
   "mcp/tools/nodes.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 26
+      "count": 25
     }
   },
   "mcp/tools/snapshots.ts": {

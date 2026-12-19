@@ -945,11 +945,10 @@ export class ConfigRouteHandler {
                 return;
             }
 
-            // The id is the lineageId — the lineage GUID that binds all incarnations across branches.
-            const ref = AbstractController.gepruefteRef(id, head);
+            // Gelesen wird genau die gepruefte Entitaet: der Baum ihre Lineage, die Historie ueber gepruefteRef.
             const versions = VersionsBaum.ohneInhalt(req.query.inhalt)
-                ? await controller.getVersionTree(ref)
-                : await controller.getVersions(ref);
+                ? await controller.getVersionTree(head)
+                : await controller.getVersions(AbstractController.gepruefteRef(id, head));
             res.status(200).json({ ok: true, data: versions });
         } catch (e) {
             console.error(`[ConfigRouteHandler.handleGetVersions] Fehler:`, e);
