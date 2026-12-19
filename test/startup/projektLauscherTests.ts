@@ -304,6 +304,22 @@ export class ProjektLauscherTests {
         const laeufe = this.laeufeVon(ke);
         ProjektLauscherTests.erwarte(laeufe.length === 1 && laeufe[0].nutzer === this.E, `Lauf als: ${laeufe.map((x) => x.nutzer)}`);
 
+        // Lauscher-Kennel des Besitzers mit Editor: speichert der Editor (REST/MCP leeren dabei die Besitz-Bestaetigung,
+        // BesitzBestaetigung.nachSpeichern), laeuft der Lauscher nicht mehr, bis der Besitzer neu bestaetigt.
+        const ko = await this.kennel('e-mit-editor', { ownerId: this.O, editors: [this.E] });
+        await this.binde(this.O, pid, ko, 'lauscher');
+        const mitEditor = (await this.store.zugang(pid, ko))!;
+        ProjektLauscherTests.erwarte((await this.lauscher.pruefe(mitEditor)).ok, 'Lauscher mit Editor vor dem Speichern');
+        ProjektLauscherTests.erwarte(
+            (await this.deps.kennelsController.save({ id: ko, name: 'vom Editor', besitzBestaetigtVon: null })).ok,
+            'Editor speichert',
+        );
+        const nachEditor = await this.lauscher.pruefe((await this.store.zugang(pid, ko))!);
+        ProjektLauscherTests.erwarte(
+            !nachEditor.ok && /bestaetigt/.test(nachEditor.grund),
+            `nach Editor-Speichern: ${JSON.stringify(nachEditor)}`,
+        );
+
         // Der Binder verliert seine Rolle im Projekt (nicht mehr Editor am Besitzer-Kennel): der Lauscher laeuft nicht mehr.
         ProjektLauscherTests.erwarte((await this.deps.kennelsController.save({ id: kv, editors: [] })).ok, 'Editor entziehen');
         const ohneRolle = await this.lauscher.pruefe((await this.store.zugang(pid, ke))!);
