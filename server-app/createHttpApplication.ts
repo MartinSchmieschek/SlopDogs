@@ -470,7 +470,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Referenz-Aenderung (Save/Delete/Rebuild) und eine Bewertung machen das Memo ungueltig.
     // Die Kopfversionen aller Dogs — SerializedDogs UND MimicDogs (nodesController.listLatest kennt nur
     // den ersten Typ). Nur gelesen: fuer usage.dependents und die provenDogs der Landing. Traegt eine
-    // Lineage Zeilen beider Typen, gilt der SerializedDog-Kopf (so wie list_nodes ihn zeigt).
+    // Lineage Zeilen beider Typen, liefern die Listen nur ihren Kopf (store/DogKopfRegel.ts), also genau einen Eintrag.
     // Geladen wird je Anfrage und schmal (OOM 2026-10-08): usage nennt seine Lineages, die Landing liest erst
     // die Metadaten aller Dogs und holt description/icon nur fuer die, die sie zeigt. Kein Cache ueber DB-Dogs.
     const mimicsReader = new Controller<ISerializedDogConfig>(nodesStore, MimicDog.name);

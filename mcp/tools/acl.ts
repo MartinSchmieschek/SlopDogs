@@ -259,6 +259,8 @@ export class AclManager {
         AclManager.refuseLandingLocked(entity, ctx);
         if (entity.ownerId == null) return { entity_type: entityType, id, action: 'already_community' };
         if (!ctx?.isSuperUser && entity.ownerId !== ctx?.user?.id) {
+            // Wer sie nicht lesen darf, erfaehrt nicht, dass es sie gibt (wie loadManaged).
+            if (!canMutate(entity, ctx) && !canRead(entity, ctx)) throw new AclError('not_found', `${entityType} ${id} not found`);
             throw new AclError('forbidden', 'Only the current owner may release ownership');
         }
         if (isFrozen(entity)) throw new AclError('frozen', `${entityType} ${id} is frozen — unfreeze it first`);

@@ -7,6 +7,7 @@ import { generateVersionId, generateLineageId } from './utils/versioning';
 import { aclOf, normalizeVisibility } from '../mcp/auth/visibility';
 import { BesitzBestaetigung } from '../services/dogAccess';
 import { BasisVersion } from './utils/BasisVersion';
+import { DogKopfRegel } from '../store/DogKopfRegel';
 
 /**
  * A generic controller bound to a store — the first mate for any config type.
@@ -27,8 +28,15 @@ export interface ControllerOptions {
 export class Controller<
     T extends { id?: string; lineageId?: string; parentId?: string | null; displayName?: string; version?: number; [key: string]: any },
 > extends AbstractController<T> {
+    /** Ein Speichern mit der lineageId einer anderen Lineage (REST 403, MCP Fehlertext). */
+    static readonly LINEAGE_REFUSED = 'lineage_refused';
+    /** Speichern scheiterte im Speicher — Details nur im Serverlog. */
+    static readonly SAVE_FAILED = 'save_failed';
+
     private enableVersioning: boolean;
     private readonly refIndex: IDogReferenceSink | null;
+    /** Unter welchen Typen der Kopf einer Lineage liegt — fuer Dogs beide Dog-Typen (store/DogKopfRegel.ts). */
+    private readonly kopfTypen: readonly string[];
 
     /**
      * @param store - The eldritch store in which all data sleeps.
@@ -40,6 +48,7 @@ export class Controller<
         super(store, entityType || 'Config');
         this.enableVersioning = enableVersioning;
         this.refIndex = options.refIndex ?? null;
+        this.kopfTypen = DogKopfRegel.kopfTypen(this.entityType);
     }
 
     /** Die parents der Kopfversion in den Referenzindex — scheitert es, heilt der naechste Boot. */
@@ -206,7 +215,7 @@ export class Controller<
             // B1: ueber eine alte Versions-GUID gilt die ACL des Kopfes (wie getById, wie KennelController) — sonst holte ein
             // Speichern ueber sie einen frueheren Besitzer oder alte Editoren zurueck. Die Besitz-Bestaetigung ist die der
             // Zeile (withHeadAcl): sie gehoert zu genau dem Inhalt, auf dem das Speichern aufsetzt.
-            const foundRow = (await this.store.findLatestVersionsByType(this.entityType, [input.id]))[0] as any;
+            const foundRow = (await this.store.findLatestVersionsByType(this.kopfTypen, [input.id]))[0] as any;
             const existingRow = foundRow ? await this.withHeadAcl(foundRow, input.id) : foundRow;
             let existingInner: Record<string, any> | null = null;
             let existingLineageId: string | undefined;
@@ -227,7 +236,8 @@ export class Controller<
             }
 
             // Inherit the lineage mark from the ancestor, or forge a new one fer an orphan.
-            const lineageId = input.lineageId || existingLineageId || generateLineageId();
+            const lineageId = Controller.zielLineage(input.lineageId, existingLineageId);
+            if (!lineageId) return Controller.lineageAbgelehnt();
             // parentId must point to the actual previous version-GUID — never to the lineageId
             // (which is what input.id would be when the caller passes a lineage-style reference).
             const parentId = this.enableVersioning ? (existingRow?.id ?? input.id) : null;
@@ -356,7 +366,13 @@ export class Controller<
                 } as T,
             };
         } catch (error) {
-            return { ok: false, error: String(error) };
+            // Der Grund bleibt im Serverlog; der Aufrufer bekommt nur den Code.
+            console.error(`[${this.entityType}.save] ${typeof input?.id === 'string' ? input.id : '?'}:`, error);
+            return {
+                ok: false,
+                code: Controller.SAVE_FAILED,
+                error: `${Controller.SAVE_FAILED}: the dog could not be saved; nothing was saved.`,
+            };
         }
     }
 
@@ -372,7 +388,7 @@ export class Controller<
      */
     async getById(id: string): Promise<IControllerResponse<T | null>> {
         try {
-            const rows = await this.store.findLatestVersionsByType(this.entityType, [id]);
+            const rows = await this.store.findLatestVersionsByType(this.kopfTypen, [id]);
             if (rows.length === 0) {
                 return { ok: false, error: `Entity mit ID ${id} nicht gefunden`, data: null };
             }
@@ -396,21 +412,47 @@ export class Controller<
     }
 
     /** Die Versions-GUID des Kopfes einer Lineage (dieselbe Aufloesung wie save und getById), null ohne Version. */
-    private async kopfVersionVon(lineageId: string): Promise<string | null> {
-        const kopf = (await this.store.findLatestVersionsByType(this.entityType, [lineageId]))[0] as { id?: string } | undefined;
-        return kopf?.id ?? null;
+    protected async kopfVersionVon(lineageId: string): Promise<string | null> {
+        const kopf = (await this.store.findLatestVersionsByType(this.kopfTypen, [lineageId]))[0] as
+            { id?: string; lineageId?: string } | undefined;
+        return kopf && kopf.lineageId === lineageId ? (kopf.id ?? null) : null;
+    }
+
+    /** Die Rechte-Spalten der Zeile `versionId` (fuer den Kopfwechsel beim Loeschen der Kopfversion). */
+    protected async kopfRechteVon(versionId: string): Promise<Record<string, unknown> | null> {
+        const zeile = (await this.store.findLatestVersionsByType(this.kopfTypen, [versionId]))[0] as Record<string, unknown> | undefined;
+        return zeile && zeile.id === versionId ? Controller.felderAus(zeile, Controller.KOPF_RECHTE) : null;
     }
 
     /**
-     * A row found by its version GUID carries the ACL columns of its lineage head. A row found
-     * by lineageId already IS the head. One extra query, only on the version-GUID path.
+     * Die Lineage, in die ein Speichern schreibt. Mit Vorgaenger immer dessen Lineage: eine andere lineageId in der Eingabe
+     * wird abgelehnt (die Rechte hat der Aufrufer am Vorgaenger geprueft, nicht an ihr). Ohne Vorgaenger beginnt eine neue
+     * Lineage mit einer frischen id; eine mitgeschickte lineageId zaehlt dann nicht. null = abgelehnt.
+     */
+    private static zielLineage(angegeben: unknown, vorgaenger: string | undefined): string | null {
+        if (!vorgaenger) return generateLineageId();
+        if (angegeben === undefined || angegeben === null || angegeben === '') return vorgaenger;
+        return angegeben === vorgaenger ? vorgaenger : null;
+    }
+
+    private static lineageAbgelehnt<R>(): IControllerResponse<R> {
+        return {
+            ok: false,
+            code: Controller.LINEAGE_REFUSED,
+            error: `${Controller.LINEAGE_REFUSED}: the lineageId does not belong to this dog — a save stays in the lineage of the dog it saves; nothing was saved.`,
+        };
+    }
+
+    /**
+     * Rights of an entity come from the head of its lineage. A row found by lineageId already IS the head; a row found
+     * any other way (version GUID, name) carries the ACL columns of its head. One extra query on those paths.
      *
      * B1-Nachtrag: ausser der Besitz-Bestaetigung — sie bleibt die dieser Zeile. Ein Pin auf eine alte Version laeuft
      * deren Code; bestaetigt ist er nur, wenn der heutige Besitzer genau diese Zeile bestaetigt hat (dogAccess.ts).
      */
     private async withHeadAcl(row: any, requestedId: string): Promise<any> {
-        if (!row?.lineageId || row.lineageId === requestedId || row.id !== requestedId) return row;
-        const head: any = (await this.store.findLatestVersionsByType(this.entityType, [row.lineageId]))[0];
+        if (!row?.lineageId || (row.lineageId === requestedId && row.id !== requestedId)) return row;
+        const head: any = (await this.store.findLatestVersionsByType(this.kopfTypen, [row.lineageId]))[0];
         if (!head || head.id === row.id) return row;
         return { ...row, ...aclOf(head), besitzBestaetigtVon: row.besitzBestaetigtVon ?? null };
     }

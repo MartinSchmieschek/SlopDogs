@@ -16,6 +16,7 @@ import { ShellFaehigkeiten } from '../services/shell/ShellFaehigkeiten';
 import { KennelProjekt } from '../services/KennelProjekt';
 import { BasisVersion } from './utils/BasisVersion';
 import { KennelKopfRegel } from '../store/KennelKopfRegel';
+import { DogKopfRegel } from '../store/DogKopfRegel';
 import { BesitzBestaetigung } from '../services/dogAccess';
 import type { KennelKopfTreffer } from '../store/IKennelKopfStore';
 
@@ -222,6 +223,25 @@ export class KennelController extends AbstractController<IKennelConfig> {
         return typeof id === 'string' && this.systemIds.has(id.toLowerCase());
     }
 
+    /** Die Form einer GUID — solche ids vergibt der Server (Versionen, Dog-Lineages). */
+    private static readonly SERVER_ID_FORM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    /**
+     * Ist die ID fuer neue Kennels gesperrt — die eines System-Kennels oder eine in GUID-Form (die vergibt nur der Server,
+     * die Antwort haengt nicht davon ab, ob es sie gibt) —, die Ablehnung als Controller-Antwort, sonst null.
+     */
+    reservierteId(id: string): IControllerResponse<IKennelConfig> | null {
+        if (this.istSystemId(id)) return KennelController.systemIdAbgelehnt(id);
+        if (KennelController.SERVER_ID_FORM.test(id)) {
+            return {
+                ok: false,
+                code: KennelController.ID_RESERVED,
+                error: `Kennel-ID ${id} hat die Form einer GUID — solche IDs vergibt nur der Server; waehle einen Namen`,
+            };
+        }
+        return null;
+    }
+
     /** Die Ablehnung fuer eine gesperrte ID, als Controller-Antwort. */
     static systemIdAbgelehnt(id: string): IControllerResponse<IKennelConfig> {
         return {
@@ -266,10 +286,11 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 const idErr = kennelIdBlockedReason(input.id);
                 if (idErr) return { ok: false, error: idErr };
                 // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) legt niemand an — nur der Seed beim Start.
-                if (this.istSystemId(input.id)) return KennelController.systemIdAbgelehnt(input.id);
+                // Ebenso IDs in GUID-Form: die vergibt nur der Server.
+                const reserviert = this.reservierteId(input.id);
+                if (reserviert) return reserviert;
                 // Auch die exakt gleiche ID ist vergeben: create legt nur neue Kennels an, neue Versionen gehen ueber update.
-                const exact = (await this.store.findByLineage(this.KENNEL_TYPE, input.id)).length > 0;
-                const clash = exact ? input.id : await this.findCaseCollision(input.id);
+                const clash = await this.idVergebenAls(input.id);
                 if (clash) {
                     return {
                         ok: false,
@@ -835,9 +856,9 @@ export class KennelController extends AbstractController<IKennelConfig> {
                 await this.store.delete(v.id);
             }
 
-            // If no versions found, try deleting by the id directly (fallback).
-            if (versions.length === 0) {
-                await this.store.delete(id);
+            // If no versions found, delete the resolved row itself (a kennel row without lineage).
+            if (versions.length === 0 && resolved.id) {
+                await this.store.delete(resolved.id);
             }
 
             // Zaehler und Sterne sterben mit (P4 4.11). Der Kennel ist schon weg — scheitert das
@@ -891,9 +912,27 @@ export class KennelController extends AbstractController<IKennelConfig> {
     }
 
     /** Die Versions-GUID des Kopfes einer Lineage (dieselbe Regel wie die Aufloesung per lineageId), null ohne Version. */
-    private async kopfVersionVon(lineageId: string): Promise<string | null> {
+    protected async kopfVersionVon(lineageId: string): Promise<string | null> {
         const rows = await this.store.findByLineage(this.KENNEL_TYPE, lineageId);
         return rows.length > 0 ? String(this.pickLatestKennelStoreRow(rows).id) : null;
+    }
+
+    /** Der Kopf, den die Lineage ohne die Version `versionId` haette (KennelKopfRegel). */
+    protected async naechsterKopfOhne(lineageId: string, versionId: string): Promise<{ id: string; type?: string } | null> {
+        const rows = (await this.store.findByLineage(this.KENNEL_TYPE, lineageId)).filter((r) => r.id !== versionId);
+        return rows.length > 0 ? { id: String(this.pickLatestKennelStoreRow(rows).id), type: this.KENNEL_TYPE } : null;
+    }
+
+    /** Die Felder, die am Kopf leben (Rechte, Freigaben der Besucher-Schluessel und des Ordners), aus der Zeile `versionId`. */
+    protected async kopfRechteVon(versionId: string): Promise<Record<string, unknown> | null> {
+        const zeile = (await this.store.load(versionId)) as Record<string, unknown> | null;
+        if (!zeile || typeof zeile !== 'object' || zeile.type !== this.KENNEL_TYPE) return null;
+        return KennelController.felderAus(zeile, [
+            ...KennelController.KOPF_RECHTE,
+            'besucherSchluesselVon',
+            'besucherSchreibenVon',
+            'kennelOrdnerVon',
+        ]);
     }
 
     /**
@@ -906,6 +945,16 @@ export class KennelController extends AbstractController<IKennelConfig> {
      * nur das Anlegen verhindert zwei Kennels, die sich allein in Gross-/Kleinschreibung trennen.
      * Kosten: ein Partition-Scan je create — create ist selten.
      */
+    /**
+     * Unter welcher ID die gewuenschte Kennel-ID schon vergeben ist, sonst null. Vergeben ist jede bestehende Lineage —
+     * auch die eines Dogs: ein neuer Kennel beginnt immer eine eigene Lineage — und jede Zeilen-id; bei Kennels zaehlt
+     * die Schreibweise nicht.
+     */
+    async idVergebenAls(id: string): Promise<string | null> {
+        if ((await this.store.lineageExists(id)) || (await this.store.findReferenceTarget(id))) return id;
+        return this.findCaseCollision(id);
+    }
+
     private async findCaseCollision(id: string): Promise<string | null> {
         const lower = id.toLowerCase();
         // Nur die Schluessel aus KennelKopf — frueher je create alle Kopfzeilen samt Payload.
@@ -920,8 +969,10 @@ export class KennelController extends AbstractController<IKennelConfig> {
         const exactData = await this.store.load(id);
         if (exactData) {
             const parsed = this.parseEntity(exactData);
-            // Verify it's actually a KennelConfig (not a dog with the same ID)
-            if (exactData.type === this.KENNEL_TYPE || exactData.name !== undefined || exactData.dogIds !== undefined) {
+            // Verify it's actually a KennelConfig (not a dog with the same ID): Dog-Zeilen nie, auch wenn sie Kennel-Spalten fuellen.
+            const typ = (exactData as { type?: unknown }).type;
+            const dogZeile = typeof typ === 'string' && DogKopfRegel.DOG_TYPEN.includes(typ);
+            if (!dogZeile && (typ === this.KENNEL_TYPE || exactData.name !== undefined || exactData.dogIds !== undefined)) {
                 return this.withHeadAcl(parsed);
             }
         }
@@ -956,7 +1007,7 @@ export class KennelController extends AbstractController<IKennelConfig> {
      */
     private async withHeadAcl(version: IKennelConfig): Promise<IKennelConfig> {
         const lineageId = (version as any).lineageId;
-        if (!lineageId || lineageId === version.id) return version;
+        if (!lineageId) return version;
         const lineageRows = await this.store.findByLineage(this.KENNEL_TYPE, lineageId);
         if (lineageRows.length === 0) return version;
         const head = this.pickLatestKennelStoreRow(lineageRows);
@@ -1117,19 +1168,9 @@ export class KennelController extends AbstractController<IKennelConfig> {
     async getVersions(
         lineageIdOrVersionId: string,
     ): Promise<Array<{ id: string; version: number; config: any; parentId?: string | null; createdAt?: Date }>> {
-        // First try as lineageId directly.
-        let versions = await this.store.findAllVersions(this.entityType, lineageIdOrVersionId);
-
-        // If nothing found, try loading by version ID to discover the lineageId.
-        if (versions.length === 0) {
-            const single = await this.store.load(lineageIdOrVersionId);
-            if (single) {
-                const lineageId = single.lineageId;
-                if (lineageId) {
-                    versions = await this.store.findAllVersions(this.entityType, lineageId);
-                }
-            }
-        }
+        // Dieselbe Aufloesung wie getById (an ihr prueft der Aufrufer die Lesbarkeit), dann nur Kennel-Zeilen.
+        const lineageId = await this.aufgeloesteLineage(lineageIdOrVersionId);
+        const versions = lineageId ? await this.store.findAllVersions(this.entityType, lineageId) : [];
 
         return versions.map((v) => {
             const parsed = this.parseEntity(v);

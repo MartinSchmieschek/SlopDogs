@@ -1,7 +1,7 @@
 // The AbstractController — the ancient pact that all controllers must honour.
 // From brooding gulfs are we beheld: every CRUD operation flows through these eldritch methods.
 import { IStore } from '../store/IStore';
-import { istNeuer } from '../store/VersionsZeit';
+import { istNeuer, neuesteZuerst } from '../store/VersionsZeit';
 
 /**
  * The base form of all entities that sail under our flag.
@@ -217,22 +217,9 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
      * The displayName is updated both in the DB column and inside the serialized config.
      */
     async rename(lineageIdOrVersionId: string, displayName: string): Promise<void> {
-        // findAllVersions no longer filters by type — lineageId is unique across types.
-        const versions = await this.store.findAllVersions(this.entityType, lineageIdOrVersionId);
-
-        // If nothing found by lineageId, try as version ID to resolve the lineageId first.
-        let rows = versions;
-        if (rows.length === 0) {
-            const single = await this.store.load(lineageIdOrVersionId);
-            if (single) {
-                const parsed = typeof single === 'string' ? JSON.parse(single) : single;
-                const resolvedDogId =
-                    parsed.lineageId || (parsed.serializedDogConfig ? JSON.parse(parsed.serializedDogConfig).lineageId : null);
-                if (resolvedDogId) {
-                    rows = await this.store.findAllVersions(this.entityType, resolvedDogId);
-                }
-            }
-        }
+        // Dieselbe Aufloesung wie getById (an ihr prueft der Aufrufer die Rechte), dann nur Zeilen dieser Art.
+        const lineageId = await this.aufgeloesteLineage(lineageIdOrVersionId);
+        const rows = lineageId ? await this.store.findAllVersions(this.entityType, lineageId) : [];
 
         for (const row of rows) {
             let config: any = {};
@@ -247,7 +234,8 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
             config.displayName = displayName;
             await this.store.save({
                 id: row.id,
-                type: this.entityType,
+                // Jede Zeile behaelt ihren Typ — eine Lineage kann SerializedDog- und MimicDog-Zeilen tragen.
+                type: row.type ?? this.entityType,
                 displayName,
                 serializedDogConfig: JSON.stringify(config),
             });
@@ -292,59 +280,112 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
     }
 
     /**
-     * Loeschen per Referenz (DELETE /api/:subpath/:id, delete_node): eine lineageId loescht alle Versionen der
-     * Lineage, eine Versions-GUID genau eine. Eine id, die weder das eine noch das andere ist, aber sich aufloesen
-     * laesst (Kennel-ID in anderer Schreibweise), meint die Lineage ihres Treffers. Rechte prueft der Aufrufer.
+     * Loeschen per Referenz (DELETE /api/:subpath/:id, delete_node): `id` wird wie in getById aufgeloest — an dieser
+     * Entitaet prueft der Aufrufer die Rechte, und nur ihre Lineage (Zeilen ihrer Art, findAllVersions) wird geloescht.
+     * Eine Versions-GUID dieser Lineage loescht genau diese Version, jede andere Angabe (lineageId, andere Schreibweise)
+     * die ganze Lineage.
      */
     async deleteRef(id: string): Promise<IDeleteOutcome> {
         try {
             if (!id) return { ok: false, code: 'not_found' };
-            const lineage = await this.store.findAllVersions(this.entityType, id);
-            if (lineage.length > 0)
-                return await this.deleteLineageRows(
-                    id,
-                    lineage.map((v) => v.id),
-                );
-
-            const row = await this.store.load(id);
-            if (!row) {
-                const resolved = await this.getById(id);
-                const lineageId = (resolved.data as any)?.lineageId;
-                if (!resolved.ok || !lineageId || lineageId === id) return { ok: false, code: 'not_found' };
-                const versions = await this.store.findAllVersions(this.entityType, lineageId);
-                if (versions.length === 0) return { ok: false, code: 'not_found' };
-                return await this.deleteLineageRows(
-                    lineageId,
-                    versions.map((v) => v.id),
-                );
+            const ziel = await this.aufgeloest(id);
+            if (!ziel) return { ok: false, code: 'not_found' };
+            if (!ziel.lineageId) {
+                // Altbestand ohne Lineage: genau die aufgeloeste Zeile.
+                await this.store.delete(ziel.id);
+                await this.afterDelete(ziel.id, true);
+                return { ok: true, scope: 'version', lineageId: ziel.id, deleted: 1 };
             }
-
-            const lineageId = AbstractController.lineageOfRow(row) || id;
-            await this.store.delete(id);
-            const left = await this.store.findAllVersions(this.entityType, lineageId);
-            await this.afterDelete(lineageId, left.length === 0);
-            return { ok: true, scope: 'version', lineageId, deleted: 1 };
+            const versions = await this.store.findAllVersions(this.entityType, ziel.lineageId);
+            if (versions.length === 0) return { ok: false, code: 'not_found' };
+            if (id !== ziel.lineageId && versions.some((v) => v.id === id)) return await this.deleteVersion(ziel.lineageId, id);
+            return await this.deleteLineageRows(
+                ziel.lineageId,
+                versions.map((v) => v.id),
+            );
         } catch (error) {
             console.error(`[${this.entityType}.deleteRef] ${id}:`, error);
             return { ok: false, code: 'delete_failed' };
         }
     }
 
+    /**
+     * Eine Version loeschen. Ist sie der Kopf, bekommt die Version, die danach Kopf ist, VORHER die Rechte des alten
+     * Kopfes (kopfRechteVon) — die Rechte einer Lineage aendern sich nur ueber die Rechte-Werkzeuge, nicht dadurch, dass
+     * eine Version wegfaellt. Scheitert das Loeschen danach, traegt eine aeltere Version die Rechte, die ohnehin gelten.
+     */
+    private async deleteVersion(lineageId: string, versionId: string): Promise<IDeleteOutcome> {
+        const warKopf = (await this.kopfVersionVon(lineageId)) === versionId;
+        const rechte = warKopf ? await this.kopfRechteVon(versionId) : null;
+        if (rechte) {
+            const naechster = await this.naechsterKopfOhne(lineageId, versionId);
+            if (naechster) await this.store.save({ id: naechster.id, type: naechster.type ?? this.entityType, ...rechte });
+        }
+        await this.store.delete(versionId);
+        const left = await this.store.findAllVersions(this.entityType, lineageId);
+        await this.afterDelete(lineageId, left.length === 0);
+        return { ok: true, scope: 'version', lineageId, deleted: 1 };
+    }
+
+    /** Die Versions-GUID des Kopfes einer Lineage — Basis: die neueste Zeile; die Unterklassen setzen ihre Kopfregel ein. */
+    protected async kopfVersionVon(lineageId: string): Promise<string | null> {
+        return (await this.store.findAllVersions(this.entityType, lineageId)).sort(neuesteZuerst)[0]?.id ?? null;
+    }
+
+    /** Der Kopf, den die Lineage ohne die Version `versionId` haette — Basis: die neueste uebrige Zeile (Dog-Kopfregel). */
+    protected async naechsterKopfOhne(lineageId: string, versionId: string): Promise<{ id: string; type?: string } | null> {
+        const zeilen = (await this.store.findAllVersions(this.entityType, lineageId)).filter((z) => z.id !== versionId);
+        return zeilen.sort(neuesteZuerst)[0] ?? null;
+    }
+
+    /** Die Felder, die am Kopf einer Lineage leben (Rechte), aus der Zeile `versionId` — Basis: die Rechte-Spalten. */
+    protected async kopfRechteVon(versionId: string): Promise<Record<string, unknown> | null> {
+        const zeile: unknown = await this.store.load(versionId);
+        return zeile && typeof zeile === 'object'
+            ? AbstractController.felderAus(zeile as Record<string, unknown>, AbstractController.KOPF_RECHTE)
+            : null;
+    }
+
+    /** Die Rechte-Spalten des Kopfes (ohne die Besitz-Bestaetigung, sie gehoert der Zeile). */
+    protected static readonly KOPF_RECHTE: readonly string[] = ['visibility', 'ownerId', 'editors', 'viewers', 'runners', 'frozen'];
+
+    /** `felder` aus `zeile`, fehlende als null — so ueberschreibt ein Speichern auch leere Werte. */
+    protected static felderAus(zeile: Record<string, unknown>, felder: readonly string[]): Record<string, unknown> {
+        const out: Record<string, unknown> = {};
+        for (const f of felder) out[f] = zeile[f] ?? null;
+        return out;
+    }
+
+    /** Die Entitaet, die getById zu `id` aufloest: ihre Versions-GUID und Lineage. */
+    private async aufgeloest(id: string): Promise<{ id: string; lineageId: string | null } | null> {
+        const r = await this.getById(id);
+        const data = r.ok ? (r.data as { id?: unknown; lineageId?: unknown } | null) : null;
+        if (!data || typeof data.id !== 'string') return null;
+        return { id: data.id, lineageId: typeof data.lineageId === 'string' && data.lineageId ? data.lineageId : null };
+    }
+
+    /**
+     * Die Referenz auf genau die Entitaet `geprueft`, die getById zu `id` lieferte und an der der Aufrufer die Rechte
+     * geprueft hat: ihre Versions-GUID, wenn nach ihr gefragt war, sonst ihre Lineage. Beides loest getById ohne Namen auf —
+     * Loeschen, Umbenennen und Versionen treffen so dieselbe Entitaet wie die Pruefung.
+     */
+    static gepruefteRef(id: string, geprueft: unknown): string {
+        const data = geprueft as { id?: unknown; lineageId?: unknown } | null;
+        if (!data || data.id === id) return id;
+        if (typeof data.lineageId === 'string' && data.lineageId) return data.lineageId;
+        return typeof data.id === 'string' && data.id ? data.id : id;
+    }
+
+    /** Die Lineage der Entitaet, die getById zu `id` aufloest (ohne Lineage: ihre id), sonst null. */
+    protected async aufgeloesteLineage(id: string): Promise<string | null> {
+        const ziel = id ? await this.aufgeloest(id) : null;
+        return ziel ? (ziel.lineageId ?? ziel.id) : null;
+    }
+
     private async deleteLineageRows(lineageId: string, versionIds: string[]): Promise<IDeleteOutcome> {
         for (const versionId of versionIds) await this.store.delete(versionId);
         await this.afterDelete(lineageId, true);
         return { ok: true, scope: 'lineage', lineageId, deleted: versionIds.length };
-    }
-
-    /** Die Lineage einer Store-Zeile — an der Zeile oder im serializedDogConfig. */
-    private static lineageOfRow(row: any): string | null {
-        try {
-            const cfg = typeof row === 'string' ? JSON.parse(row) : row;
-            const inner = typeof cfg?.serializedDogConfig === 'string' ? JSON.parse(cfg.serializedDogConfig) : null;
-            return cfg?.lineageId || inner?.lineageId || null;
-        } catch {
-            return null;
-        }
     }
 
     /**
@@ -377,22 +418,9 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
     async getVersions(
         lineageIdOrVersionId: string,
     ): Promise<Array<{ id: string; version: number; config: any; parentId?: string | null; createdAt?: Date }>> {
-        // First, try treating the input as a lineageId (lineage GUID).
-        let versions = await this.store.findAllVersions(this.entityType, lineageIdOrVersionId);
-
-        // If nothing rose from the deep, the caller may have passed a version ID instead.
-        // Load that version to discover its lineageId, then summon the full lineage.
-        if (versions.length === 0) {
-            const single = await this.store.load(lineageIdOrVersionId);
-            if (single) {
-                const parsed = typeof single === 'string' ? JSON.parse(single) : single;
-                const resolvedDogId =
-                    parsed.lineageId || (parsed.serializedDogConfig ? JSON.parse(parsed.serializedDogConfig).lineageId : null);
-                if (resolvedDogId) {
-                    versions = await this.store.findAllVersions(this.entityType, resolvedDogId);
-                }
-            }
-        }
+        // Dieselbe Aufloesung wie getById (an ihr prueft der Aufrufer die Lesbarkeit), dann nur Zeilen dieser Art.
+        const lineageId = await this.aufgeloesteLineage(lineageIdOrVersionId);
+        const versions = lineageId ? await this.store.findAllVersions(this.entityType, lineageId) : [];
 
         return versions.map((v) => {
             let config: any = {};

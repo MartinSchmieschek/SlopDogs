@@ -6,6 +6,7 @@ import { BASE_DOG_PREFIX, MimicDog, SerializedDog } from '@martinschmieschek/slo
 import type { DogVersionRefRow, IStore } from '../../store/IStore';
 import { aclOf, type AclEntity } from '../../mcp/auth/visibility';
 import { istNeuer } from '../../store/VersionsZeit';
+import { DogKopfRegel } from '../../store/DogKopfRegel';
 import type { BaseDogCacheClasses } from './BaseDogCacheClasses';
 
 /** Ein eigener Dog im Kennel: die Version, die laeuft, und die Rechte seines Lineage-Kopfes. */
@@ -74,15 +75,11 @@ export class KennelDogResolver {
         return { dogs, unresolved: ids.filter((id) => !matched.has(id)) };
     }
 
-    /** Die Rechte des Kopfes je Lineage, wie DogAclIndex: SerializedDog, dann MimicDog (ein Typwechsel gewinnt). */
+    /** Die Rechte des Kopfes je Lineage, wie DogAclIndex: die neueste Zeile ueber beide Dog-Typen (store/DogKopfRegel.ts). */
     private async headAcls(lineageIds: string[]): Promise<Map<string, AclEntity>> {
         const out = new Map<string, AclEntity>();
         if (lineageIds.length === 0) return out;
-        const [serialized, mimics] = await Promise.all([
-            this.nodesStore.findVersionRefsByType(SerializedDog.name, lineageIds),
-            this.nodesStore.findVersionRefsByType(MimicDog.name, lineageIds),
-        ]);
-        for (const row of [...serialized, ...mimics]) {
+        for (const row of await this.nodesStore.findVersionRefsByType(DogKopfRegel.DOG_TYPEN, lineageIds)) {
             if (row.lineageId && lineageIds.includes(row.lineageId)) out.set(row.lineageId, aclOf(row));
         }
         return out;

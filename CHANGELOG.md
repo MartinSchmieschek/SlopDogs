@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.2 (2026-12-19)
+
+### Fixed
+
+- Saving, deleting and reading of dog and kennel lineages follow one head rule consistently (SerializedDog and MimicDog); new kennels and dogs get server-assigned lineage ids.
+- Postgres: lookups stay readable when a single stored config cannot be parsed in SQL; ties on the version timestamp resolve in the same id order as in the server.
+- `POST /save` validates its input types and answers failures with a code (`save_failed`).
+
 ## 0.11.1 (2026-12-18)
 
 ### Fixed
