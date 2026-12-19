@@ -11,6 +11,14 @@
 - `get_kennel_versions` reads the slim tree instead of every version with its content; the output is unchanged (`id`, `parentId`, `createdAt`, `displayName`).
 - The read check of `GET /api/:subpath/:id/versions`, `get_kennel_versions` and `get_node_versions` looks at the lineage head without loading the lineage (kennels: `KennelKopf` and one slim row; dogs: slim refs and one row). Unknown, another lineage and no read right still give the same 404 / `not found`.
 
+## 0.11.2 (2026-12-19)
+
+### Fixed
+
+- Saving, deleting and reading of dog and kennel lineages follow one head rule consistently (SerializedDog and MimicDog); new kennels and dogs get server-assigned lineage ids.
+- Postgres: lookups stay readable when a single stored config cannot be parsed in SQL; ties on the version timestamp resolve in the same id order as in the server.
+- `POST /save` validates its input types and answers failures with a code (`save_failed`).
+
 ## 0.11.1 (2026-12-18)
 
 ### Fixed

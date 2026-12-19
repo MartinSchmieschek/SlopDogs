@@ -65,6 +65,7 @@ import { MyPagesTests } from './test/startup/myPagesTests';
 import { UserApiCacheTests } from './test/startup/userApiCacheTests';
 import { KennelListeTests } from './test/startup/kennelListeTests';
 import { KennelProjektTests } from './test/startup/kennelProjektTests';
+import { LineageZuordnungTests } from './test/startup/lineageZuordnungTests';
 import { VersionenSchlankTests } from './test/startup/versionenSchlankTests';
 import { KennelListPageTests } from './test/startup/kennelListPageTests';
 import { KennelAusgabeTests } from './test/startup/kennelAusgabeTests';
@@ -314,6 +315,17 @@ export class StartupTest {
 
             // Projekte (Stufe 0): Feld projekt, Filter mit Rechten, Export/Import, basisVersion an update_kennel und save_node.
             await new KennelProjektTests((name, passed, error) => this.addResult(name, passed, error), {
+                nodesStore,
+                kennelsStore: kennelsStore as IStore & IKennelStatsStore,
+                nodesController,
+                kennelsController: kennelsController as KennelController,
+                baseDogsMap,
+                toolDepsFor: (handler) =>
+                    this.toolDeps(nodesStore, kennelsStore, nodesController, kennelsController as KennelController, handler),
+            }).run();
+
+            // Lineage-Zuordnung: Speichern bleibt in der Lineage des Dogs, Kennel-IDs nie auf Dog-Lineages, Dog-Kopfregel mit MimicDog.
+            await new LineageZuordnungTests((name, passed, error) => this.addResult(name, passed, error), {
                 nodesStore,
                 kennelsStore: kennelsStore as IStore & IKennelStatsStore,
                 nodesController,

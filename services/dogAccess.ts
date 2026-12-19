@@ -11,6 +11,7 @@ import {
     type VmGlobalCapabilityContext,
 } from '@martinschmieschek/slopdogs-core/runtime';
 import type { IStore } from '../store/IStore';
+import { DogKopfRegel } from '../store/DogKopfRegel';
 import type { AuthCtx } from '../mcp/auth/middleware';
 import {
     accessOf,
@@ -189,8 +190,8 @@ export class DogAclIndex {
     private constructor(private readonly byKey: Map<string, AclEntity>) {}
 
     /**
-     * Zwei Wege je Typ: Refs mit lineageId holen den Kopf ihrer Lineage, Refs ohne (Altbestand)
-     * ihre eigene Zeile. Ohne Refs keine Abfrage.
+     * Zwei Wege: Refs mit lineageId holen den Kopf ihrer Lineage (Dog-Kopfregel: neueste Zeile ueber beide Dog-Typen),
+     * Refs ohne (Altbestand) ihre eigene Zeile. Ohne Refs keine Abfrage.
      */
     static async load(nodesStore: IStore, refs: DogRef[]): Promise<DogAclIndex> {
         const lineageIds = [...new Set(refs.map((r) => r.lineageId).filter((v): v is string => !!v))];
@@ -198,11 +199,7 @@ export class DogAclIndex {
         const byKey = new Map<string, AclEntity>();
         for (const ids of [lineageIds, bareIds]) {
             if (ids.length === 0) continue;
-            const [serialized, mimics] = await Promise.all([
-                nodesStore.findLatestVersionsByType(SerializedDog.name, ids),
-                nodesStore.findLatestVersionsByType(MimicDog.name, ids),
-            ]);
-            for (const row of [...serialized, ...mimics] as any[]) {
+            for (const row of (await nodesStore.findLatestVersionsByType(DogKopfRegel.DOG_TYPEN, ids)) as any[]) {
                 const key = ids === lineageIds ? row.lineageId : row.id;
                 if (key && ids.includes(String(key))) byKey.set(String(key), aclOf(row));
             }

@@ -42,6 +42,7 @@ import { KennelKopfTabelle } from './KennelKopfTabelle';
 import type { KennelAusgabeArt } from '../services/KennelAusgabe';
 import { KennelKopfRegel } from './KennelKopfRegel';
 import { istNeuer, naechsterStempel, neuesteZuerst } from './VersionsZeit';
+import { DogKopfRegel } from './DogKopfRegel';
 
 /** Eine Zeile von findVersionTree, wie der Treiber sie liefert (SQLite: ganze Zahlen als BigInt). */
 interface VersionsBaumRoh {
@@ -311,7 +312,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
      * `ORDER BY ("createdAt" IS NULL), …` statt `NULLS LAST`: createdAt ist nullable, und
      * `NULLS LAST` ist zwischen Postgres und SQLite nicht verlaesslich portabel. Der
      * Boolean-Ausdruck ist es (false/0 vor true/1) — Zeilen mit createdAt gewinnen also
-     * immer gegen Zeilen ohne. `"id" DESC` bricht Gleichstand stabil.
+     * immer gegen Zeilen ohne. Die id bricht Gleichstand stabil, binaer wie istNeuer (idAbsteigend).
      *
      * Die Zeilen laufen durch DENSELBEN Mapper wie findByType — die Rueckgabeform ist
      * ununterscheidbar. Die Fenster-Spalte `rn` faellt dabei heraus.
@@ -333,14 +334,18 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
           OR LOWER(COALESCE("serializedDogConfig", '')) LIKE ${like}
         )`
             : Prisma.empty;
+        // Der Kopf wird ueber alle Zeilen der Lineage gewaehlt (Dog-Kopfregel: beide Dog-Typen), erst danach greifen Typ und
+        // Schlagwort: eine aeltere Version, die als einzige passt, ist nie der Kopf. Das Fenster liest nur schmale Spalten.
         const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
-      SELECT * FROM (
-        SELECT *, ROW_NUMBER() OVER (
+      SELECT d.* FROM "Dog" d
+      JOIN (
+        SELECT "id", ROW_NUMBER() OVER (
           PARTITION BY COALESCE("lineageId", "id")
-          ORDER BY ("createdAt" IS NULL), "createdAt" DESC, "id" DESC
+          ORDER BY ("createdAt" IS NULL), "createdAt" DESC, ${this.idAbsteigend()}
         ) AS rn
-        FROM "Dog" WHERE "type" = ${type} ${filter} ${this.lineageFilter(lineageIds)}
-      ) t WHERE rn = 1
+        FROM "Dog" WHERE "type" IN (${Prisma.join(DogKopfRegel.kopfTypen(type))}) ${this.lineageFilter(lineageIds)}
+      ) k ON k."id" = d."id" AND k.rn = 1
+      WHERE d."type" = ${type} ${filter}
     `);
         return rows.map((r: any) => this.formatTypeRow(r));
     }
@@ -363,6 +368,14 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
     // Schluessel heraus (Postgres jsonb, SQLite json1) — typgeprueft, damit JS dieselbe Ableitung
     // trifft wie mit der ganzen Konfig. Postgres bricht den Cast bei ungueltigem JSON ab: dann
     // weichen die Aufrufer auf den alten, vollen Weg aus (siehe jeweils *Legacy).
+
+    /**
+     * Gleichstand bei createdAt: die groessere id gewinnt, binaer verglichen wie istNeuer (store/VersionsZeit.ts). Postgres
+     * sortiert sonst nach der Kollation der Datenbank und koennte einen anderen Kopf waehlen als JS; SQLite vergleicht binaer.
+     */
+    private idAbsteigend(): Prisma.Sql {
+        return this.isPostgres ? Prisma.sql`"id" COLLATE "C" DESC` : Prisma.sql`"id" DESC`;
+    }
 
     /** Ein fester Schluessel der Konfig — nie Nutzereingabe. */
     private static cfgKey(key: string): string {
@@ -406,6 +419,60 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
               );
     }
 
+    /**
+     * Postgres: diese Konfig liest der jsonb-Cast nicht — ein NUL-Escape (\u0000) im Text. Solche Zeilen kommen roh
+     * und JS liest sie; SQLite prueft mit json_valid selbst.
+     */
+    private static readonly KONFIG_MIT_NUL = Prisma.raw(`(strpos("serializedDogConfig", E'\\\\u0000') > 0)`);
+
+    /** Nur MimicDog-Zeilen lesen ihre Konfig (findMimicHeads); sonst jede Zeile. */
+    private static readonly NUR_MIMIC = Prisma.raw(`"type" = 'MimicDog'`);
+    private static readonly JEDE_ZEILE = Prisma.raw(`TRUE`);
+
+    /** Ein Konfig-Schluessel der Zeilen `wo` (sonst NULL); auf Postgres nur fuer Konfigs, die der Cast liest. */
+    private sichererKonfigWert(key: string, alleRoh: boolean, wo: Prisma.Sql): Prisma.Sql {
+        if (alleRoh) return Prisma.sql`NULL`;
+        if (!this.isPostgres) return Prisma.sql`CASE WHEN ${wo} THEN ${this.cfgString(key)} END`;
+        return Prisma.sql`CASE WHEN ${wo} AND NOT ${PrismaStore.KONFIG_MIT_NUL} THEN ${this.cfgString(key)} END`;
+    }
+
+    /** Die rohe Konfig der Zeilen `wo`, die SQL nicht liest (oder aller, wenn `alleRoh`) — sonst NULL. */
+    private sichereKonfigRoh(alleRoh: boolean, wo: Prisma.Sql): Prisma.Sql {
+        if (alleRoh) return Prisma.sql`CASE WHEN ${wo} THEN "serializedDogConfig" END`;
+        if (!this.isPostgres) return Prisma.sql`NULL`;
+        return Prisma.sql`CASE WHEN ${wo} AND ${PrismaStore.KONFIG_MIT_NUL} THEN "serializedDogConfig" END`;
+    }
+
+    /** Erst liest SQL die Konfig; scheitert der Cast auf Postgres an einer Zeile, liest JS alle (`alleRoh`). */
+    private async mitKonfigRueckfall<R>(wo: string, abfrage: (alleRoh: boolean) => Promise<R>): Promise<R> {
+        try {
+            return await abfrage(false);
+        } catch (err) {
+            if (!this.isPostgres) throw err;
+            console.warn(
+                `[PrismaStore.${wo}] Konfig in SQL nicht lesbar, lese sie in JS:`,
+                err instanceof Error ? err.message.split('\n').pop() : err,
+            );
+            return abfrage(true);
+        }
+    }
+
+    /** Fuellt cfgLineageId und imitates aus der rohen Konfig (dieselbe Typpruefung wie cfgString) und laesst sie fallen. */
+    private static konfigAusRoh(row: { roh?: unknown; cfgLineageId?: unknown; imitates?: unknown }): void {
+        const roh = row.roh;
+        delete row.roh;
+        if (typeof roh !== 'string') return;
+        let cfg: Record<string, unknown> | null = null;
+        try {
+            const geparst: unknown = JSON.parse(roh);
+            cfg = geparst && typeof geparst === 'object' && !Array.isArray(geparst) ? (geparst as Record<string, unknown>) : null;
+        } catch {
+            cfg = null;
+        }
+        row.cfgLineageId = typeof cfg?.lineageId === 'string' ? cfg.lineageId : null;
+        if ('imitates' in row) row.imitates = typeof cfg?.imitates === 'string' ? cfg.imitates : null;
+    }
+
     public async findFirstOfType(
         type: string,
     ): Promise<{ id: string; lineageId: string | null; serializedDogConfig: string | null } | null> {
@@ -434,7 +501,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
       SELECT "id", "lineageId", "ownerId", "createdAt", ${dogColumns} FROM (
         SELECT *, ROW_NUMBER() OVER (
           PARTITION BY COALESCE("lineageId", "id")
-          ORDER BY ("createdAt" IS NULL), "createdAt" DESC, "id" DESC
+          ORDER BY ("createdAt" IS NULL), "createdAt" DESC, ${this.idAbsteigend()}
         ) AS rn
         FROM "Dog" WHERE "type" = ${type}
       ) t WHERE rn = 1
@@ -540,10 +607,10 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
       FROM (
         SELECT *, ROW_NUMBER() OVER (
           PARTITION BY COALESCE("lineageId", "id")
-          ORDER BY ("createdAt" IS NULL), "createdAt" DESC, "id" DESC
+          ORDER BY ("createdAt" IS NULL), "createdAt" DESC, ${this.idAbsteigend()}
         ) AS rn
-        FROM "Dog" WHERE "type" = ${type}
-      ) t WHERE rn = 1
+        FROM "Dog" WHERE "type" IN (${Prisma.join(DogKopfRegel.kopfTypen(type))})
+      ) t WHERE rn = 1 AND "type" = ${type}
     `);
         return rows.map((r: any) => ({
             id: r.id,
@@ -563,31 +630,43 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
     public async findMimicHeads(): Promise<MimicHeadRow[]> {
         // Alle Versionen, schmal, in DB-Reihenfolge — die Kopfwahl folgt danach exakt getLatestVersionsForAll
         // (Gruppe: Spalte vor Konfig vor id; neuestes createdAt, bei Gleichstand die groessere id — store/VersionsZeit.ts).
-        const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
-      SELECT "id", "lineageId", "createdAt", "visibility", "ownerId", "editors", "viewers", "runners", "frozen",
-        "besitzBestaetigtVon", ${this.cfgString('lineageId')} AS "cfgLineageId", ${this.cfgString('imitates')} AS "imitates"
+        // Dog-Kopfregel: die SerializedDog-Zeilen derselben Lineages waehlen mit; ist eine davon die neueste, ist die
+        // Lineage kein Mimic mehr. Die Konfig lesen nur MimicDog-Zeilen (die SerializedDog-Zeilen tragen die Lineage als
+        // Spalte). Kann SQL eine Konfig nicht lesen, kommt sie roh mit und JS liest sie (konfigAusRoh) — eine einzelne
+        // Zeile bringt die Abfrage nicht zum Scheitern.
+        const zeilen = (alleRoh: boolean) =>
+            this.prisma.$queryRaw<any[]>(Prisma.sql`
+      SELECT "id", "type", "lineageId", "createdAt", "visibility", "ownerId", "editors", "viewers", "runners", "frozen",
+        "besitzBestaetigtVon", ${this.sichererKonfigWert('lineageId', alleRoh, PrismaStore.NUR_MIMIC)} AS "cfgLineageId",
+        ${this.sichererKonfigWert('imitates', alleRoh, PrismaStore.NUR_MIMIC)} AS "imitates", ${this.sichereKonfigRoh(alleRoh, PrismaStore.NUR_MIMIC)} AS "roh"
       FROM "Dog" WHERE "type" = 'MimicDog'
+        OR ("type" = 'SerializedDog' AND "lineageId" IN (SELECT "lineageId" FROM "Dog" WHERE "type" = 'MimicDog'))
     `);
+        // Postgres: ungueltiges JSON bricht den Cast fuer die ganze Abfrage ab — dann liest JS alle Mimic-Konfigs.
+        const rows = await this.mitKonfigRueckfall('findMimicHeads', zeilen);
+        for (const r of rows) PrismaStore.konfigAusRoh(r);
         const heads = new Map<string, any>();
         for (const r of rows) {
             const key = r.lineageId || r.cfgLineageId || r.id;
             const existing = heads.get(key);
             if (!existing || istNeuer(r, existing)) heads.set(key, r);
         }
-        return [...heads.values()].map((r: any) => ({
-            id: r.id,
-            lineageId: r.lineageId ?? null,
-            cfgLineageId: r.cfgLineageId ?? null,
-            imitates: r.imitates ?? null,
-            createdAt: r.createdAt ?? null,
-            visibility: r.visibility ?? null,
-            ownerId: r.ownerId ?? null,
-            editors: r.editors ?? null,
-            viewers: r.viewers ?? null,
-            runners: r.runners ?? null,
-            frozen: Boolean(r.frozen),
-            besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
-        }));
+        return [...heads.values()]
+            .filter((r) => r.type === 'MimicDog')
+            .map((r: any) => ({
+                id: r.id,
+                lineageId: r.lineageId ?? null,
+                cfgLineageId: r.cfgLineageId ?? null,
+                imitates: r.imitates ?? null,
+                createdAt: r.createdAt ?? null,
+                visibility: r.visibility ?? null,
+                ownerId: r.ownerId ?? null,
+                editors: r.editors ?? null,
+                viewers: r.viewers ?? null,
+                runners: r.runners ?? null,
+                frozen: Boolean(r.frozen),
+                besitzBestaetigtVon: r.besitzBestaetigtVon ?? null,
+            }));
     }
 
     /**
@@ -683,14 +762,18 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
      * then as a lineageId (latest incarnation of that lineage by createdAt).
      * If no IDs be given, the latest incarnation of every lineage surfaces.
      */
-    public async findLatestVersionsByType(type: string, ids?: string[]): Promise<Array<any>> {
+    public async findLatestVersionsByType(type: string | readonly string[], ids?: string[]): Promise<Array<any>> {
+        // Mehrere Typen: ein Kopf ueber alle (Dog-Kopfregel, store/DogKopfRegel.ts) — dieselbe Rangfolge, nur mehr Kandidaten.
+        const types = typeof type === 'string' ? [type] : [...type];
         // Sind IDs gefragt, schneidet schon SQL die Kandidaten zu: jede angefragte ID kann
         // nur als Version-GUID, als lineageId oder als displayName treffen — mehr braucht die
         // Aufloesung unten nicht. Die Rangfolge (exact id > lineageId > displayName) und die
         // createdAt-Sortierung bleiben unveraendert in JS; sie sehen dieselben Zeilen wie zuvor,
         // nur ohne den Rest des Typs im Schlepptau. Ohne IDs wird die volle Typ-Menge gebraucht.
         const rows =
-            ids && ids.length > 0 ? await this.findCandidatesForIds(type, ids) : await this.prisma.dog.findMany({ where: { type } });
+            ids && ids.length > 0
+                ? await this.findCandidatesForIds(types, ids)
+                : await this.prisma.dog.findMany({ where: { type: { in: types } } });
 
         // No specific IDs — surface the newest incarnation of every lineage.
         if (!ids || ids.length === 0) {
@@ -726,14 +809,22 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
         return result;
     }
 
-    public async findVersionRefsByType(type: string, ids: string[]): Promise<DogVersionRefRow[]> {
+    public async findVersionRefsByType(type: string | readonly string[], ids: string[]): Promise<DogVersionRefRow[]> {
         if (ids.length === 0) return [];
-        const select = (where: Prisma.Sql) =>
-            this.prisma.$queryRaw<DogVersionRefRow[]>(Prisma.sql`
+        const types = typeof type === 'string' ? [type] : [...type];
+        // Eine Konfig, die SQL nicht liest, kommt roh und JS liest sie (wie findMimicHeads).
+        const select = async (where: Prisma.Sql) => {
+            const rows = await this.mitKonfigRueckfall('findVersionRefsByType', (alleRoh) =>
+                this.prisma.$queryRaw<Array<DogVersionRefRow & { roh?: unknown }>>(Prisma.sql`
       SELECT "id", "type", "lineageId", "displayName", "createdAt", "visibility", "ownerId", "editors", "viewers", "runners", "frozen",
-        ${this.cfgString('lineageId')} AS "cfgLineageId"
-      FROM "Dog" WHERE "type" = ${type} AND ${where}
-    `);
+        ${this.sichererKonfigWert('lineageId', alleRoh, PrismaStore.JEDE_ZEILE)} AS "cfgLineageId",
+        ${this.sichereKonfigRoh(alleRoh, PrismaStore.JEDE_ZEILE)} AS "roh"
+      FROM "Dog" WHERE "type" IN (${Prisma.join(types)}) AND ${where}
+    `),
+            );
+            for (const r of rows) PrismaStore.konfigAusRoh(r);
+            return rows;
+        };
         // Dieselben zwei Wege wie findCandidatesForIds: erst id/lineageId, der displayName nur fuer den Rest.
         const indexed = await select(Prisma.sql`("id" IN (${Prisma.join(ids)}) OR "lineageId" IN (${Prisma.join(ids)}))`);
         const resolved = new Set<string>();
@@ -799,7 +890,8 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
      * ID weder als `id` noch als `lineageId` getroffen hat — genau der Rest, den die
      * zweite Abfrage holt. Rangfolge und Sortierung bleiben unveraendert in JS.
      */
-    private async findCandidatesForIds(type: string, ids: string[]): Promise<any[]> {
+    private async findCandidatesForIds(types: string[], ids: string[]): Promise<any[]> {
+        const type = { in: types };
         const indexedRows = await this.prisma.dog.findMany({
             where: { type, OR: [{ id: { in: ids } }, { lineageId: { in: ids } }] },
         });
@@ -897,9 +989,12 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
     public async findAllVersions(
         type: string,
         lineageId: string,
-    ): Promise<Array<{ id: string; version: number; serializedDogConfig: string; parentId?: string | null; createdAt?: Date }>> {
-        // lineageId is unique across types — no type filter needed, so MimicDog versions are found too.
-        const rows = await this.prisma.dog.findMany({ where: { lineageId } });
+    ): Promise<
+        Array<{ id: string; type?: string; version: number; serializedDogConfig: string; parentId?: string | null; createdAt?: Date }>
+    > {
+        // Nur Zeilen der eigenen Art (Dog-Kopfregel: beide Dog-Typen; Kennels nur KennelConfig) — ein Weg ueber Dogs
+        // sieht, aendert und loescht nie Kennel-Zeilen und umgekehrt, auch wenn Altbestand eine Lineage teilt.
+        const rows = await this.prisma.dog.findMany({ where: { lineageId, type: { in: [...DogKopfRegel.kopfTypen(type)] } } });
 
         // Sort by createdAt — newest incarnation first, the past sinks into the deep.
         return rows
@@ -913,6 +1008,7 @@ export class PrismaStore implements IStore, IKennelStatsStore, IDogStatsStore, I
                 }
                 return {
                     id: r.id,
+                    type: r.type,
                     version,
                     serializedDogConfig: r.serializedDogConfig,
                     parentId: r.parentId ?? null,

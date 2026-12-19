@@ -25,6 +25,7 @@ import {
 import { FIXED_TOP_LEVEL } from './spaRouteConstants';
 import { API_ROUTE, LEGACY_ROUTE, PUBLIC_ROUTE } from './routeTable';
 import { IStore, type MimicHeadRow } from '../../store/IStore';
+import { DogKopfRegel } from '../../store/DogKopfRegel';
 import { KennelController } from '../KennelController';
 import { accessOf, aclOf, canManageAcl, canMutate, withMyRights, type Access, type AclEntity } from '../../mcp/auth/visibility';
 import type { AuthCtx } from '../../mcp/auth/middleware';
@@ -976,11 +977,15 @@ export class KennelRunHandler {
             }));
     }
 
-    /** Der alte Weg: alle Kopf-Konfigs auf einmal. Nur noch Rueckfall. */
+    /**
+     * Der alte Weg: alle Kopf-Konfigs auf einmal. Nur noch Rueckfall. Dog-Kopfregel wie findMimicHeads: der Kopf wird
+     * ueber beide Dog-Typen gewaehlt, Kandidat ist nur eine Lineage, deren Kopf ein MimicDog ist (mit dessen Rechten).
+     */
     private async readMimicCandidatesFull(): Promise<MimicCandidate[]> {
-        const rows = await this.deps.nodesStore.findLatestVersionsByType(MimicDog.name);
+        const rows = await this.deps.nodesStore.findLatestVersionsByType(DogKopfRegel.DOG_TYPEN);
         const candidates: MimicCandidate[] = [];
         for (const row of rows as any[]) {
+            if (row.type !== MimicDog.name) continue;
             const raw =
                 typeof row.serializedDogConfig === 'string'
                     ? (() => {

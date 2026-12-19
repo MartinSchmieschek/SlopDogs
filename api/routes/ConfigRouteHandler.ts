@@ -26,6 +26,7 @@ import { canMutateNode } from '../../mcp/auth/permissions';
 import { IStore } from '../../store/IStore';
 import { paramString } from '../utils/routeParams';
 import { KennelController } from '../KennelController';
+import { Controller } from '../Controller';
 import { VersionsBaum } from '../VersionsBaum';
 import { BasisVersion } from '../utils/BasisVersion';
 import { ListQuery } from './ListQuery';
@@ -201,9 +202,18 @@ export class ConfigRouteHandler {
 
     /**
      * Ein gescheitertes Speichern (PUT, POST /save): `version_conflict` 409 mit der aktuellen Versions-GUID
-     * (api/utils/BasisVersion.ts), Codes der Pruefung (TTL, Projekt, basisVersion) 400 mit Code, sonst 400 mit dem Text.
+     * (api/utils/BasisVersion.ts), `lineage_refused` 403 wie ein fehlendes Recht (die Lineage gehoert nicht zu diesem Dog),
+     * Codes der Pruefung (TTL, Projekt, basisVersion) 400 mit Code, sonst 400 mit dem Text.
      */
     private static sendSaveRefused(res: Response, result: IControllerResponse): void {
+        if (result.code === Controller.LINEAGE_REFUSED) {
+            res.status(403).json({ error: Controller.LINEAGE_REFUSED, error_description: result.error });
+            return;
+        }
+        if (result.code === Controller.SAVE_FAILED) {
+            res.status(500).json({ error: Controller.SAVE_FAILED, error_description: result.error });
+            return;
+        }
         if (result.code === BasisVersion.KONFLIKT) {
             res.status(409).json({
                 error: BasisVersion.KONFLIKT,
@@ -463,8 +473,8 @@ export class ConfigRouteHandler {
                 // Doppelte Kennel-ID ist ein Konflikt, kein Serverfehler — Liste und Kennel zeigen den Text am Feld.
                 res.status(409).json({ error: KennelController.ID_TAKEN, error_description: 'That ID is taken.' });
             } else if (result.code === KennelController.ID_RESERVED) {
-                // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) — gesperrt wie eine vergebene.
-                res.status(409).json({ error: KennelController.ID_RESERVED, error_description: 'That ID belongs to a system kennel.' });
+                // Teil 7 (M2): die ID eines System-Kennels (z. B. `datei`) oder eine in GUID-Form — gesperrt wie eine vergebene.
+                res.status(409).json({ error: KennelController.ID_RESERVED, error_description: 'That ID is reserved.' });
             } else if (result.code === KennelController.TTL_REFUSED || result.code === KennelController.PROJEKT_REFUSED) {
                 res.status(400).json({ error: result.code, error_description: result.error });
             } else {
@@ -496,6 +506,10 @@ export class ConfigRouteHandler {
 
             if (!id || !tsCode) {
                 res.status(400).json({ error: 'id and tsCode are required' });
+                return;
+            }
+            if (typeof id !== 'string' || typeof tsCode !== 'string') {
+                res.status(400).json({ error: 'id and tsCode must be strings' });
                 return;
             }
 
@@ -530,7 +544,8 @@ export class ConfigRouteHandler {
             } = req.body.serializedDogConfig || {};
             let input: any = {
                 ...existingConfig,
-                id,
+                // Mit Vorgaenger: genau der gepruefte Dog (seine Versions-GUID oder Lineage, nie ein Name).
+                id: existing.ok && existing.data ? AbstractController.gepruefteRef(id, existing.data) : id,
                 theRun: tsCode,
                 parentsRequired: req.body.parentsRequired ?? existingConfig.parentsRequired ?? [],
                 parentsOptional: req.body.parentsOptional ?? existingConfig.parentsOptional ?? [],
@@ -567,7 +582,7 @@ export class ConfigRouteHandler {
             }
         } catch (e) {
             console.error(`[ConfigRouteHandler.handleSave] Fehler:`, e);
-            res.status(500).json({ error: String(e) });
+            res.status(500).json({ error: Controller.SAVE_FAILED });
         }
     }
 
@@ -725,7 +740,8 @@ export class ConfigRouteHandler {
 
             const result = await controller.save({
                 ...body,
-                id,
+                // Gespeichert wird genau die gepruefte Entitaet (ihre Versions-GUID oder Lineage, nie ein Name).
+                id: AbstractController.gepruefteRef(id, existing.data),
                 // N1: wer speichert, setzt nie der Rumpf (Pruefung zentral im KennelController, gegen den Kopf der Lineage).
                 ...(subpath === 'kennels' ? { speichernderId: selbstB1 } : {}),
             });
@@ -781,7 +797,7 @@ export class ConfigRouteHandler {
                 return;
             }
 
-            const outcome = await controller.deleteRef(id);
+            const outcome = await controller.deleteRef(AbstractController.gepruefteRef(id, existing.data));
             if (outcome.ok) {
                 res.status(200).json({ ok: true, scope: outcome.scope, lineageId: outcome.lineageId, deleted: outcome.deleted });
             } else if (outcome.code === 'not_found') {
@@ -889,7 +905,7 @@ export class ConfigRouteHandler {
                 return;
             }
 
-            await controller.rename(id, displayName);
+            await controller.rename(AbstractController.gepruefteRef(id, existing.data), displayName);
             res.status(200).json({ ok: true });
         } catch (e) {
             console.error(`[ConfigRouteHandler.handleRename] Fehler:`, e);
@@ -930,9 +946,10 @@ export class ConfigRouteHandler {
             }
 
             // The id is the lineageId — the lineage GUID that binds all incarnations across branches.
+            const ref = AbstractController.gepruefteRef(id, head);
             const versions = VersionsBaum.ohneInhalt(req.query.inhalt)
-                ? await controller.getVersionTree(id)
-                : await controller.getVersions(id);
+                ? await controller.getVersionTree(ref)
+                : await controller.getVersions(ref);
             res.status(200).json({ ok: true, data: versions });
         } catch (e) {
             console.error(`[ConfigRouteHandler.handleGetVersions] Fehler:`, e);
