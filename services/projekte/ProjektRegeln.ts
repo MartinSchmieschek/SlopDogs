@@ -5,7 +5,14 @@
 //
 // Die Herkunft ist nur ein Vermerk, kein Recht: ob ein Agent (mcp/bearer) oder die Seite (shell) schreibt, entscheidet
 // dieselbe Rolle gegen dieselbe Einstellung. Leser geben nie frei und nehmen nie ab (die Einstellung kennt dort nur
-// editor|besitzer). Was gegen fremden Dog-Code schuetzt, bleibt: eigene Hand und Kopfversion je Weg (P1), P2, P3.
+// editor|besitzer).
+//
+// Vor fremdem Code schuetzen nur die erteilten Freigaben: Rolle (Minimum ueber die Bindung), Bindung, Einstellung je
+// Aktion und die Shell-Ziele (`shellLaufZiele`). Wer die Dogs im gebundenen Kennel geschrieben hat, zaehlt fuer das
+// Schreiben ins Projekt nicht (keine Pruefung „eigene, bestaetigte Hand“): P1 verlangt nur, dass der Aufrufer den Kennel
+// aendern darf (`inDerHand`), P2 nur die Einstellung `einwerfen`, P3 die Besucher-Freigabe des Kennel-Besitzers. Pflicht
+// bleiben der Body des Aufrufers und die Kopfversion; eingefroren sperrt. Der Lauscher prueft die eigene Hand des
+// Lauscher-Kennel-Besitzers weiter selbst (ProjektLauscherLauf), ebenso der Shell-Lauf am Shell-Kennel (ShellKennelLauf).
 
 import { ProjektEinstellungen } from './ProjektEinstellungen';
 import {
@@ -33,14 +40,8 @@ export interface ProjektTorKontext {
     readonly eingefroren: boolean;
     /** Der Lauf laeuft auf der Kopfversion (kein `?version=`, keine Versions-GUID, kein Zweig). */
     readonly kopfVersion: boolean;
-    /** DogRunPolicy.verbindungenErlaubt: Kennel in der Hand, keine fremden Dogs, bestaetigt. */
-    readonly eigeneDogs: boolean;
-    /** Warum `eigeneDogs` nicht gilt (z. B. `nicht_bestaetigt`) oder null. */
-    readonly eigeneDogsLuecke: string | null;
-    /** Alle Nicht-Base-Dogs gehoeren dem Kennel-Besitzer. */
-    readonly besitzerDogs: boolean;
-    /** besitzBestaetigtVon == ownerId am Kopf. */
-    readonly kennelBestaetigt: boolean;
+    /** Der Aufrufer darf den gebundenen Kennel aendern (canMutate am Kopf, ohne Super-User-Sonderweg) — P1. */
+    readonly inDerHand: boolean;
     /** besucherSchreibenVon == ownerId am Kopf. */
     readonly besucherAmKennelBestaetigt: boolean;
     /** Rolle des Aufrufers ueber diese Bindung (ProjektRollen.rolleUeber). */
@@ -110,15 +111,14 @@ export class ProjektRegeln {
         const weg = ctx.weg;
         const angemeldet = ctx.nutzerId !== null;
 
-        // Eine Eingangs-Bindung schreibt nur unter P2 — auch der Besitzer per Bearer, damit `vonArt` immer `eingang` ist.
+        // Eine Eingangs-Bindung schreibt nur unter P2 — auch der Besitzer per Bearer, damit `vonArt` immer `eingang` ist. Wer
+        // einwerfen darf, entscheidet allein die Einstellung `einwerfen` gegen die Rolle (Tor 3).
         if (ctx.art === 'eingang') {
             if (op !== 'einwerfen') return { ok: false, fehler: 'keine_rechte', grund: 'bindung_eingang' };
-            if (!ctx.besitzerDogs) return { ok: false, fehler: 'lauf_nicht_eigen', grund: 'fremde_dogs' };
-            if (!ctx.kennelBestaetigt) return { ok: false, fehler: 'lauf_nicht_eigen', grund: 'nicht_bestaetigt' };
             return { ok: true, regel: 'P2', vonArt: 'eingang' };
         }
 
-        if (angemeldet && !ctx.superUser && P1_WEGE.has(weg) && ctx.eigeneDogs) {
+        if (angemeldet && !ctx.superUser && P1_WEGE.has(weg) && ctx.inDerHand) {
             return { ok: true, regel: 'P1', vonArt: VON_ART_JE_WEG[weg]! };
         }
 
@@ -127,7 +127,6 @@ export class ProjektRegeln {
             P3_WEGE.has(weg) &&
             ctx.einstellung.besucher === true &&
             ctx.besucherAmKennelBestaetigt &&
-            ctx.besitzerDogs &&
             !NICHT_FUER_BESUCHER.has(op);
         if (besucher) return { ok: true, regel: 'P3', vonArt: VON_ART_JE_WEG[weg]! };
 
@@ -140,9 +139,9 @@ export class ProjektRegeln {
         if (ctx.superUser) return 'super_user';
         if (!P1_WEGE.has(ctx.weg!)) return `weg_${ctx.weg}`;
         // P3 haette gegriffen, nur die Operation ist Besuchern verboten.
-        const besucherSonst = ctx.einstellung.besucher && P3_WEGE.has(ctx.weg!) && ctx.besucherAmKennelBestaetigt && ctx.besitzerDogs;
+        const besucherSonst = ctx.einstellung.besucher && P3_WEGE.has(ctx.weg!) && ctx.besucherAmKennelBestaetigt;
         if (besucherSonst && NICHT_FUER_BESUCHER.has(op)) return 'nicht_fuer_besucher';
-        return ctx.eigeneDogsLuecke ?? 'nicht_eigen';
+        return 'nicht_in_der_hand';
     }
 
     /**

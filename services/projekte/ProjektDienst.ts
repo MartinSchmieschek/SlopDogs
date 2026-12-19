@@ -5,7 +5,9 @@
 //   des Melders (`projektVorgabe`, nur mit einer Lauscher-Bindung und weg `lauscher`). Body und Query spielen keine Rolle.
 // - Jeder `handle`-Aufruf liest frisch: Bindung, Projekt-Kopf, Einstellung, Kopf des Kennels, Rollen. Nichts bleibt ueber
 //   einen Aufruf hinaus im Speicher. Die Tore rechnet ProjektRegeln, den Uebergang ProjektUebergaenge, die Ansichten
-//   ProjektAnsichten; hier wird nur der Kontext vollstaendig gefuellt (eingefroren, Bestaetigungen am Kopf, Einstellung).
+//   ProjektAnsichten; hier wird nur der Kontext vollstaendig gefuellt (eingefroren, Kennel in der Hand des Aufrufers,
+//   Besucher-Freigabe am Kopf, Einstellung). Wer die Dogs im Kennel geschrieben hat, zaehlt fuer das Schreiben nicht —
+//   es schuetzen nur die erteilten Freigaben (ProjektRegeln).
 // - Verwaltung: jede Rolle rechnet der Dienst je Aufruf (ProjektRollen); Binden braucht die Projektrolle laut Einstellung
 //   UND canMutate am Kopf des Kennels (ohne Super-User-Sonderweg). Projektdaten verschwinden nur ueber `loeschen`.
 // - Nach jeder erfolgreichen Aenderung `beiAenderung(pid)` (fuer den Melder): nach dem Commit, nicht abgewartet,
@@ -357,10 +359,8 @@ export class ProjektDienst implements IPluginProjekte {
             // ProjektRollen laesst eine eingefrorene Bindung leben (Lesen bleibt) — das Schreiben sperrt dieses Feld.
             eingefroren: isFrozen(kennel.acl),
             kopfVersion: ctx.kopfVersion,
-            eigeneDogs: ctx.eigeneDogs,
-            eigeneDogsLuecke: ctx.eigeneDogsLuecke,
-            besitzerDogs: ctx.besitzerDogs,
-            kennelBestaetigt: besitzer !== null && kennel.besitzBestaetigtVon === besitzer,
+            // P1: nur die erteilte Freigabe am Kennel zaehlt (canMutate am Kopf), nicht, wer seine Dogs geschrieben hat.
+            inDerHand: ctx.nutzerId !== null && ProjektDienst.inDerHand(kennel, ctx.nutzerId),
             besucherAmKennelBestaetigt: besitzer !== null && kennel.besucherSchreibenVon === besitzer,
             rolle: rolle.rolle,
             darfLesen: rolle.darfLesen,

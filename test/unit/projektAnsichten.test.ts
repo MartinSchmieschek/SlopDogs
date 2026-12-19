@@ -367,9 +367,7 @@ function laufKontext(kennelId: string, nutzerId: string | null): ProjektLaufKont
         anfrageBody: false,
         projektVorgabe: null,
         shellKennel: null,
-        eigeneDogs: nutzerId !== null,
-        eigeneDogsLuecke: null,
-        besitzerDogs: true,
+        // Zaehlen fuer Projekte nicht mehr (P1 rechnet der Dienst aus der ACL des Kennels); nur der Typ verlangt sie noch.
         kopfVersion: true,
         laufEnde: new AbortController().signal,
     };

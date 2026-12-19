@@ -182,7 +182,7 @@ export interface AblageLaufKontext {
 
 /**
  * Was ein Projekt-Anbieter fuer einen Lauf erfaehrt (Projekt-Dog, core 0.3.10). Gebaut erst, wenn ein Dog `kontext.projekt()`
- * (oder `projektLuecke()`) ruft — dann sind alle Dogs des Laufs geladen und `eigeneDogs`/`besitzerDogs` sind endgueltig; einmal
+ * (oder `projektLuecke()`) ruft — dann sind alle Dogs des Laufs geladen; einmal
  * je Lauf. Welche Dog-Klasse ein Projekt bekommt (Paket der Klasse), prueft die Erweiterung selbst an der Anfrage.
  */
 export interface ProjektLaufKontext {
@@ -205,12 +205,6 @@ export interface ProjektLaufKontext {
     projektVorgabe: string | null;
     /** Nur Shell-Lauf (weg `shell`): der Kennel, dessen Shell den Lauf angestossen hat; sonst null. */
     shellKennel: string | null;
-    /** DogRunPolicy.verbindungenErlaubt: Kennel in der Hand des Ausfuehrenden, keine fremden Dogs, bestaetigt (P1). */
-    eigeneDogs: boolean;
-    /** Warum `eigeneDogs` false ist (DogRunPolicy.verbindungsLueckeGrund: fremder_kennel, fremde_dogs, nicht_bestaetigt), sonst null. */
-    eigeneDogsLuecke: string | null;
-    /** DogRunPolicy.besitzerDogs: alle Nicht-Base-Dogs des Laufs gehoeren dem Kennel-Besitzer (P2, P3). */
-    besitzerDogs: boolean;
     /** Laeuft die Kopfversion der Lineage? Geschrieben wird nur dort; scheitert die Abfrage: nein. */
     kopfVersion: boolean;
     /** Endet mit dem Lauf: ein danach noch gehaltenes Projekt soll nicht mehr schreiben. */
@@ -908,9 +902,6 @@ export class KennelRunHandler {
                     anfrageBody: lauf?.anfrageBody === true,
                     projektVorgabe: lauf?.projekt ?? null,
                     shellKennel: lauf?.shellKennel ?? null,
-                    eigeneDogs: policy.verbindungenErlaubt(),
-                    eigeneDogsLuecke: policy.verbindungsLueckeGrund(),
-                    besitzerDogs: policy.besitzerDogs(),
                     // Ein Schreib-Tor: scheitert die Abfrage, ist es nicht die Kopfversion.
                     kopfVersion: await this.deps.kennelsController.isHeadVersion(config).catch(() => false),
                     laufEnde,

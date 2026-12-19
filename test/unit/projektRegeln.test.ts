@@ -4,6 +4,8 @@
  * weg (fehlend = Lauf ohne Optionen, `sitzung` nie P1, Super-User nie P1) × Bindungsart × Einstellung. Besucher (P3)
  * nie freigeben/abnehmen/zurueckweisen/zuruecksetzen; `vonArt` folgt nur aus dem Weg und ist nur Vermerk: Agent (mcp,
  * bearer) und Seite (shell) entscheiden mit derselben Rolle gegen dieselbe Einstellung, voll und gemini schreiben gleich.
+ * Wer die Dogs im Kennel geschrieben hat, zaehlt nicht: P1 braucht nur `inDerHand` (canMutate am Kennel), P2 nur die
+ * Einstellung `einwerfen`, P3 die Besucher-Freigabe am Kennel.
  *
  *   node -r ts-node/register --test test/unit/projektRegeln.test.ts
  */
@@ -26,7 +28,7 @@ const OPS = PROJEKT_OPS as readonly ProjektOp[];
 const ROLLEN: readonly ProjektRolleOderKeine[] = ['keine', 'anonym', 'leser', 'editor', 'besitzer'];
 const WEGE: readonly ProjektWeg[] = ['mcp', 'bearer', 'sitzung', 'anonym', 'shell', 'lauscher'];
 
-/** Ein Lauf, der unter P1 alles darf: Besitzer per MCP auf seinem eigenen, bestaetigten Kennel (voll). */
+/** Ein Lauf, der unter P1 alles darf: Besitzer per MCP auf einem Kennel, den er aendern darf (voll). */
 function kontext(teil: Partial<ProjektTorKontext> = {}): ProjektTorKontext {
     return {
         art: 'voll',
@@ -36,10 +38,7 @@ function kontext(teil: Partial<ProjektTorKontext> = {}): ProjektTorKontext {
         superUser: false,
         eingefroren: false,
         kopfVersion: true,
-        eigeneDogs: true,
-        eigeneDogsLuecke: null,
-        besitzerDogs: true,
-        kennelBestaetigt: true,
+        inDerHand: true,
         besucherAmKennelBestaetigt: false,
         rolle: 'besitzer',
         darfLesen: true,
@@ -52,13 +51,12 @@ function einstellung(teil: Partial<ProjektEinstellung>): ProjektEinstellung {
     return { ...PROJEKT_EINSTELLUNG_STANDARD, ...teil };
 }
 
-/** Ein Besucher-Lauf (P3): angemeldeter Leser per MCP, Kennel nur mit Dogs des Besitzers, Besucher bestaetigt. */
+/** Ein Besucher-Lauf (P3): angemeldeter Leser per MCP ohne Aenderungsrecht am Kennel, Besucher am Kennel bestaetigt. */
 function besucher(teil: Partial<ProjektTorKontext> = {}): ProjektTorKontext {
     return kontext({
         nutzerId: 'gast',
         rolle: 'leser',
-        eigeneDogs: false,
-        eigeneDogsLuecke: 'fremder_kennel',
+        inDerHand: false,
         besucherAmKennelBestaetigt: true,
         einstellung: einstellung({ besucher: true, schreiben: 'leser', worker: 'leser', einwerfen: 'leser' }),
         ...teil,
@@ -144,15 +142,33 @@ test('Super-User nie P1 — auch mit eigenen Dogs und Rolle besitzer', () => {
     erwarteFehler('freigeben', besucher({ superUser: true, rolle: 'besitzer' }), 'lauf_nicht_eigen');
 });
 
-test('Projekt-Besitzer ueber fremden Kennel (Rolle besitzer, ohne eigeneDogs) besteht P1 nicht', () => {
-    erwarteFehler('anlegen', kontext({ eigeneDogs: false, eigeneDogsLuecke: 'fremde_dogs' }), 'lauf_nicht_eigen', 'fremde_dogs');
-    erwarteFehler(
-        'freigeben',
-        kontext({ eigeneDogs: false, eigeneDogsLuecke: 'nicht_bestaetigt' }),
-        'lauf_nicht_eigen',
-        'nicht_bestaetigt',
+test('Projekt-Besitzer ueber einen Kennel, den er nicht aendern darf (Rolle besitzer, Leser am Kennel), besteht P1 nicht', () => {
+    for (const weg of ['mcp', 'bearer', 'shell'] as const) {
+        erwarteFehler('anlegen', kontext({ weg, inDerHand: false }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
+        erwarteFehler('freigeben', kontext({ weg, inDerHand: false }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
+    }
+    erwarteFehler('anlegen', kontext({ art: 'lauscher', weg: 'lauscher', inDerHand: false }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
+    // Ohne Aenderungsrecht bleibt nur P3 — und nur mit der Besucher-Freigabe.
+    const offen = einstellung({ besucher: true, schreiben: 'leser' });
+    erwarteFehler('anlegen', kontext({ inDerHand: false, einstellung: offen }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
+    erwarteOk('anlegen', kontext({ inDerHand: false, einstellung: offen, besucherAmKennelBestaetigt: true }), 'P3', 'agent');
+});
+
+test('Wer die Dogs geschrieben hat, zaehlt nicht: Editor oder Besitzer am Kennel schreibt unter P1 auf jedem P1-Weg', () => {
+    // Der Kontext kennt keine Dog-Herkunft mehr: ein Kennel mit fremdem Dog ist fuer die Tore derselbe wie einer ohne.
+    for (const rolle of ['editor', 'besitzer'] as const) {
+        erwarteOk('anlegen', kontext({ rolle, weg: 'mcp' }), 'P1', 'agent');
+        erwarteOk('anlegen', kontext({ rolle, weg: 'bearer' }), 'P1', 'agent');
+        erwarteOk('anlegen', kontext({ rolle, weg: 'shell' }), 'P1', 'seite');
+    }
+    erwarteOk(
+        'anlegen',
+        kontext({ art: 'lauscher', weg: 'lauscher', einstellung: einstellung({ lauscherSchreiben: true }) }),
+        'P1',
+        'lauscher',
     );
-    erwarteFehler('anlegen', kontext({ eigeneDogs: false }), 'lauf_nicht_eigen', 'nicht_eigen');
+    // Die Rolle bleibt Tor 3: ein Projekt-Leser schreibt auch mit Aenderungsrecht am Kennel nicht.
+    erwarteFehler('anlegen', kontext({ rolle: 'leser' }), 'keine_rechte', 'rolle_editor');
 });
 
 test('tote Bindung / Kennel ohne Besitzer (Rolle keine): kein Schreiben, kein Lesen', () => {
@@ -176,9 +192,8 @@ test('Bindungsart eingang: nur einwerfen, immer P2 mit vonArt eingang — auch d
     erwarteOk('einwerfen', kontext({ art: 'eingang', weg: 'bearer' }), 'P2', 'eingang');
     erwarteOk('einwerfen', kontext({ art: 'eingang', weg: 'sitzung', nutzerId: 'leser1', rolle: 'leser' }), 'P2', 'eingang');
     for (const op of OPS.filter((o) => o !== 'einwerfen')) erwarteFehler(op, kontext({ art: 'eingang' }), 'keine_rechte');
-    // P2 braucht Dogs des Besitzers und den bestaetigten Kennel.
-    erwarteFehler('einwerfen', kontext({ art: 'eingang', besitzerDogs: false }), 'lauf_nicht_eigen', 'fremde_dogs');
-    erwarteFehler('einwerfen', kontext({ art: 'eingang', kennelBestaetigt: false }), 'lauf_nicht_eigen', 'nicht_bestaetigt');
+    // P2 fragt nicht nach dem Aenderungsrecht am Kennel: nur die Einstellung `einwerfen` gegen die Rolle entscheidet.
+    erwarteOk('einwerfen', kontext({ art: 'eingang', inDerHand: false, nutzerId: 'leser1', rolle: 'leser' }), 'P2', 'eingang');
     // Ueber die Shell wie ueber jeden anderen Weg nur P2 (vonArt eingang); der Lauscher schreibt nie in einen Eingang.
     erwarteOk('einwerfen', kontext({ art: 'eingang', weg: 'shell' }), 'P2', 'eingang');
     erwarteFehler('anlegen', kontext({ art: 'eingang', weg: 'shell' }), 'keine_rechte', 'bindung_eingang');
@@ -189,6 +204,8 @@ test('P2 anonym: nur wenn einwerfen auf anonym steht; run-only (darfLesen false)
     const anonym = { art: 'eingang' as const, weg: 'anonym' as const, nutzerId: null, rolle: 'anonym' as const, darfLesen: false };
     erwarteFehler('einwerfen', kontext(anonym), 'keine_rechte', 'rolle_leser');
     erwarteOk('einwerfen', kontext({ ...anonym, einstellung: einstellung({ einwerfen: 'anonym' }) }), 'P2', 'eingang');
+    // Auch ohne jedes Recht am Kennel (anonym hat nie eines): einwerfen = anonym reicht.
+    erwarteOk('einwerfen', kontext({ ...anonym, inDerHand: false, einstellung: einstellung({ einwerfen: 'anonym' }) }), 'P2', 'eingang');
     erwarteFehler('einwerfen', kontext({ ...anonym, rolle: 'keine', einstellung: einstellung({ einwerfen: 'anonym' }) }), 'keine_rechte');
 });
 
@@ -361,15 +378,14 @@ test('P3 Besucher nie freigeben, abnehmen, zurueckweisen, zuruecksetzen — auch
     }
 });
 
-test('P3 braucht: Einstellung besucher, Bestaetigung am Kennel, Dogs des Besitzers, Login, weg mcp/bearer', () => {
+test('P3 braucht: Einstellung besucher, Bestaetigung am Kennel, Login, weg mcp/bearer', () => {
     erwarteFehler(
         'antworten',
         besucher({ einstellung: einstellung({ besucher: false, schreiben: 'leser' }) }),
         'lauf_nicht_eigen',
-        'fremder_kennel',
+        'nicht_in_der_hand',
     );
-    erwarteFehler('antworten', besucher({ besucherAmKennelBestaetigt: false }), 'lauf_nicht_eigen');
-    erwarteFehler('antworten', besucher({ besitzerDogs: false }), 'lauf_nicht_eigen');
+    erwarteFehler('antworten', besucher({ besucherAmKennelBestaetigt: false }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
     erwarteFehler('antworten', besucher({ nutzerId: null, rolle: 'anonym' }), 'lauf_nicht_eigen', 'anonym');
     erwarteFehler('antworten', besucher({ weg: 'shell' }), 'lauf_nicht_eigen');
     erwarteFehler('antworten', besucher({ weg: 'shell', art: 'gemini' }), 'lauf_nicht_eigen');

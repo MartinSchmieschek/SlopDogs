@@ -1,13 +1,16 @@
 /**
  * Unit-Test (0.13.0 Projekt-Dog, Nira-Pruefung 19.12.): die Laeufe N4 und N5 aus Niras Beleg, umgedreht — sie halten das
  * sichere Verhalten fest. Echt sind ProjektDienst, PrismaProjektStore, ProjektRollen, ProjektRegeln und
- * ProjektUebergaenge; ersetzt sind die Kennel-Welt (Kopf, ACL, Bestaetigungen) und der Lauf-Kontext (weg, eigeneDogs,
- * besitzerDogs, kopfVersion), den sonst KennelRunHandler und DogRunPolicy setzen.
+ * ProjektUebergaenge; ersetzt sind die Kennel-Welt (Kopf, ACL, Bestaetigungen) und der Lauf-Kontext (weg, kopfVersion),
+ * den sonst KennelRunHandler setzt. Ob der Aufrufer den Kennel in der Hand hat (P1), rechnet der Dienst aus der ACL der
+ * Ersatz-Welt; die Herkunft der Dogs im Kennel zaehlt fuer Projekte nicht (der Lauf-Kontext kennt sie nicht mehr).
  * - N4 (F3): verworfene Eingaenge verbrauchen das Knoten-Budget nicht — nach mehr als 2000 Einwuerfen mit Sichtung legt
  *   der Besitzer weiter an; die 200 offenen Eingaenge bleiben gedeckelt. Die frueheren Runden legt der Test direkt in die
  *   Ablage (statt 2000 echter Laeufe), die letzte Runde laeuft echt ueber den Dienst.
  * - N5 (F5): der Projekt-Besitzer bekommt ueber den Kennel, den ein Editor gebunden hat, hoechstens die Rolle des
  *   Binders — unter P3 keine Worker-Op mit Mindestrolle besitzer; ueber seine eigene Bindung bleibt er besitzer.
+ * - Freigaben statt Dog-Herkunft (19.12.): Editor und Besitzer schreiben ueber einen Kennel mit fremden Dogs und ohne
+ *   Besitz-Bestaetigung; ein Leser am Kennel nur als Besucher (Einstellung + Freigabe am Kennel).
  *
  * Eigene Datei store/prisma/test-unit-projektnira.db (ignoriert per store/prisma/*.db), je Lauf geloescht und per
  * `prisma db push --skip-generate` neu angelegt — Muster test/unit/projektStore.test.ts.
@@ -40,6 +43,8 @@ interface KennelFeld {
     readonly visibility?: 'public' | 'private';
     /** besucherSchreibenVon am Kopf (Besucher-Schreiben bestaetigt). */
     readonly besucherVon?: string | null;
+    /** besitzBestaetigtVon am Kopf leer (sonst der Besitzer). */
+    readonly unbestaetigt?: boolean;
 }
 
 /** Nachgebaute Kennel-Welt: Kopf mit ACL, Geburt aus der Ablage, Kennels in der Hand. */
@@ -68,7 +73,7 @@ class Welt implements ProjektKennelVerzeichnis {
             runners: [],
             visibility,
             frozen: false,
-            besitzBestaetigtVon: k.ownerId,
+            besitzBestaetigtVon: k.unbestaetigt ? null : k.ownerId,
             besucherSchreibenVon: k.besucherVon ?? null,
             acl: { id, lineageId: id, ownerId: k.ownerId, editors, viewers: [], runners: [], visibility, frozen: false },
         };
@@ -136,9 +141,6 @@ async function lauf(
         anfrageBody: true,
         projektVorgabe: null,
         shellKennel: null,
-        eigeneDogs: true,
-        eigeneDogsLuecke: null,
-        besitzerDogs: true,
         kopfVersion: true,
         laufEnde: new AbortController().signal,
         ...extra,
@@ -232,8 +234,8 @@ test('N5 umgedreht: Projekt-Besitzer ueber den Kennel eines Editors unter P3 hoe
     daten(await e.handle({ op: 'vorlegen', knoten: a.knoten, ver: 1 }));
     fehler(await e.handle({ op: 'pruefen', knoten: a.knoten, ver: 1, ergebnis: 'bereit' }), 'keine_rechte', 'rolle_besitzer');
 
-    // Der Projekt-Besitzer ruft E's Kennel (nicht seine Hand: eigeneDogs false, Dogs des Kennel-Besitzers → P3).
-    const p = await lauf('n5-ke', P, 'mcp', { eigeneDogs: false, eigeneDogsLuecke: 'fremder_kennel', besitzerDogs: true });
+    // Der Projekt-Besitzer ruft E's Kennel (nicht in seiner Hand: kein Aenderungsrecht an E's Kennel → P3).
+    const p = await lauf('n5-ke', P, 'mcp');
     assert.equal(p.rolle, 'leser'); // min(ACL: oeffentlich → leser, Binder E: editor)
     fehler(await p.handle({ op: 'pruefen', knoten: a.knoten, ver: 1, ergebnis: 'bereit' }), 'keine_rechte', 'rolle_besitzer');
     const k = (await store.knoten(pid, [a.knoten], false))[0];
@@ -245,4 +247,43 @@ test('N5 umgedreht: Projekt-Besitzer ueber den Kennel eines Editors unter P3 hoe
     assert.equal(daten(await eigen.handle({ op: 'pruefen', knoten: a.knoten, ver: 1, ergebnis: 'bereit' })).status, 'bereit');
     // Die Verwaltung haengt nicht an der Bindung: der Besitzer aendert die Einstellung weiter.
     await einstellen(P, pid, { besucher: false });
+});
+
+test('Freigaben statt Dog-Herkunft: Editor und Besitzer schreiben ueber einen Kennel mit fremden Dogs, ein Leser nur als Besucher', async () => {
+    const O = 'o6-besitzer';
+    const E = 'e6-editor';
+    const L = 'l6-leser';
+    const pid = await projekt(O, 'N6');
+    // Oeffentlich (L liest), E editiert, die Besitz-Bestaetigung fehlt; die Dogs im Kennel stammen von einem Dritten.
+    await welt.anlegen('n6-k', { ownerId: O, editors: [E], visibility: 'public', unbestaetigt: true });
+    await binden(O, pid, 'n6-k', 'voll');
+
+    // Editor (Rolle editor ueber die Bindung) und Besitzer schreiben unter P1 — fremde Dogs und fehlende Bestaetigung zaehlen nicht.
+    const e = await lauf('n6-k', E, 'mcp');
+    assert.equal(e.rolle, 'editor');
+    const a = daten(await e.handle({ op: 'anlegen', art: 'aufgabe', titel: 'vom Editor' }));
+    const o = await lauf('n6-k', O, 'bearer');
+    daten(await o.handle({ op: 'anlegen', art: 'frage', titel: 'vom Besitzer' }));
+    const verlauf = await store.ereignisse(pid, { grenze: 5 });
+    assert.ok(
+        verlauf.some((z) => z.von === E && z.vonArt === 'agent'),
+        JSON.stringify(verlauf),
+    );
+
+    // Der Leser am Kennel hat ihn nicht in der Hand: ohne Besucher-Freigabe kein Schreiben, auch mit schreiben = leser.
+    await einstellen(O, pid, { schreiben: 'leser' });
+    const l = await lauf('n6-k', L, 'mcp');
+    assert.equal(l.rolle, 'leser');
+    fehler(await l.handle({ op: 'antworten', knoten: a.knoten, ver: 1, text: 'x' }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
+    await einstellen(O, pid, { besucher: true });
+    fehler(await l.handle({ op: 'anlegen', art: 'frage', titel: 'ohne Freigabe am Kennel' }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
+
+    // Mit der Freigabe des Kennel-Besitzers schreibt er als Besucher (P3), auch ueber den Kennel mit fremden Dogs.
+    await welt.anlegen('n6-kb', { ownerId: O, editors: [E], visibility: 'public', unbestaetigt: true, besucherVon: O });
+    await binden(O, pid, 'n6-kb', 'voll');
+    const lb = await lauf('n6-kb', L, 'mcp');
+    daten(await lb.handle({ op: 'anlegen', art: 'frage', titel: 'als Besucher' }));
+    // Ueber die Shell gibt es fuer ihn kein P3.
+    const ls = await lauf('n6-kb', L, 'shell');
+    fehler(await ls.handle({ op: 'anlegen', art: 'frage', titel: 'per Seite' }), 'lauf_nicht_eigen', 'nicht_in_der_hand');
 });

@@ -3,8 +3,10 @@
  *
  *   - A (execute_kennel, P1/P3, Uebergaenge): anlegen, Frage → Antwort → pruefung, pruefen bereit bei offener Frage
  *     abgelehnt, freigeben → uebernehmen → fertig (versionen) → abnehmen, alter ver → konflikt; ohne Body, mit defaultBody,
- *     auf einer alten Version schreibt nichts; Editor im reinen Base-Dog-Kennel ja, mit Dog des Besitzers nein; Besucher
- *     nur mit Einstellung und Freigabe am Kennel, nie freigeben; Herkunft agent; eine pid im Body zaehlt nicht.
+ *     auf einer alten Version schreibt nichts; es zaehlen nur die erteilten Freigaben, nicht, wer die Dogs geschrieben hat:
+ *     der Editor schreibt auch mit Dog des Besitzers, der Besitzer auch mit Dog eines Dritten im unbestaetigten Kennel;
+ *     ein Leser am Kennel nur als Besucher (Einstellung und Freigabe am Kennel), nie freigeben; Herkunft agent; eine pid
+ *     im Body zaehlt nicht.
  *   - B (/k/ und Cache): Bearer-POST → agent; anonym nur an eine Eingangs-Bindung mit einwerfen = anonym (→ eingang);
  *     Sitzungs-POST schreibt nicht; TTL am Kennel mit ProjektDog abgelehnt; gleicher Body zweimal = zwei Ereignisse.
  *   - Bindungen: mehrere Kennels je Projekt, lesen schreibt nie, tote Bindung (Kennel geloescht, gleiche ID neu angelegt),
@@ -133,7 +135,7 @@ export class ProjektTests {
                 'Projekte A: ohne Body, defaultBody (execute_kennel, GET /k/), alte Version schreiben nicht; pid im Body zaehlt nicht',
                 () => this.bodyFall(),
             );
-            await this.fall('Projekte A: Editor schreibt im reinen Base-Dog-Kennel, mit Dog des Besitzers nur der Besitzer', () =>
+            await this.fall('Projekte A: Freigaben statt Dog-Herkunft — Editor mit Dog des Besitzers, Besitzer mit Dog eines Dritten', () =>
                 this.editorFall(),
             );
             await this.fall('Projekte A: Besucher nur mit besucher + Freigabe am Kennel, nie freigeben', () => this.besucherFall());
@@ -258,12 +260,24 @@ export class ProjektTests {
         await this.ok(kb, this.E, { op: 'anlegen', art: 'frage', titel: 'vom Editor' });
         const e = await this.letztesEreignis(pid);
         ProjektTests.erwarte(e.vonArt === 'agent' && e.von === this.E, `Herkunft: ${e.vonArt}/${e.von}`);
-        // Ein eigener Dog des Besitzers im Kennel: der Editor liefe fremden Code — kein P1; der Besitzer schon.
+        // Wer die Dogs geschrieben hat, zaehlt nicht — nur die Freigaben (Rolle, Bindung, Einstellung). Ein Dog des Besitzers im
+        // Kennel: der Editor schreibt trotzdem (P1), der Besitzer auch.
         const dog = await this.kennels.codeDog('ProjektBesitzerDog', 'return 1;', { visibility: 'public', ownerId: this.O });
         const km = (await this.kennel('e2', { ownerId: this.O, editors: [this.E] }, [...DOGS, dog.lineageId])).id;
         await this.binde(this.O, pid, km, 'voll');
-        await this.nein(km, this.E, { op: 'anlegen', art: 'frage', titel: 'Editor mit fremdem Dog' }, 'lauf_nicht_eigen', 'fremde_dogs');
+        await this.ok(km, this.E, { op: 'anlegen', art: 'frage', titel: 'Editor mit fremdem Dog' });
         await this.ok(km, this.O, { op: 'anlegen', art: 'frage', titel: 'Besitzer mit eigenem Dog' });
+        // Ein Dog eines Dritten in einem unbestaetigten Kennel: der Besitzer schreibt, der Editor auch.
+        const dritter = await this.kennels.codeDog('ProjektDritterDog', 'return 1;', { visibility: 'public', ownerId: this.F });
+        const kd = (await this.kennel('e3', { ownerId: this.O, editors: [this.E] }, [...DOGS, dritter.lineageId])).id;
+        const offen = await this.deps.kennelsController.save({ id: kd, besitzBestaetigtVon: null });
+        ProjektTests.erwarte(offen.ok, `Bestaetigung leeren: ${offen.error ?? ''}`);
+        ProjektTests.erwarte((await this.deps.projekte.kennels.kopf(kd))?.besitzBestaetigtVon == null, 'Kennel noch bestaetigt');
+        await this.binde(this.O, pid, kd, 'voll');
+        await this.ok(kd, this.O, { op: 'anlegen', art: 'frage', titel: 'Besitzer mit Dog eines Dritten' });
+        await this.ok(kd, this.E, { op: 'anlegen', art: 'frage', titel: 'Editor mit Dog eines Dritten' });
+        const e3 = await this.letztesEreignis(pid);
+        ProjektTests.erwarte(e3.vonArt === 'agent' && e3.von === this.E, `Herkunft: ${e3.vonArt}/${e3.von}`);
     }
 
     private async besucherFall(): Promise<void> {
@@ -271,7 +285,8 @@ export class ProjektTests {
         const kv = (await this.kennel('v1', { ownerId: this.O, viewers: [this.L] })).id;
         await this.binde(this.O, pid, kv, 'voll');
         const frage = { op: 'anlegen', art: 'frage', titel: 'vom Besucher' };
-        await this.nein(kv, this.L, frage, 'lauf_nicht_eigen');
+        // Ein Leser am Kennel hat ihn nicht in der Hand: kein P1.
+        await this.nein(kv, this.L, frage, 'lauf_nicht_eigen', 'nicht_in_der_hand');
         ProjektTests.daten(await this.dienst.aendern(this.O, pid, { einstellung: { besucher: true, schreiben: 'leser' } }), 'besucher an');
         // Ohne die Freigabe am Kennel (besucherSchreibenVon = Besitzer) bleibt es zu.
         await this.nein(kv, this.L, frage, 'lauf_nicht_eigen');
@@ -300,6 +315,8 @@ export class ProjektTests {
         const kb = (await this.kennel('k1', { ownerId: this.O })).id;
         await this.binde(this.O, pid, kb, 'voll');
         const ke = (await this.kennel('k2', { ownerId: this.O, visibility: 'public' })).id;
+        // Unbestaetigt: fuer den Eingang zaehlt nur die Einstellung `einwerfen`, nicht die Besitz-Bestaetigung.
+        ProjektTests.erwarte((await this.deps.kennelsController.save({ id: ke, besitzBestaetigtVon: null })).ok, 'Eingang unbestaetigt');
         await this.binde(this.O, pid, ke, 'eingang');
         const kp = (await this.kennel('k3', { ownerId: this.O })).id;
         await this.binde(this.O, pid, kp, 'eingang');
@@ -325,7 +342,7 @@ export class ProjektTests {
                 sitzung.a.ok === false && sitzung.a.fehler === 'lauf_nicht_eigen' && sitzung.a.grund === 'weg_sitzung',
                 `Sitzung: ${JSON.stringify(sitzung.a)}`,
             );
-            // Anonym an den Eingang: nur mit einwerfen = anonym.
+            // Anonym an den Eingang (unbestaetigter Kennel): nur mit einwerfen = anonym.
             const einwurf = { op: 'einwerfen', titel: 'Feedback', text: 'gut' };
             const zu = await post(ke, {}, einwurf);
             ProjektTests.erwarte(zu.a.ok === false && zu.a.fehler === 'keine_rechte', `anonym ohne Einstellung: ${JSON.stringify(zu.a)}`);
@@ -864,9 +881,6 @@ export class ProjektTests {
             anfrageBody: true,
             projektVorgabe: null,
             shellKennel: null,
-            eigeneDogs: false,
-            eigeneDogsLuecke: null,
-            besitzerDogs: true,
             kopfVersion: true,
             laufEnde: new AbortController().signal,
         };

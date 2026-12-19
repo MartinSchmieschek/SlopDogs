@@ -9,7 +9,9 @@
 //   4. Keine Editoren am Lauscher-Kennel (grund `editoren`): jeder Editor aendert den Code, der als Besitzer laeuft, auch auf
 //      Wegen ohne Speichern (Kopfversion loeschen). Eigene Hand des Besitzers (KennelRunHandler.eigeneHandLuecke === null:
 //      keine fremden Dogs, Kopfversion vom Besitzer gespeichert bzw. bestaetigt — speichert ein Editor oder loescht ein
-//      Nicht-Besitzer die Kopfversion, ist die Bestaetigung leer → `nicht_bestaetigt`).
+//      Nicht-Besitzer die Kopfversion, ist die Bestaetigung leer → `nicht_bestaetigt`). Die eigene Hand bleibt hier Pflicht,
+//      obwohl sie fuer das Schreiben ins Projekt sonst nicht zaehlt (ProjektRegeln): der Lauscher laeuft mit der Identitaet
+//      des Besitzers, ohne dass ein Mensch ihn anstoesst.
 //   5. Der Binder hat im Projekt heute noch mindestens `leser` (ProjektRollen.projektRolle).
 // `laufe`: Kopf noch einmal laden und Besitzer und eigene Hand erneut pruefen (zwischen Pruefung und Lauf kann der Kennel
 // uebertragen oder geaendert worden sein), Zulassung wie MCP (RunGates.requestRun: 429 → Wartezeit, 503 → 60 s), dann

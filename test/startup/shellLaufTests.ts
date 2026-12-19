@@ -286,7 +286,7 @@ export class ShellLaufTests {
             ShellLaufTests.erwarte(e.vonArt === 'seite' && e.von === this.E && e.art === 'freigegeben', `Ereignis: ${JSON.stringify(e)}`);
 
             // Leser: E bindet als Editor des Projekts einen eigenen Kennel; danach nimmt O ihm die Editor-Rolle am Ziel (nur noch
-            // Viewer). Ueber seinen eigenen Kennel hat E die eigene Hand (P1), seine Rolle ueber die Bindung ist aber nur noch leser
+            // Viewer). Ueber seinen eigenen Kennel hat E die eigene Hand (Projekt: in der Hand), seine Rolle ueber die Bindung ist aber nur noch leser
             // (min(ACL, Rolle des Binders)) — er liest, schreibt und entscheidet nicht, auch mit freigeben=editor.
             const eigen = (await this.kennel('f-eigen', { ownerId: this.E }, ZIEL_DOGS)).id;
             await this.binde(this.E, pid, eigen, 'voll');

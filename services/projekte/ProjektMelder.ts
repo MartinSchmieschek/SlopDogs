@@ -10,7 +10,9 @@
  * - Doppellauf bei zwei Instanzen verhindert der Merker in der Ablage (`beanspruche`): nur wer ihn bekommt, laeuft.
  * - Vor jedem Lauf prueft die eingespritzte `pruefe` frisch (Bindung lebt, keine Editoren am Lauscher-Kennel, eigene Hand
  *   mit Bestaetigung des Besitzers an der Kopfversion, Binder >= leser; ein Lesefehler ist ein Scheitern, nie „tot“)
- *   und nennt den Ausfuehrenden (Kennel-Besitzer des Lauscher-Kennels). Scheitert sie, gibt es keinen Lauf.
+ *   und nennt den Ausfuehrenden (Kennel-Besitzer des Lauscher-Kennels). Scheitert sie, gibt es keinen Lauf. Die eigene
+ *   Hand gilt nur hier (Lauf mit fremder Identitaet ohne Zutun eines Menschen); fuer das Schreiben ins Projekt sonst
+ *   zaehlen nur die erteilten Freigaben (ProjektRegeln).
  * - Ereignisse mit `vonArt = 'lauscher'` stossen nie einen Lauf an (Schleifen-Bremse); im Body stehen sie, wenn auch
  *   andere Ereignisse den Lauf ausloesen. Nach dem Filter nichts uebrig → gemeldet ohne Lauf, ohne Sperre.
  * - Body nur aus einer festen Feldliste (nie Langtext, nie Nutzer-IDs): hoechstens 20 Ereignisse ab `gemeldetBis`,

@@ -386,9 +386,7 @@ test('F1: Lesefehler im Lauf und im Lauscher → Abbruch (wirft), nie „tot“;
         anfrageBody: true,
         projektVorgabe: null,
         shellKennel: null,
-        eigeneDogs: true,
-        eigeneDogsLuecke: null,
-        besitzerDogs: true,
+        // Zaehlen fuer Projekte nicht mehr (P1 rechnet der Dienst aus der ACL des Kennels); nur der Typ verlangt sie noch.
         kopfVersion: true,
         laufEnde: new AbortController().signal,
     } as unknown as Parameters<ProjektDienst['laufAnbieter']>[0];
