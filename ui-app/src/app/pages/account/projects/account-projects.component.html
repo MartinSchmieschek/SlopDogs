@@ -1,0 +1,117 @@
+<section class="pane">
+  @if (notice(); as n) {
+    <p class="notice sd-small" [class.notice--error]="n.tone === 'error'" [attr.role]="n.tone === 'error' ? 'alert' : 'status'">{{ n.text }}</p>
+  }
+
+  @if (!open()) {
+    <h3 class="sd-h2">Your projects</h3>
+    <p class="sd-small sd-muted">A project is its own space with its own settings. Kennels are bound to it and read and write it through the project dog.</p>
+
+    @switch (state()) {
+      @case ('loading') { <sd-track-skeleton [count]="3" /> }
+      @case ('error') { <button type="button" class="sd-btn sd-btn--sm" (click)="load()">Retry</button> }
+      @default {
+        @for (p of list(); track p.pid) {
+          <button type="button" class="row" (click)="show(p.pid)">
+            <span class="row__title">{{ p.titel }}</span>
+            <span class="sd-small sd-muted">{{ roleLabel(p.rolle) }} · {{ p.bindungen }} {{ p.bindungen === 1 ? 'binding' : 'bindings' }}@if (p.tot > 0) { · <span class="dead">{{ p.tot }} dead</span> }</span>
+          </button>
+        } @empty {
+          <p class="sd-small sd-muted">No projects yet.</p>
+        }
+        <div class="line">
+          <input class="sd-field" type="text" maxlength="120" autocomplete="off" placeholder="project title" aria-label="New project title"
+            [value]="newTitle()" (input)="newTitle.set($any($event.target).value)" (keydown.enter)="create()" />
+          <button type="button" class="sd-btn sd-btn--primary" [disabled]="busy() || !newTitle().trim()" (click)="create()">New project</button>
+        </div>
+      }
+    }
+  } @else {
+    @let p = open()!;
+    <p><button type="button" class="lnk" (click)="close()">← All projects</button></p>
+    <h3 class="sd-h2">{{ p.titel }}</h3>
+    <p class="sd-small sd-muted">Your role: {{ roleLabel(p.rolle) }}@if (!p.besitzer) { · only the owner changes title and settings }</p>
+
+    <label class="fld">
+      <span class="sd-label">Title</span>
+      <input class="sd-field" type="text" maxlength="120" autocomplete="off" [disabled]="!p.besitzer || busy()" [value]="title()" (input)="title.set($any($event.target).value)" />
+    </label>
+
+    <h4 class="sd-label">Settings</h4>
+    <p class="sd-small sd-muted">An editor can finish a task completely when Approve, Worker and Acceptance are all set to editor.</p>
+    @for (s of settingRows; track s.key) {
+      <label class="fld">
+        <span class="sd-label">{{ s.label }}</span>
+        @if (s.roles) {
+          <select class="sd-field" [disabled]="!p.besitzer || busy()" (change)="setField(s.key, $any($event.target).value)">
+            @for (r of s.roles; track r) {
+              <option [value]="r" [selected]="value(s.key) === r">{{ roleLabel(r) }}</option>
+            }
+          </select>
+        } @else {
+          <span class="chk"><input type="checkbox" [checked]="value(s.key) === true" [disabled]="!p.besitzer || busy()" (change)="setField(s.key, $any($event.target).checked)" /> {{ value(s.key) === true ? 'yes' : 'no' }}</span>
+        }
+        <span class="sd-small sd-muted">{{ s.help }}</span>
+      </label>
+    }
+    @if (p.besitzer) {
+      <div class="line"><button type="button" class="sd-btn sd-btn--primary" [disabled]="busy() || !dirty() || !title().trim()" (click)="save()">Save</button></div>
+    }
+
+    <h4 class="sd-label">Bound kennels</h4>
+    <p class="sd-small sd-muted">Editors are invited through the kennel's access settings. Use the settings link of a kennel below.</p>
+    @for (b of p.bindungen; track b.kennel) {
+      <div class="bind" [class.bind--dead]="!b.lebt">
+        <div class="bind__head">
+          <a class="sd-data" [routerLink]="['/kennel', b.kennel, 'edit']">{{ b.kennelName || b.kennel }}</a>
+          <a class="sd-small" [href]="kennelPath(b.kennel)" target="_blank" rel="noopener">/k/{{ b.kennel }}</a>
+          <span class="sd-small" [class.dead]="!b.lebt">{{ b.lebt ? 'alive' : 'dead: ' + reason(b) }}</span>
+        </div>
+        <p class="sd-small sd-muted">
+          {{ kindLabel(b.art) }}@if (b.art === 'lauscher') { · {{ b.arten ? 'events: ' + eventsText(b.arten) : 'all events' }} }
+          · bound by {{ b.gebundenVon }} as {{ roleLabel(b.gebundenAls) }}
+        </p>
+        <div class="line">
+          @if (!b.lebt) { <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="rebind(b)">Rebind</button> }
+          <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="unbind(b)">Remove</button>
+          <a class="sd-small" [routerLink]="['/kennel', b.kennel, 'edit']">Kennel access settings</a>
+        </div>
+      </div>
+    } @empty {
+      <p class="sd-small sd-muted">No kennels bound yet.</p>
+    }
+
+    <h4 class="sd-label">Bind a kennel</h4>
+    <p class="sd-small sd-muted">You need the binding right of this project and edit rights on the kennel. A kennel has at most one full, read, feed-in or gemini binding across all projects.</p>
+    <div class="line">
+      <input class="sd-field" type="text" maxlength="64" autocomplete="off" placeholder="kennel id" aria-label="Kennel id" [value]="bindKennel()" (input)="bindKennel.set($any($event.target).value)" />
+      <select class="sd-field" aria-label="Binding kind" (change)="bindKind.set($any($event.target).value)">
+        @for (k of bindKinds; track k) { <option [value]="k" [selected]="bindKind() === k">{{ kindLabel(k) }}</option> }
+      </select>
+    </div>
+    @if (bindKind() === 'lauscher') {
+      <p class="sd-small sd-muted">Listener events (none ticked = all events):</p>
+      <div class="events">
+        @for (e of eventKinds; track e.value) {
+          <label class="sd-small"><input type="checkbox" [checked]="bindEvents().includes(e.value)" (change)="toggleEvent(e.value, $any($event.target).checked)" /> {{ e.label }}</label>
+        }
+      </div>
+    }
+    <div class="line"><button type="button" class="sd-btn" [disabled]="busy() || !bindKennel().trim()" (click)="bind()">Bind kennel</button></div>
+
+    @if (p.besitzer) {
+      <h4 class="sd-label">Delete project</h4>
+      <p class="sd-small sd-muted">Deletes the project data (nodes, events, bindings). Kennels and their versions stay.</p>
+      @if (!deleteOpen()) {
+        <div class="line"><button type="button" class="sd-btn sd-btn--danger" (click)="deleteOpen.set(true)">Delete project</button></div>
+      } @else {
+        <p class="sd-small">Type the exact title <strong>{{ p.titel }}</strong> to confirm.</p>
+        <div class="line">
+          <input class="sd-field" type="text" autocomplete="off" aria-label="Project title to confirm" [value]="deleteTitle()" (input)="deleteTitle.set($any($event.target).value)" />
+          <button type="button" class="sd-btn sd-btn--danger" [disabled]="busy() || !deleteReady()" (click)="remove()">Delete for good</button>
+          <button type="button" class="sd-btn" (click)="deleteOpen.set(false); deleteTitle.set('')">Cancel</button>
+        </div>
+      }
+    }
+  }
+</section>
