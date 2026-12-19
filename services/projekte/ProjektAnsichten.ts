@@ -1,7 +1,8 @@
 // ProjektAnsichten — die lesenden Ansichten eines Projekt-Laufs (SPEC 6). Liest ueber IProjektStore ausserhalb einer
 // Transaktion und baut GENAU die Datenformen, die das Paket `dogs-projekt` erwartet (`typen.ts`, Teil 2); den Text baut
 // das Paket. Zaehler, Pfade und Teilbaeume kommen aus der schlanken Sicht (eine Abfrage), nichts ist gespeichert. Jede
-// Zeile wird Feld fuer Feld gebaut — keine Nutzer-IDs ausser `nimmtVon` im Detail, keine Langtexte in Listen.
+// Zeile wird Feld fuer Feld gebaut — keine Nutzer-IDs (auch nicht die des Halters: das Detail sagt nur `genommen` und
+// `vonDir`), keine Langtexte in Listen.
 // Ob gelesen werden darf, entscheidet vorher ProjektRegeln.pruefeLesen (eine Lauscher-Bindung nur im Lauscher-Lauf).
 
 import type {
@@ -77,17 +78,28 @@ class ProjektBaum {
         return pfad;
     }
 
-    /** Teilbaum unter `nr` (null = ganzes Projekt) bis `tiefe`, in Baumordnung, ohne die Wurzel. */
+    /**
+     * Teilbaum unter `nr` (null = ganzes Projekt) bis `tiefe`, in Baumordnung (Tiefensuche, Kinder nach Nummer), ohne die
+     * Wurzel. Mit eigenem Stapel statt Rekursion — ein tiefer Zweig sprengt so keinen Aufrufstapel; jeder Knoten hoechstens
+     * einmal (Schutz gegen Zyklen, die es nicht geben darf).
+     */
     unter(nr: number | null, tiefe: number): ProjektKnotenSchlank[] {
         const aus: ProjektKnotenSchlank[] = [];
-        const gehe = (eltern: number | null, stufe: number): void => {
+        const gesehen = new Set<number>(nr === null ? [] : [nr]);
+        const stapel: { readonly k: ProjektKnotenSchlank; readonly stufe: number }[] = [];
+        const lege = (eltern: number | null, stufe: number): void => {
             if (stufe > tiefe) return;
-            for (const k of this.kinder(eltern)) {
-                aus.push(k);
-                gehe(k.nr, stufe + 1);
-            }
+            // Rueckwaerts auf den Stapel, damit das kleinste Kind zuerst herunterkommt.
+            const kinder = this.kinder(eltern);
+            for (let i = kinder.length - 1; i >= 0; i--) stapel.push({ k: kinder[i], stufe });
         };
-        gehe(nr, 1);
+        lege(nr, 1);
+        for (let oben = stapel.pop(); oben; oben = stapel.pop()) {
+            if (gesehen.has(oben.k.nr)) continue;
+            gesehen.add(oben.k.nr);
+            aus.push(oben.k);
+            lege(oben.k.nr, oben.stufe + 1);
+        }
         return aus;
     }
 
@@ -112,9 +124,11 @@ class ProjektBaum {
 }
 
 export class ProjektAnsichten {
+    /** @param betrachter Nutzer-ID des Lesenden (null/fehlt = anonym) — nur fuer `vonDir` im Detail, nie ausgegeben. */
     constructor(
         private readonly store: IProjektStore,
         private readonly kopf: Pick<ProjektKopfZeile, 'pid' | 'titel'>,
+        private readonly betrachter: string | null = null,
     ) {}
 
     /** Die Ansicht zu einer (bereinigten) Anfrage ohne `op`. */
@@ -227,7 +241,8 @@ export class ProjektAnsichten {
                     kurz: k.kurz,
                     freigabeVer: k.freigabeVer,
                     geprueftVer: k.geprueftVer,
-                    nimmtVon: k.nimmtVon,
+                    genommen: k.nimmtVon !== null,
+                    vonDir: !!this.betrachter && k.nimmtVon === this.betrachter,
                 },
                 text: voll.slice(start, ende),
                 textAb: start,

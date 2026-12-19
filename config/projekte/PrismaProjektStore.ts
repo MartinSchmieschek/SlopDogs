@@ -18,6 +18,7 @@ import { randomBytes } from 'crypto';
 import {
     EXKLUSIVE_ZUGANG_ARTEN,
     MAX_BINDUNGEN_JE_PROJEKT,
+    MAX_KNOTEN_JE_PROJEKT,
     MAX_LAUSCHER_JE_PROJEKT,
     type IProjektStore,
     type ProjektAbbruch,
@@ -221,17 +222,27 @@ export class PrismaProjektStore implements IProjektStore {
         pid: string,
         abfrage: { readonly knotenNrs?: readonly number[]; readonly vorNr?: number; readonly grenze: number; readonly mitText?: boolean },
     ): Promise<ProjektEreignisZeile[]> {
-        const zeilen = await this.prisma.projektEreignis.findMany({
-            where: {
-                pid,
-                ...(abfrage.knotenNrs ? { knotenNr: { in: [...abfrage.knotenNrs] } } : {}),
-                ...(abfrage.vorNr !== undefined ? { nr: { lt: abfrage.vorNr } } : {}),
-            },
-            select: abfrage.mitText ? { ...EREIGNIS_OHNE_TEXT, text: true } : EREIGNIS_OHNE_TEXT,
-            orderBy: { nr: 'desc' },
-            take: PrismaProjektStore.grenze(abfrage.grenze),
-        });
-        return zeilen.map(PrismaProjektStore.ereignisZeile);
+        const take = PrismaProjektStore.grenze(abfrage.grenze);
+        const lies = async (knotenNrs?: readonly number[]) =>
+            this.prisma.projektEreignis.findMany({
+                where: {
+                    pid,
+                    ...(knotenNrs ? { knotenNr: { in: [...knotenNrs] } } : {}),
+                    ...(abfrage.vorNr !== undefined ? { nr: { lt: abfrage.vorNr } } : {}),
+                },
+                select: abfrage.mitText ? { ...EREIGNIS_OHNE_TEXT, text: true } : EREIGNIS_OHNE_TEXT,
+                orderBy: { nr: 'desc' },
+                take,
+            });
+        if (!abfrage.knotenNrs) return (await lies()).map(PrismaProjektStore.ereignisZeile);
+        // Ein grosser Zweig sprengt die Parametergrenze: je Stueck die neuesten `take`, dann zusammen absteigend kappen —
+        // die neuesten `take` des Ganzen sind unter den neuesten `take` ihres Stuecks.
+        const zeilen: EreignisRoh[] = [];
+        for (const stueck of PrismaProjektStore.stuecke([...new Set(abfrage.knotenNrs)])) zeilen.push(...(await lies(stueck)));
+        return zeilen
+            .sort((a, b) => b.nr - a.nr)
+            .slice(0, take)
+            .map(PrismaProjektStore.ereignisZeile);
     }
 
     async ereignisseAb(pid: string, abNr: number, grenze: number): Promise<ProjektEreignisZeile[]> {
@@ -280,6 +291,9 @@ export class PrismaProjektStore implements IProjektStore {
                 }
 
                 const neu = plan.neu ?? [];
+                if (kopf.knotenNr + neu.length > MAX_KNOTEN_JE_PROJEKT) {
+                    throw new Rueckroll({ ok: false, fehler: 'ungueltig', abbruch: true, grund: 'zu_viele_knoten' } as const);
+                }
                 const knotenNrs = neu.map((_, i) => kopf.knotenNr + 1 + i);
                 const nr = (v: ProjektNrVerweis): number => PrismaProjektStore.aufloesen(v, knotenNrs);
                 if (neu.length > 0) {
@@ -543,6 +557,7 @@ export class PrismaProjektStore implements IProjektStore {
             knoten: (nrs, mitText = false) => PrismaProjektStore.knotenIn(tx, pid, nrs, mitText),
             kinder: (elternNr) => ohneText({ elternNr }),
             offeneKindFragen: (elternNr) => ohneText({ elternNr, art: 'frage', status: 'offen' }),
+            offeneEingaenge: () => tx.projektKnoten.count({ where: { pid, elternNr: null, art: 'eingang', status: 'neu' } }),
             vorfahren: async (nr) => {
                 const kette: ProjektKnotenZeile[] = [];
                 let [aktuell] = await PrismaProjektStore.knotenIn(tx, pid, [nr], false);

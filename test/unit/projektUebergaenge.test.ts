@@ -6,7 +6,10 @@
  * - alter ver → konflikt mit aktuell {knoten, ver, status}, nichts geschrieben; Aenderung nach Freigabe → pruefung;
  *   eigene Worker-Fragen ohne Rueckfall; uebernehmen mit freigabeVer != ver abgelehnt; fertig nur der Halter;
  * - Herkunft aus dem Aufrufer, nie aus der Anfrage; Nummern im Rueckgabewert = Nummern der Ablage;
- * - Ansichten in den Formen aus dogs-projekt typen.ts (Zaehler, Pfad, Ausschnitt, Fortsetzung).
+ * - Ansichten in den Formen aus dogs-projekt typen.ts (Zaehler, Pfad, Ausschnitt, Fortsetzung);
+ * - Bau an ver gebunden: Inhalt in in_arbeit/abnahme gesperrt, fertig erledigt/abnehmen nur bei freigabeVer == ver;
+ * - Grenzen: Tiefe 50, 200 offene Eingaenge, 2000 Knoten; tiefe Zweige und Zyklen in den Ansichten ohne Rekursion;
+ * - Detail ohne Nutzer-ID des Halters (`genommen`, `vonDir`).
  *
  * Eigene Datei store/prisma/test-unit-projekt-uebergaenge.db (ignoriert per store/prisma/*.db), je Lauf geloescht und per
  * `prisma db push --skip-generate` neu angelegt — Muster test/unit/projektStore.test.ts.
@@ -22,7 +25,13 @@ import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
 import type { ProjektKnotenZeile } from '../../config/projekte/IProjektStore';
-import { ProjektUebergaenge, type ProjektAufrufer } from '../../services/projekte/ProjektUebergaenge';
+import { MAX_KNOTEN_JE_PROJEKT } from '../../config/projekte/IProjektStore';
+import {
+    MAX_OFFENE_EINGAENGE_JE_PROJEKT,
+    MAX_TIEFE_KNOTEN,
+    ProjektUebergaenge,
+    type ProjektAufrufer,
+} from '../../services/projekte/ProjektUebergaenge';
 import { ProjektAnsichten } from '../../services/projekte/ProjektAnsichten';
 import type {
     ProjektDetailDaten,
@@ -459,26 +468,48 @@ test('Rueckfall gilt nur der naechsten Aufgaben-Vorfahrin; in_arbeit bleibt in_a
     assert.equal((await knoten(pid2, o2)).status, 'bereit');
 });
 
-test('in_arbeit: Inhalt aendert nur der Halter (ver+1, bleibt in_arbeit); zuruecksetzen je nach freigabeVer', async () => {
+/** Den Stand verfaelschen (gibt es ueber die Ops nicht mehr): `ver` der Aufgabe hochsetzen, freigabeVer bleibt. */
+async function verAbweichen(pid: string, nr: number): Promise<void> {
+    const r = await store.aendere(pid, async (leser) => {
+        const [k] = await leser.knoten([nr]);
+        return { wert: null, knoten: [{ nr, erwartet: { status: k.status, ver: k.ver }, setze: { ver: k.ver + 1 } }] };
+    });
+    assert.ok(r.ok);
+}
+
+test('in_arbeit: Inhalt gesperrt, auch fuer den Halter; Kinder erlaubt; zuruecksetzen je nach freigabeVer', async () => {
     const pid = await neuesProjekt();
     const nr = await bereiteAufgabe(pid);
     await ok(MENSCH, pid, { op: 'freigeben', knoten: nr, ver: 1 });
     await ok(WORKER, pid, { op: 'uebernehmen', knoten: nr, ver: 1 });
-    await nein(MENSCH, pid, { op: 'aendern', knoten: nr, ver: 1, text: 'x' }, 'keine_rechte', 'nicht_halter');
+    const vorher = await store.kopf(pid);
+    for (const feld of [{ titel: 'Anderer Titel' }, { kurz: 'anders' }, { text: 'Notiz des Workers' }]) {
+        const g = await nein(WORKER, pid, { op: 'aendern', knoten: nr, ver: 1, ...feld }, 'konflikt', 'gesperrt');
+        assert.deepEqual(g.aktuell, { knoten: nr, ver: 1, status: 'in_arbeit' });
+    }
+    await nein(MENSCH, pid, { op: 'aendern', knoten: nr, ver: 1, text: 'x' }, 'konflikt', 'gesperrt');
+    const nachher = await store.kopf(pid);
+    assert.deepEqual([nachher?.ereignisNr, nachher?.knotenNr], [vorher?.ereignisNr, vorher?.knotenNr]);
+    let k = await knoten(pid, nr);
+    assert.deepEqual([k.titel, k.text, k.ver, k.status], ['Aufgabe', 'Was zu tun ist', 1, 'in_arbeit']);
     await nein(MENSCH, pid, { op: 'verwerfen', knoten: nr, ver: 1 }, 'konflikt', 'status');
+    // Kinder darunter bleiben erlaubt (Notiz, Teilaufgabe), die Aufgabe bleibt in_arbeit, ver und Freigabe bleiben.
+    await ok(WORKER, pid, { op: 'anlegen', art: 'bereich', titel: 'Notiz', eltern: nr });
+    await ok(WORKER, pid, { op: 'anlegen', art: 'aufgabe', titel: 'Teil', eltern: nr });
+    k = await knoten(pid, nr);
+    assert.deepEqual([k.status, k.ver, k.freigabeVer], ['in_arbeit', 1, 1]);
 
-    // zuruecksetzen ohne Halter-Aenderung → freigegeben (freigabeVer == ver), Halter frei.
+    // zuruecksetzen ohne Abweichung → freigegeben (freigabeVer == ver), Halter frei.
     const z = await ok(MENSCH, pid, { op: 'zuruecksetzen', knoten: nr });
     assert.deepEqual([z.status, z.wartetAuf], ['freigegeben', 'worker']);
-    let k = await knoten(pid, nr);
+    k = await knoten(pid, nr);
     assert.deepEqual([k.nimmtVon, k.nimmtSeit, k.freigabeVer], [null, null, 1]);
     const [rf] = await store.ereignisse(pid, { grenze: 1 });
     assert.deepEqual([rf.art, rf.statusVon, rf.statusNach], ['rueckfall', 'in_arbeit', 'freigegeben']);
 
-    // Halter aendert → ver 2; zuruecksetzen → pruefung.
+    // Abweichung erzwungen (ver 2, freigabeVer 1): zuruecksetzen → pruefung, die Freigabe verfaellt.
     await ok(WORKER, pid, { op: 'uebernehmen', knoten: nr, ver: 1 });
-    const h = await ok(WORKER, pid, { op: 'aendern', knoten: nr, ver: 1, text: 'Notiz des Workers' });
-    assert.deepEqual([h.status, h.ver], ['in_arbeit', 2]);
+    await verAbweichen(pid, nr);
     const z2 = await ok(MENSCH, pid, { op: 'zuruecksetzen', knoten: nr });
     assert.deepEqual([z2.status, z2.wartetAuf], ['pruefung', 'worker']);
     k = await knoten(pid, nr);
@@ -599,7 +630,36 @@ test('fertig fragen: Fragen als Kinder, rueckfrage, Halter frei, kein Rueckfall'
     assert.deepEqual(neu, [`${nr}:geprueft_fragen`, `${f.angelegt![0]}:angelegt`, `${f.angelegt![1]}:angelegt`]);
 });
 
-test('Rueckfall aus abnahme: Kind angelegt oder Aufgabe geaendert → pruefung', async () => {
+test('fertig erledigt und abnehmen nur bei freigabeVer == ver (zweite Sperre); normaler Ablauf laesst ver stehen', async () => {
+    const pid = await neuesProjekt();
+    const nr = await bereiteAufgabe(pid);
+    await ok(MENSCH, pid, { op: 'freigeben', knoten: nr, ver: 1 });
+    await ok(WORKER, pid, { op: 'uebernehmen', knoten: nr, ver: 1 });
+    assert.deepEqual([(await knoten(pid, nr)).ver, (await knoten(pid, nr)).freigabeVer], [1, 1]);
+    await verAbweichen(pid, nr);
+    // Mit der aktuellen ver (2): nicht `ver`, sondern die Freigabe ist veraltet.
+    const f = await nein(WORKER, pid, { op: 'fertig', knoten: nr, ver: 2, ergebnis: 'erledigt' }, 'konflikt', 'freigabe_veraltet');
+    assert.deepEqual(f.aktuell, { knoten: nr, ver: 2, status: 'in_arbeit' });
+    assert.equal((await knoten(pid, nr)).status, 'in_arbeit');
+    // fertig fragen bleibt moeglich (geht zurueck zum Menschen, baut nichts ab).
+    await ok(WORKER, pid, { op: 'fertig', knoten: nr, ver: 2, ergebnis: 'fragen', fragen: [{ titel: 'Welche Version?' }] });
+
+    // abnehmen: Abweichung in abnahme erzwungen → konflikt, Aufgabe bleibt in abnahme.
+    const pid2 = await neuesProjekt();
+    const nr2 = await bereiteAufgabe(pid2);
+    await ok(MENSCH, pid2, { op: 'freigeben', knoten: nr2, ver: 1 });
+    await ok(WORKER, pid2, { op: 'uebernehmen', knoten: nr2, ver: 1 });
+    await ok(WORKER, pid2, { op: 'fertig', knoten: nr2, ver: 1, ergebnis: 'erledigt' });
+    assert.deepEqual([(await knoten(pid2, nr2)).ver, (await knoten(pid2, nr2)).freigabeVer], [1, 1]);
+    await verAbweichen(pid2, nr2);
+    const a = await nein(MENSCH, pid2, { op: 'abnehmen', knoten: nr2, ver: 2 }, 'konflikt', 'freigabe_veraltet');
+    assert.deepEqual(a.aktuell, { knoten: nr2, ver: 2, status: 'abnahme' });
+    assert.equal((await knoten(pid2, nr2)).status, 'abnahme');
+    // Zurueckweisen geht trotzdem (fuehrt zurueck in den Kreislauf).
+    await ok(MENSCH, pid2, { op: 'zurueckweisen', knoten: nr2, ver: 2, kurz: 'nicht die freigegebene Fassung' });
+});
+
+test('Rueckfall aus abnahme: Kind angelegt → pruefung; Inhalt der Aufgabe in abnahme gesperrt', async () => {
     const pid = await neuesProjekt();
     const nr = await bereiteAufgabe(pid);
     await ok(MENSCH, pid, { op: 'freigeben', knoten: nr, ver: 1 });
@@ -614,9 +674,12 @@ test('Rueckfall aus abnahme: Kind angelegt oder Aufgabe geaendert → pruefung',
     await ok(MENSCH, pid2, { op: 'freigeben', knoten: nr2, ver: 1 });
     await ok(WORKER, pid2, { op: 'uebernehmen', knoten: nr2, ver: 1 });
     await ok(WORKER, pid2, { op: 'fertig', knoten: nr2, ver: 1, ergebnis: 'erledigt' });
-    const d = await ok(MENSCH, pid2, { op: 'aendern', knoten: nr2, ver: 1, text: 'anders' });
+    const g = await nein(MENSCH, pid2, { op: 'aendern', knoten: nr2, ver: 1, text: 'anders' }, 'konflikt', 'gesperrt');
+    assert.deepEqual(g.aktuell, { knoten: nr2, ver: 1, status: 'abnahme' });
     k = await knoten(pid2, nr2);
-    assert.deepEqual([d.status, k.status, k.wartetAuf, k.ver], ['pruefung', 'pruefung', 'worker', 2]);
+    assert.deepEqual([k.status, k.wartetAuf, k.ver, k.text], ['abnahme', 'mensch', 1, 'Was zu tun ist']);
+    // Der freigegebene Stand wird abgenommen.
+    assert.equal((await ok(MENSCH, pid2, { op: 'abnehmen', knoten: nr2, ver: 1 })).status, 'erledigt');
 });
 
 test('verwerfen: Eingang in neu ja; schon verworfene Aufgabe → konflikt', async () => {
@@ -729,14 +792,15 @@ test('Ansichten: Ueberblick mit Zaehlern, wartet mit Pfad, Teilbaum, Detail mit 
     assert.deepEqual(Object.keys(d.knoten).sort(), [
         'art',
         'freigabeVer',
+        'genommen',
         'geprueftVer',
         'kurz',
-        'nimmtVon',
         'nr',
         'pfad',
         'status',
         'titel',
         'ver',
+        'vonDir',
         'wartetAuf',
     ]);
     assert.deepEqual([d.text.length, d.textAb, d.textGesamt, d.fortsetzung], [3000, 0, 7000, 3000]);
@@ -792,4 +856,176 @@ test('Ansichten: Listen hoechstens 30 Zeilen, `weitere` zaehlt den Rest; verlauf
     const v = ((await ansichten.zeige({ ansicht: 'verlauf', n: 500 })) as { daten: ProjektVerlaufDaten }).daten;
     assert.equal(v.ereignisse.length, 50);
     assert.notEqual(v.fortsetzung, null);
+});
+
+/** Eine Kette von Bereichen direkt einspielen: K(ab) oben, jeder weitere unter dem vorigen. Liefert die Nummern. */
+async function saeeKette(pid: string, laenge: number, eltern: number | null = null): Promise<number[]> {
+    const kopf = (await store.kopf(pid))!;
+    const nrs = Array.from({ length: laenge }, (_, i) => kopf.knotenNr + 1 + i);
+    await prisma.projektKnoten.createMany({
+        data: nrs.map((nr, i) => ({
+            pid,
+            nr,
+            elternNr: i === 0 ? eltern : nrs[i - 1],
+            art: 'bereich',
+            titel: `T${nr}`,
+            kurz: '',
+            text: '',
+            status: 'offen',
+            wartetAuf: '',
+            vonArt: 'agent',
+            von: 'u1',
+            angelegtAm: BigInt(uhr),
+            geaendertAm: BigInt(uhr),
+        })),
+    });
+    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + laenge } });
+    return nrs;
+}
+
+test('Tiefe: unter einem Knoten der Tiefe 50 wird nichts angelegt (zu_tief), unter 49 schon; auch eingang_uebernehmen', async () => {
+    assert.equal(MAX_TIEFE_KNOTEN, 50);
+    const pid = await neuesProjekt();
+    const kette = await saeeKette(pid, MAX_TIEFE_KNOTEN); // Tiefen 1..50
+    const vorher = await store.kopf(pid);
+    await nein(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'zu tief', eltern: kette[49] }, 'ungueltig', 'zu_tief');
+    const e = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'Hinweis' });
+    await nein(
+        MENSCH,
+        pid,
+        { op: 'eingang_uebernehmen', knoten: e.knoten, ver: 1, als: 'frage', eltern: kette[49] },
+        'ungueltig',
+        'zu_tief',
+    );
+    assert.equal((await store.kopf(pid))!.knotenNr, vorher!.knotenNr + 1); // nur der Eingang
+    // Tiefe 49: der neue Knoten landet auf Tiefe 50.
+    const neu = await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'gerade noch', eltern: kette[48] });
+    assert.equal((await knoten(pid, neu.knoten)).elternNr, kette[48]);
+    await nein(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'darunter', eltern: neu.knoten }, 'ungueltig', 'zu_tief');
+    await ok(MENSCH, pid, { op: 'eingang_uebernehmen', knoten: e.knoten, ver: 1, als: 'frage', eltern: kette[48] });
+    // Oberste Ebene (Tiefe 1) als Eltern: selbstverstaendlich.
+    await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: 'flach', eltern: kette[0] });
+});
+
+test('Eingaenge: hoechstens 200 offene je Projekt; uebernommene und verworfene zaehlen nicht', async () => {
+    assert.equal(MAX_OFFENE_EINGAENGE_JE_PROJEKT, 200);
+    const pid = await neuesProjekt();
+    const kopf = (await store.kopf(pid))!;
+    await prisma.projektKnoten.createMany({
+        data: Array.from({ length: MAX_OFFENE_EINGAENGE_JE_PROJEKT - 1 }, (_, i) => ({
+            pid,
+            nr: kopf.knotenNr + 1 + i,
+            elternNr: null,
+            art: 'eingang',
+            titel: `E${i}`,
+            kurz: '',
+            text: '',
+            status: 'neu',
+            wartetAuf: 'mensch',
+            vonArt: 'eingang',
+            von: '',
+            angelegtAm: BigInt(uhr),
+            geaendertAm: BigInt(uhr),
+        })),
+    });
+    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + MAX_OFFENE_EINGAENGE_JE_PROJEKT - 1 } });
+    const letzter = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'der 200.' });
+    const vorher = await store.kopf(pid);
+    await nein(EINGANG, pid, { op: 'einwerfen', titel: 'der 201.' }, 'ungueltig', 'zu_viele_eingaenge');
+    const nachher = await store.kopf(pid);
+    assert.deepEqual([nachher?.knotenNr, nachher?.ereignisNr], [vorher?.knotenNr, vorher?.ereignisNr]);
+    // Einen verwerfen, einen uebernehmen: wieder Platz fuer zwei.
+    await ok(MENSCH, pid, { op: 'verwerfen', knoten: letzter.knoten, ver: 1 });
+    await ok(MENSCH, pid, { op: 'eingang_uebernehmen', knoten: kopf.knotenNr + 1, ver: 1, als: 'frage' });
+    await ok(EINGANG, pid, { op: 'einwerfen', titel: 'wieder' });
+    await ok(EINGANG, pid, { op: 'einwerfen', titel: 'und noch einer' });
+    await nein(EINGANG, pid, { op: 'einwerfen', titel: 'zu viel' }, 'ungueltig', 'zu_viele_eingaenge');
+});
+
+test('Knoten je Projekt: anlegen und einwerfen ueber MAX_KNOTEN_JE_PROJEKT → ungueltig zu_viele_knoten', async () => {
+    const pid = await neuesProjekt();
+    await saeeKette(pid, 1);
+    const kopf = (await store.kopf(pid))!;
+    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: MAX_KNOTEN_JE_PROJEKT - 1 } });
+    // Die Nummern 2..1999 gibt es nicht als Zeilen — die Grenze rechnet mit dem Zaehler des Kopfes (= Anzahl der Knoten).
+    assert.equal(kopf.knotenNr, 1);
+    await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'der 2000.' });
+    await nein(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'der 2001.' }, 'ungueltig', 'zu_viele_knoten');
+    await nein(EINGANG, pid, { op: 'einwerfen', titel: 'Hinweis' }, 'ungueltig', 'zu_viele_knoten');
+    // Aendern ohne neue Knoten geht weiter.
+    await ok(MENSCH, pid, { op: 'aendern', knoten: 1, ver: 1, kurz: 'noch moeglich' });
+});
+
+test('Ansichten: tiefer Zweig ohne Rekursion (Teilbaum, Zaehler, Verlauf ueber mehr als 500 Knoten), Zyklus endet', async () => {
+    const pid = await neuesProjekt();
+    const kette = await saeeKette(pid, 1800);
+    // Je Knoten ein Ereignis, dazu eines am Projekt selbst (gehoert nicht zum Zweig).
+    await prisma.projektEreignis.createMany({
+        data: [
+            ...kette.map((nr) => ({ pid, nr, knotenNr: nr, art: 'angelegt', vonArt: 'agent', von: 'u1', am: BigInt(uhr), kurz: `E${nr}` })),
+            { pid, nr: kette.length + 1, knotenNr: 0, art: 'einstellung', vonArt: 'nutzer', von: 'u1', am: BigInt(uhr), kurz: 'x' },
+        ],
+    });
+    await prisma.projektKopf.update({ where: { pid }, data: { ereignisNr: kette.length + 1 } });
+    const ansichten = new ProjektAnsichten(store, (await store.kopf(pid))!);
+
+    const ue = liste(await ansichten.zeige({ ansicht: 'ueberblick' }));
+    assert.equal(ue.zeilen[0].zaehler?.offen, 1800);
+    const tb = liste(await ansichten.zeige({ ansicht: 'knoten', knoten: kette[0], tiefe: 10 }));
+    assert.deepEqual(
+        tb.zeilen.map((z) => z.nr),
+        kette.slice(1, 11),
+    );
+    // Verlauf des ganzen Zweigs, Seite fuer Seite: alle 1800, absteigend, ohne das Projekt-Ereignis.
+    const gesehen: number[] = [];
+    let vor: number | undefined;
+    for (let seiten = 0; seiten < 100; seiten++) {
+        const v = (
+            (await ansichten.zeige({ ansicht: 'verlauf', knoten: kette[0], n: 50, ...(vor ? { vor } : {}) })) as {
+                daten: ProjektVerlaufDaten;
+            }
+        ).daten;
+        gesehen.push(...v.ereignisse.map((e) => e.nr));
+        if (v.fortsetzung === null) break;
+        vor = v.fortsetzung;
+    }
+    assert.deepEqual(gesehen, [...kette].reverse());
+
+    // Ein Zyklus (darf es nicht geben, die Ablage prueft es nicht): Ansichten enden trotzdem.
+    const pid2 = await neuesProjekt();
+    const [a, b] = await saeeKette(pid2, 2);
+    await prisma.projektKnoten.update({ where: { pid_nr: { pid: pid2, nr: a } }, data: { elternNr: b } });
+    const zyklus = new ProjektAnsichten(store, (await store.kopf(pid2))!);
+    const vz = await zyklus.zeige({ ansicht: 'verlauf', knoten: a });
+    assert.ok(vz.ok);
+    const tz = liste(await zyklus.zeige({ ansicht: 'knoten', knoten: a, tiefe: 10 }));
+    assert.deepEqual(
+        tz.zeilen.map((z) => z.nr),
+        [b],
+    );
+});
+
+test('Detail: keine Nutzer-ID des Halters — nur genommen und vonDir fuer den Betrachter', async () => {
+    const pid = await neuesProjekt();
+    const halter: ProjektAufrufer = { nutzerId: 'halter-geheim-42', vonArt: 'agent' };
+    const nr = await bereiteAufgabe(pid);
+    const kopf = (await store.kopf(pid))!;
+    const detail = async (betrachter?: string | null): Promise<ProjektDetailDaten> => {
+        const r = await new ProjektAnsichten(store, kopf, betrachter).zeige({ ansicht: 'detail', knoten: nr });
+        assert.ok(r.ok);
+        return (r as { daten: ProjektDetailDaten }).daten;
+    };
+    let d = await detail('halter-geheim-42');
+    assert.deepEqual([d.knoten.genommen, d.knoten.vonDir], [false, false]);
+
+    await ok(MENSCH, pid, { op: 'freigeben', knoten: nr, ver: 1 });
+    await ok(halter, pid, { op: 'uebernehmen', knoten: nr, ver: 1 });
+    d = await detail('halter-geheim-42');
+    assert.deepEqual([d.knoten.genommen, d.knoten.vonDir], [true, true]);
+    for (const anderer of ['u1', null, undefined, '']) {
+        d = await detail(anderer);
+        assert.deepEqual([d.knoten.genommen, d.knoten.vonDir], [true, false], String(anderer));
+        assert.ok(!JSON.stringify(d).includes('halter-geheim-42'));
+    }
+    assert.ok(!('nimmtVon' in d.knoten));
 });

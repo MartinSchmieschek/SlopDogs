@@ -4,7 +4,9 @@
  *   und geaendertAm unveraendert), fehlender Kopf → nicht_gefunden, Verweise auf neue Knoten, Leser im tx;
  * - binde: eine Bindung voll/lesen/eingang/gemini je Kennel, Lauscher fuer mehrere Projekte, Grenzen 20/5, vorhanden;
  * - Lauscher-Merker: beanspruche zweimal → nur der erste; zwei Clients parallel → genau einer; faellig, gemeldet, fehlgeschlagen;
- * - loesche(pid) leert die vier Tabellen nur fuer diese pid; Geburtsstempel; Projekt ohne Bindung bleibt beim Besitzer.
+ * - loesche(pid) leert die vier Tabellen nur fuer diese pid; Geburtsstempel; Projekt ohne Bindung bleibt beim Besitzer;
+ * - Grenzen: hoechstens MAX_KNOTEN_JE_PROJEKT Knoten (Abbruch, nichts geschrieben); offene Eingaenge zaehlen im tx;
+ *   ereignisse mit mehr als 500 knotenNrs (Stuecke) liefert die neuesten in richtiger Ordnung, auch mit Fortsetzung.
  *
  * Die Datei store/prisma/test-unit-projekte.db wird je Lauf geloescht und per `prisma db push --skip-generate` neu angelegt
  * (der generierte Client in node_modules bleibt unberuehrt). Absoluter Pfad fuer Push und Client: relative SQLite-URLs
@@ -24,7 +26,12 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
-import type { ProjektAenderung, ProjektKnotenNeu, ProjektZugangArt } from '../../config/projekte/IProjektStore';
+import {
+    MAX_KNOTEN_JE_PROJEKT,
+    type ProjektAenderung,
+    type ProjektKnotenNeu,
+    type ProjektZugangArt,
+} from '../../config/projekte/IProjektStore';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projekte.db');
@@ -452,4 +459,108 @@ test('Kopf: anlegen, vorhanden, aendereKopf mit Ereignis, Projekt ohne Bindung b
         (await store.koepfe([pid, 'gibtesnicht0'])).map((k) => k.pid),
         [pid],
     );
+});
+
+/** Knoten direkt einspielen (ohne 2000 Transaktionen) und den Zaehler des Kopfes nachziehen. */
+async function saeeKnoten(pid: string, anzahl: number, art = 'bereich', status = 'offen'): Promise<void> {
+    const kopf = (await store.kopf(pid))!;
+    const ab = kopf.knotenNr + 1;
+    await prisma.projektKnoten.createMany({
+        data: Array.from({ length: anzahl }, (_, i) => ({
+            pid,
+            nr: ab + i,
+            elternNr: null,
+            art,
+            titel: `K${ab + i}`,
+            kurz: '',
+            text: '',
+            status,
+            wartetAuf: art === 'eingang' && status === 'neu' ? 'mensch' : '',
+            vonArt: 'agent',
+            von: 'u1',
+            angelegtAm: BigInt(uhr),
+            geaendertAm: BigInt(uhr),
+        })),
+    });
+    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
+}
+
+test('aendere: hoechstens MAX_KNOTEN_JE_PROJEKT Knoten — darueber Abbruch zu_viele_knoten, nichts geschrieben', async () => {
+    assert.equal(MAX_KNOTEN_JE_PROJEKT, 2000);
+    const pid = await neuesProjekt();
+    await saeeKnoten(pid, MAX_KNOTEN_JE_PROJEKT - 2);
+    const plan = (n: number) => async (): Promise<ProjektAenderung<string>> => ({
+        wert: 'ok',
+        neu: Array.from({ length: n }, (_, i) => aufgabe(`neu ${i}`)),
+        ereignisse: [{ knotenNr: { neu: 0 }, art: 'angelegt', vonArt: 'agent', von: 'u1', kurz: 'x' }],
+    });
+    // Zwei auf einmal ueber die Grenze: nichts.
+    const vorher = (await store.kopf(pid))!;
+    const r = await store.aendere(pid, plan(3));
+    assert.deepEqual(r, { ok: false, fehler: 'ungueltig', abbruch: true, grund: 'zu_viele_knoten' });
+    const nachher = (await store.kopf(pid))!;
+    assert.deepEqual([nachher.knotenNr, nachher.ereignisNr], [vorher.knotenNr, vorher.ereignisNr]);
+    assert.equal(await prisma.projektKnoten.count({ where: { pid } }), MAX_KNOTEN_JE_PROJEKT - 2);
+    // Genau bis zur Grenze: ja; danach nichts mehr, auch kein einzelner.
+    assert.ok((await store.aendere(pid, plan(2))).ok);
+    assert.equal(await prisma.projektKnoten.count({ where: { pid } }), MAX_KNOTEN_JE_PROJEKT);
+    const r2 = await store.aendere(pid, plan(1));
+    assert.equal(r2.ok, false);
+    assert.equal(!r2.ok && 'grund' in r2 ? r2.grund : null, 'zu_viele_knoten');
+    // Aenderungen ohne neue Knoten gehen weiter.
+    assert.ok(
+        (
+            await store.aendere(pid, async () => ({
+                wert: 'x',
+                ereignisse: [{ knotenNr: 1, art: 'geaendert', vonArt: 'agent', von: 'u1', kurz: 'k' }],
+            }))
+        ).ok,
+    );
+});
+
+test('Leser im tx: offeneEingaenge zaehlt nur Eingaenge in neu', async () => {
+    const pid = await neuesProjekt();
+    await saeeKnoten(pid, 3, 'eingang', 'neu');
+    await saeeKnoten(pid, 2, 'eingang', 'uebernommen');
+    await saeeKnoten(pid, 1, 'eingang', 'verworfen');
+    await saeeKnoten(pid, 4, 'bereich', 'offen');
+    const r = await store.aendere(pid, async (leser) => ({ wert: await leser.offeneEingaenge() }));
+    assert.ok(r.ok);
+    assert.equal(r.ok ? r.wert : -1, 3);
+});
+
+test('ereignisse: mehr als 500 knotenNrs in Stuecken — die neuesten, absteigend, mit Fortsetzung', async () => {
+    const pid = await neuesProjekt();
+    // 1200 Ereignisse an 1200 Knoten-Nummern, dazu 300 an Knoten ausserhalb der Auswahl (verzahnt).
+    const daten: { pid: string; nr: number; knotenNr: number; art: string; vonArt: string; von: string; am: bigint; kurz: string }[] = [];
+    for (let nr = 1; nr <= 1500; nr++) {
+        const knotenNr = nr % 5 === 0 ? 5000 + nr : nr;
+        daten.push({ pid, nr, knotenNr, art: 'angelegt', vonArt: 'agent', von: 'u1', am: BigInt(uhr), kurz: `E${nr}` });
+    }
+    await prisma.projektEreignis.createMany({ data: daten });
+    await prisma.projektKopf.update({ where: { pid }, data: { ereignisNr: 1500 } });
+    const auswahl = Array.from({ length: 1500 }, (_, i) => i + 1); // 1200 davon haben Ereignisse
+    const erwartet = daten
+        .filter((e) => e.knotenNr <= 1500)
+        .map((e) => e.nr)
+        .reverse();
+
+    const erste = await store.ereignisse(pid, { knotenNrs: auswahl, grenze: 50 });
+    assert.deepEqual(
+        erste.map((e) => e.nr),
+        erwartet.slice(0, 50),
+    );
+    // Seite fuer Seite ueber `vorNr` bis zum Ende — keine Luecke, keine Doppelung.
+    const gesehen: number[] = [];
+    let vor: number | undefined;
+    for (;;) {
+        const seite = await store.ereignisse(pid, { knotenNrs: auswahl, grenze: 200, ...(vor !== undefined ? { vorNr: vor } : {}) });
+        if (seite.length === 0) break;
+        gesehen.push(...seite.map((e) => e.nr));
+        vor = seite[seite.length - 1].nr;
+    }
+    assert.deepEqual(gesehen, erwartet);
+    // Leere Auswahl = keine Ereignisse; ohne Auswahl = alle.
+    assert.deepEqual(await store.ereignisse(pid, { knotenNrs: [], grenze: 10 }), []);
+    assert.equal((await store.ereignisse(pid, { grenze: 10 }))[0].nr, 1500);
 });

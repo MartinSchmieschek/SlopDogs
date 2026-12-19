@@ -6,6 +6,12 @@
 //
 // Regeln, die hier wohnen:
 // - `ver` steigt nur bei Inhaltsaenderung (aendern); Statuswechsel lassen `ver` stehen — sonst stimmte freigabeVer nie.
+// - Gebaut wird, was freigegeben wurde: in `in_arbeit` und `abnahme` ist der Inhalt der Aufgabe gesperrt (aendern →
+//   `konflikt`/`gesperrt`; Kinder darunter bleiben erlaubt), und `fertig erledigt` wie `abnehmen` verlangen zusaetzlich
+//   freigabeVer == ver (sonst `konflikt`/`freigabe_veraltet`).
+// - Grenzen: hoechstens MAX_TIEFE_KNOTEN Ebenen (anlegen/uebernehmen unter einem Knoten dieser Tiefe → `ungueltig`/
+//   `zu_tief`), hoechstens MAX_OFFENE_EINGAENGE_JE_PROJEKT Eingaenge in `neu` (einwerfen → `ungueltig`/
+//   `zu_viele_eingaenge`); die Knotenzahl je Projekt prueft die Ablage (`ungueltig`/`zu_viele_knoten`).
 // - Rueckfall (2.6): jede Aenderung im Zweig (anlegen darunter, aendern, antworten, verwerfen, erledigen, Eingang
 //   darunter uebernehmen) setzt die naechste Aufgaben-Vorfahrin in rueckfrage/bereit/freigegeben/abnahme zurueck auf
 //   pruefung (wartet worker), die Freigabe verfaellt; bei `aendern` einer Aufgabe auch sie selbst. Nur die naechste
@@ -50,8 +56,15 @@ const GRENZE_KENNUNG = 100;
 const GRENZE_FRAGEN = 10;
 const GRENZE_VERSIONEN = 10;
 
+/** Hoechstens so viele Ebenen: ein Knoten der obersten Ebene hat Tiefe 1, unter Tiefe 50 wird nichts mehr angelegt. */
+export const MAX_TIEFE_KNOTEN = 50;
+/** Hoechstens so viele Eingaenge in `neu` je Projekt — danach nimmt `einwerfen` nichts mehr an. */
+export const MAX_OFFENE_EINGAENGE_JE_PROJEKT = 200;
+
 /** Aufgaben in diesen Status fallen bei einer Aenderung im Zweig zurueck auf pruefung. */
 const RUECKFALL_STATUS: ReadonlySet<string> = new Set(['rueckfrage', 'bereit', 'freigegeben', 'abnahme']);
+/** Aufgabe wird gebaut oder abgenommen: ihr Inhalt ist gesperrt (gebaut wird die freigegebene Version). */
+const INHALT_GESPERRT: ReadonlySet<string> = new Set(['in_arbeit', 'abnahme']);
 /** Abgeschlossen: Inhalt aendern geht nicht mehr. */
 const ABGESCHLOSSEN: ReadonlySet<string> = new Set(['erledigt', 'verworfen', 'uebernommen']);
 /** Von wo aus `verwerfen` je Art geht. */
@@ -222,7 +235,7 @@ export class ProjektUebergaenge {
             case 'anlegen':
                 return this.anlegen(p, f, leser);
             case 'einwerfen':
-                return this.einwerfen(p, f);
+                return this.einwerfen(p, f, leser);
             case 'aendern':
                 return this.aendern(p, f, leser);
             case 'eingang_uebernehmen':
@@ -241,7 +254,8 @@ export class ProjektUebergaenge {
     }
 
     private async anlegen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
-        const eltern = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
+        const ort = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
+        const eltern = ort?.knoten ?? null;
         const art = f.art!;
         const status = art === 'aufgabe' ? 'entwurf' : 'offen';
         const wartetAuf: ProjektWartetAuf = art === 'frage' ? 'mensch' : '';
@@ -262,11 +276,15 @@ export class ProjektUebergaenge {
             kurz: kappe(f.titel!, GRENZE_KURZ),
             wartetAuf,
         });
-        if (eltern) await ProjektUebergaenge.rueckfall(p, leser, eltern, true);
+        if (ort) await ProjektUebergaenge.rueckfall(p, leser, ort.knoten, true, ort.vorfahren);
         return p.fertig({ ansicht: 'schreiben', op: 'anlegen', knoten: neu.nr, ver: 1, status, wartetAuf, ereignis });
     }
 
-    private einwerfen(p: Planung, f: Felder): ProjektAenderung<ProjektSchreibDaten> {
+    private async einwerfen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
+        // Gezaehlt unter der Kopfsperre: zwei Einwuerfe zugleich koennen die Grenze nicht gemeinsam ueberschreiten.
+        if ((await leser.offeneEingaenge()) >= MAX_OFFENE_EINGAENGE_JE_PROJEKT) {
+            throw new Abgelehnt(abbruch('ungueltig', 'zu_viele_eingaenge'));
+        }
         const neu = p.knoten({
             elternNr: null,
             art: 'eingang',
@@ -290,7 +308,8 @@ export class ProjektUebergaenge {
     private async aendern(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.knoten(leser, f.knoten!, f.ver);
         if (ABGESCHLOSSEN.has(k.status)) throw new Abgelehnt(abbruch('konflikt', 'status', k));
-        if (k.status === 'in_arbeit') this.pruefeHalter(k);
+        // Auch der Halter nicht: sonst baute er eine Version, die niemand freigegeben hat.
+        if (k.art === 'aufgabe' && INHALT_GESPERRT.has(k.status)) throw new Abgelehnt(abbruch('konflikt', 'gesperrt', k));
         const ver = k.ver + 1;
         const faellt = k.art === 'aufgabe' && RUECKFALL_STATUS.has(k.status);
         const status = faellt ? 'pruefung' : k.status;
@@ -329,7 +348,8 @@ export class ProjektUebergaenge {
         if (!e) throw new Abgelehnt(abbruch('nicht_gefunden', 'knoten'));
         if (e.art !== 'eingang') throw new Abgelehnt(abbruch('ungueltig', `art_${e.art}`));
         ProjektUebergaenge.pruefeStand(e, f.ver, 'neu');
-        const eltern = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
+        const ort = f.eltern === undefined ? null : await ProjektUebergaenge.eltern(leser, f.eltern);
+        const eltern = ort?.knoten ?? null;
         const als = f.als!;
         const status = als === 'aufgabe' ? 'entwurf' : 'offen';
         const wartetAuf: ProjektWartetAuf = als === 'frage' ? 'mensch' : '';
@@ -360,7 +380,7 @@ export class ProjektUebergaenge {
             kurz: `als K${neu.nr}`,
             wartetAuf: '',
         });
-        if (eltern) await ProjektUebergaenge.rueckfall(p, leser, eltern, true);
+        if (ort) await ProjektUebergaenge.rueckfall(p, leser, ort.knoten, true, ort.vorfahren);
         return p.fertig({ ansicht: 'schreiben', op: 'eingang_uebernehmen', knoten: neu.nr, ver: 1, status, wartetAuf, ereignis });
     }
 
@@ -403,6 +423,7 @@ export class ProjektUebergaenge {
         const losgelassen = { nimmtVon: null, nimmtSeit: null };
         if (f.ergebnis === 'erledigt') {
             if (f.fragen.length > 0) throw new Abgelehnt(abbruch('ungueltig', 'fragen_bei_erledigt'));
+            ProjektUebergaenge.pruefeFreigabe(k);
             p.aendere(k, { status: 'abnahme', wartetAuf: 'mensch', ...losgelassen });
             const ereignis = p.ereignis({
                 knotenNr: k.nr,
@@ -604,10 +625,16 @@ export class ProjektUebergaenge {
                 };
             case 'abnehmen':
                 brauche(['aufgabe'], ['abnahme']);
+                ProjektUebergaenge.pruefeFreigabe(k);
                 return { nach: 'erledigt', wartetAuf: '', ereignis: 'abgenommen', rueckfall: false, kurz: f.kurz };
             default:
                 throw new Abgelehnt(abbruch('ungueltig', 'op'));
         }
+    }
+
+    /** Gebaut und abgenommen wird nur die freigegebene Version (zweite Sperre neben INHALT_GESPERRT). */
+    private static pruefeFreigabe(k: ProjektKnotenZeile): void {
+        if (k.freigabeVer !== k.ver) throw new Abgelehnt(abbruch('konflikt', 'freigabe_veraltet', k));
     }
 
     /** In `in_arbeit` handelt nur der Halter (anonym nie). */
@@ -639,21 +666,36 @@ export class ProjektUebergaenge {
         if (k.status !== status) throw new Abgelehnt(abbruch('konflikt', 'status', k));
     }
 
-    /** Der Elternknoten eines neuen Knotens: muss es geben, ein Eingang hat keine Kinder. */
-    private static async eltern(leser: ProjektTxLeser, nr: number): Promise<ProjektKnotenZeile> {
+    /**
+     * Der Elternknoten eines neuen Knotens samt Vorfahren (fuer Tiefe und Rueckfall): muss es geben, ein Eingang hat keine
+     * Kinder, und seine Tiefe (oberste Ebene = 1) muss unter MAX_TIEFE_KNOTEN liegen.
+     */
+    private static async eltern(
+        leser: ProjektTxLeser,
+        nr: number,
+    ): Promise<{ readonly knoten: ProjektKnotenZeile; readonly vorfahren: readonly ProjektKnotenZeile[] }> {
         const [k] = await leser.knoten([nr]);
         if (!k) throw new Abgelehnt(abbruch('nicht_gefunden', 'eltern'));
         if (k.art === 'eingang') throw new Abgelehnt(abbruch('ungueltig', 'eltern_eingang'));
-        return k;
+        const vorfahren = k.elternNr === null ? [] : await leser.vorfahren(k.nr);
+        if (vorfahren.length + 1 >= MAX_TIEFE_KNOTEN) throw new Abgelehnt(abbruch('ungueltig', 'zu_tief'));
+        return { knoten: k, vorfahren };
     }
 
     /**
      * Rueckfall der naechsten Aufgaben-Vorfahrin: `ab` selbst (mitSelbst) oder ihre Vorfahren, die erste Aufgabe zaehlt.
-     * Steht sie in rueckfrage/bereit/freigegeben/abnahme → pruefung, wartet worker, Freigabe verfaellt.
+     * Steht sie in rueckfrage/bereit/freigegeben/abnahme → pruefung, wartet worker, Freigabe verfaellt. `vorfahren` = die
+     * schon gelesenen Vorfahren von `ab` (sonst liest sie der Rueckfall selbst).
      */
-    private static async rueckfall(p: Planung, leser: ProjektTxLeser, ab: ProjektKnotenZeile, mitSelbst: boolean): Promise<void> {
+    private static async rueckfall(
+        p: Planung,
+        leser: ProjektTxLeser,
+        ab: ProjektKnotenZeile,
+        mitSelbst: boolean,
+        vorfahren?: readonly ProjektKnotenZeile[],
+    ): Promise<void> {
         let aufgabe: ProjektKnotenZeile | undefined = mitSelbst && ab.art === 'aufgabe' ? ab : undefined;
-        if (!aufgabe && ab.elternNr !== null) aufgabe = (await leser.vorfahren(ab.nr)).find((v) => v.art === 'aufgabe');
+        if (!aufgabe && ab.elternNr !== null) aufgabe = (vorfahren ?? (await leser.vorfahren(ab.nr))).find((v) => v.art === 'aufgabe');
         if (!aufgabe || !RUECKFALL_STATUS.has(aufgabe.status) || p.hatUpdate(aufgabe.nr)) return;
         p.aendere(aufgabe, { status: 'pruefung', wartetAuf: 'worker', freigabeVer: null, freigabeVon: null });
         p.ereignis({

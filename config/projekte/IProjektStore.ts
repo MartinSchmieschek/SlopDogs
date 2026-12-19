@@ -14,6 +14,11 @@ export const EXKLUSIVE_ZUGANG_ARTEN: readonly ProjektZugangArt[] = ['voll', 'les
 export const MAX_BINDUNGEN_JE_PROJEKT = 20;
 /** Hoechstens so viele Lauscher je Projekt. */
 export const MAX_LAUSCHER_JE_PROJEKT = 5;
+/**
+ * Hoechstens so viele Knoten je Projekt. Einzelne Knoten werden nie geloescht, `ProjektKopf.knotenNr` ist also ihre
+ * Anzahl — `aendere` prueft unter der Kopfsperre ohne eigene Abfrage und lehnt mit `ungueltig`/`zu_viele_knoten` ab.
+ */
+export const MAX_KNOTEN_JE_PROJEKT = 2000;
 
 export interface ProjektKopfZeile {
     readonly pid: string;
@@ -225,6 +230,8 @@ export interface ProjektTxLeser {
     kinder(elternNr: number | null): Promise<ProjektKnotenZeile[]>;
     /** Kinder der Art frage mit Status offen. */
     offeneKindFragen(elternNr: number): Promise<ProjektKnotenZeile[]>;
+    /** Anzahl der Eingaenge in Status `neu` (noch nicht uebernommen oder verworfen). */
+    offeneEingaenge(): Promise<number>;
     /** Die Vorfahren von `nr`, vom Elternknoten aufwaerts bis zur obersten Ebene, ohne Langtext. */
     vorfahren(nr: number): Promise<ProjektKnotenZeile[]>;
 }
@@ -259,7 +266,10 @@ export interface IProjektStore {
      * `rueckfrage` fehlen — die tragen ihre Fragen (Ansicht `wartet`, sonst stimmte die Grenze nicht).
      */
     wartet(pid: string, auf: string, grenze: number, vorGeaendertAm?: number, vorNr?: number): Promise<ProjektKnotenZeile[]>;
-    /** Ereignisse absteigend nach Nummer; `vorNr` = Fortsetzung (nur kleinere Nummern). */
+    /**
+     * Ereignisse absteigend nach Nummer; `vorNr` = Fortsetzung (nur kleinere Nummern). `knotenNrs` darf beliebig lang
+     * sein (die Ablage fragt in Stuecken und fuehrt zusammen); leer = keine Ereignisse, fehlt = alle.
+     */
     ereignisse(
         pid: string,
         abfrage: { readonly knotenNrs?: readonly number[]; readonly vorNr?: number; readonly grenze: number; readonly mitText?: boolean },
@@ -272,6 +282,7 @@ export interface IProjektStore {
      * EINE Transaktion: Kopf sperren, `plane` liest im selben tx und liefert bedingte Knoten-Updates, neue Knoten und
      * Ereignisse; die Ablage vergibt die Nummern lueckenlos und zaehlt den Kopf hoch. Trifft ein bedingtes Update nicht
      * → Rollback, `konflikt` mit dem aktuellen Knoten. `ProjektAbbruch` aus `plane` → Rollback. Kopf fehlt → `nicht_gefunden`.
+     * Mehr als MAX_KNOTEN_JE_PROJEKT Knoten → Rollback, Abbruch `ungueltig` mit grund `zu_viele_knoten`.
      */
     aendere<T>(
         pid: string,
