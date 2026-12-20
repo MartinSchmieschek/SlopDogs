@@ -37,8 +37,8 @@ import {
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projekte.db');
-// socket_timeout = busy_timeout bei SQLite (Standard 5 s): auf dem CI-Rechner warteten 15 parallele Transaktionen laenger.
-const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}?socket_timeout=60`;
+// CI-Rechner: je Client eine Verbindung, damit sich Transaktionen eines Clients einreihen statt sich um die Dateisperre zu blockieren. busy_timeout bleibt kurz (5 s), damit nochmalBeiBusy Kollisionen zweier Clients schnell wiederholt.
+const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}?connection_limit=1&pool_timeout=60`;
 
 let uhr = 1_000_000;
 let prisma: PrismaClient;
