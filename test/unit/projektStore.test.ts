@@ -37,7 +37,8 @@ import {
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projekte.db');
-const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}`;
+// socket_timeout = busy_timeout bei SQLite (Standard 5 s): auf dem CI-Rechner warteten 15 parallele Transaktionen laenger.
+const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}?socket_timeout=60`;
 
 let uhr = 1_000_000;
 let prisma: PrismaClient;
