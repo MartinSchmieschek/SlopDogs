@@ -21,7 +21,7 @@
 import { createHmac } from 'node:crypto';
 import { canRun, parseList, type AclEntity } from '../../mcp/auth/visibility';
 import { besucherTagVon, type KeyStoreService, type UserKeyRow } from '../KeyStoreService';
-import { ShellFaehigkeiten, type ShellFaehigkeit } from './ShellFaehigkeiten';
+import { ShellFaehigkeiten, ShellLaufZiele, type ShellFaehigkeit } from './ShellFaehigkeiten';
 
 export const SHELL_GEMINI_ALIAS = 'gemini';
 /**
@@ -51,6 +51,8 @@ export interface ShellKennelAnsicht extends AclEntity {
     /** Anzeigename des Kennels (Kopf). */
     name?: unknown;
     shellFaehigkeiten?: unknown;
+    /** Ziele fuer `kennel_lauf` (Lineage-IDs; Array oder JSON-Spalte). */
+    shellLaufZiele?: unknown;
     besucherSchluesselVon?: string | null;
 }
 
@@ -87,6 +89,11 @@ export interface ShellKennelAuskunftDaten {
      * startet die Shell Gemini ohne Karte; sonst (und bei jedem Fehler) false.
      */
     readonly eigenSicher: boolean;
+    /**
+     * Die Ziel-Kennels fuer `kennel_lauf` (Spalte `shellLaufZiele`, nur der Besitzer setzt sie); nur, wenn der Kennel `kennel_lauf`
+     * angemeldet hat. Die Shell laesst nur diese laufen; der Server prueft jeden Lauf trotzdem selbst (ShellKennelLauf).
+     */
+    readonly laufZiele?: readonly string[];
 }
 
 /**
@@ -145,6 +152,11 @@ export interface ShellErlaubnisTeile {
     readonly editoren: readonly string[];
     /** Nutzer-ID, null = anonym. */
     readonly besucher: string | null;
+    /**
+     * Die Ziele fuer `kennel_lauf`, nur wenn der Kennel die Faehigkeit angemeldet hat (sonst fehlt es: der Schluessel bleibt fuer alle
+     * anderen Kennels, wie er war). Eine geaenderte Zielliste fragt neu.
+     */
+    readonly laufZiele?: readonly string[];
 }
 
 /**
@@ -170,20 +182,24 @@ export class ShellMarken {
      *   - Lineage, Besitzer und angemeldete Faehigkeiten: ein anderer Kennel, ein neuer Besitzer oder eine neue Faehigkeit fragt neu.
      *   - die Editor-Menge (C2, sortiert, ohne Doppelte): eine neue Hand im Kennel ist eine neue Frage — sie kann neuen Code
      *     ausliefern, dem der Besucher nie zugestimmt hat.
+     *   - die Ziele fuer `kennel_lauf` (sortiert, ohne Doppelte), nur mit angemeldetem `kennel_lauf`: ein neues Ziel ist eine neue
+     *     Frage. Ohne die Faehigkeit fehlt der Teil ganz — die Schluessel aller anderen Kennels bleiben, wie sie waren.
      * Eigene Code-Aenderungen des Besitzers fragen nicht neu (sonst fragte die Shell nach jedem Speichern): der Besucher hat dem
      * Besitzer zugestimmt, die Verantwortung fuer dessen Code bleibt bei ihm. Als Rest bleiben Dogs fremder Autoren im Kennel, die
      * ihren Code aendern koennen; fuer Gemini mit eigenem Key deckt das `eigenSicher` ab (fremde Dogs = Karte).
      */
     erlaubnis(t: ShellErlaubnisTeile): string {
         const editoren = [...new Set(t.editoren)].sort();
-        return this.mac([
+        const teile = [
             SHELL_ERLAUBNIS_VERSION,
             t.lineage,
             t.besitzerId ?? '',
             t.faehigkeiten.join(','),
             editoren.join(','),
             t.besucher ?? SHELL_ANONYM,
-        ]);
+        ];
+        if (t.laufZiele !== undefined) teile.push([...new Set(t.laufZiele)].sort().join(','));
+        return this.mac(teile);
     }
 
     /** Die Konto-Marke: je Besucher, gleich fuer alle Kennels (nur fuer den Kontowechsel im Browser), anonym eine eigene. */
@@ -275,15 +291,10 @@ export class ShellKennelAuskunft {
         const name = ShellKennelAuskunft.anzeigename(k.name);
         // Favorit nur, wo das Menue ihn zeigt (`bewertbar`): sonst keine Abfrage.
         const favorit = nutzerId !== null && faehigkeiten.includes('bewertbar') ? await this.istFavorit(lineage, nutzerId) : undefined;
+        const laufZiele = ShellKennelAuskunft.laufZieleVon(k, faehigkeiten);
         const marken = this.marken
             ? {
-                  erlaubnisSchluessel: this.marken.erlaubnis({
-                      lineage,
-                      besitzerId,
-                      faehigkeiten,
-                      editoren: parseList(k.editors),
-                      besucher: nutzerId,
-                  }),
+                  erlaubnisSchluessel: this.marken.erlaubnis(ShellKennelAuskunft.erlaubnisTeile(k, lineage, faehigkeiten, nutzerId)),
                   kontoMarke: this.marken.konto(nutzerId),
               }
             : {};
@@ -298,6 +309,30 @@ export class ShellKennelAuskunft {
             geminiZahlt: gemini.zahlt,
             ...('rest' in gemini ? { geminiRest: gemini.rest } : {}),
             eigenSicher: 'eigenSicher' in gemini && gemini.eigenSicher === true,
+            ...(laufZiele !== undefined ? { laufZiele } : {}),
+        };
+    }
+
+    /** Die Ziele fuer `kennel_lauf` — nur mit angemeldeter Faehigkeit, sonst undefined. */
+    private static laufZieleVon(k: ShellKennelAnsicht, faehigkeiten: readonly ShellFaehigkeit[]): string[] | undefined {
+        return faehigkeiten.includes('kennel_lauf') ? ShellLaufZiele.vonKennel(k) : undefined;
+    }
+
+    /** Was in den Erlaubnis-Schluessel eingeht — eine Bildung fuer die Auskunft und fuer startPruefen. */
+    private static erlaubnisTeile(
+        k: ShellKennelAnsicht,
+        lineage: string,
+        faehigkeiten: readonly ShellFaehigkeit[],
+        nutzerId: string | null,
+    ): ShellErlaubnisTeile {
+        const laufZiele = ShellKennelAuskunft.laufZieleVon(k, faehigkeiten);
+        return {
+            lineage,
+            besitzerId: ShellKennelAuskunft.besitzerVon(k),
+            faehigkeiten,
+            editoren: parseList(k.editors),
+            besucher: nutzerId,
+            ...(laufZiele !== undefined ? { laufZiele } : {}),
         };
     }
 
@@ -404,13 +439,9 @@ export class ShellKennelAuskunft {
         const faehigkeiten = ShellFaehigkeiten.vonKennel(k);
         if (!faehigkeiten.some((f) => f === p.faehigkeit)) return 'karte_noetig';
         const besitzerId = ShellKennelAuskunft.besitzerVon(k);
-        const jetzt = this.marken?.erlaubnis({
-            lineage: k.lineageId ?? k.id ?? kennelId,
-            besitzerId,
-            faehigkeiten,
-            editoren: parseList(k.editors),
-            besucher: nutzerId,
-        });
+        const jetzt = this.marken?.erlaubnis(
+            ShellKennelAuskunft.erlaubnisTeile(k, k.lineageId ?? k.id ?? kennelId, faehigkeiten, nutzerId),
+        );
         const schluesselGilt = jetzt !== undefined && p.erlaubnis === jetzt;
         if (p.faehigkeit === 'token:gemini' && nutzerId && (await this.hatEigenenGeminiKey(nutzerId))) {
             if (this.marken && !schluesselGilt) return 'karte_noetig';

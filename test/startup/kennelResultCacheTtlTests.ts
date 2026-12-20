@@ -47,6 +47,9 @@ export class KennelResultCacheTtlTests {
     async run(): Promise<void> {
         await this.check('resultCacheTtl: Form 0 | Sekunden bis Obergrenze | "unendlich", sonst lesbar abgelehnt', () => this.formCases());
         const kennels = new TestKennels(this.deps.nodesStore, this.deps.kennelsController);
+        // Den Klassifizierer der App merken und danach zuruecksetzen: die Suite laeuft auch im Dev-Server nach dem Start,
+        // ein `null` am Ende schaltete dort die TTL-Pruefung fuer die ganze Laufzeit ab.
+        const vorher = this.deps.kennelsController.resultCacheTtlGate();
         this.deps.kennelsController.setResultCacheTtlGate(this.deps.runHandler.cacheClasses);
         try {
             await kennels.removeLeftovers([
@@ -61,7 +64,7 @@ export class KennelResultCacheTtlTests {
                 this.ownerCases(kennels),
             );
         } finally {
-            this.deps.kennelsController.setResultCacheTtlGate(null);
+            this.deps.kennelsController.setResultCacheTtlGate(vorher);
             await kennels.cleanup();
         }
     }

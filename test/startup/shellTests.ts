@@ -258,8 +258,12 @@ export class ShellTests {
         ShellTests.erwarte(!schlecht.ok && /unknown shellFaehigkeiten/.test(String(schlecht.error)), `unbekannt: ${schlecht.error}`);
         const neuSchlecht = await k.create({ id: 'shl-feld-x', dogIds: [dog], shellFaehigkeiten: ['camera', 42 as never] });
         ShellTests.erwarte(!neuSchlecht.ok, 'create mit Unbekanntem');
-        ShellTests.erwarte(SHELL_FAEHIGKEITEN.length === 12, 'zwoelf Faehigkeiten');
-        ShellTests.erwarte(SHELL_FAEHIGKEITEN.slice(-2).join(',') === 'bewertbar,anmeldung', 'Menue-Faehigkeiten am Ende');
+        ShellTests.erwarte(SHELL_FAEHIGKEITEN.length === 13, 'dreizehn Faehigkeiten');
+        // Neue Namen kommen ans Ende (Erlaubnis-Schluessel): nach den Menue-Faehigkeiten `kennel_lauf` (Projekt-Dog Phase 5).
+        ShellTests.erwarte(
+            SHELL_FAEHIGKEITEN.slice(-3).join(',') === 'bewertbar,anmeldung,kennel_lauf',
+            'Menue-Faehigkeiten, dann kennel_lauf',
+        );
         const menue = await k.save({ id: 'shl-feld', shellFaehigkeiten: ['anmeldung', 'bewertbar', 'microphone'] });
         ShellTests.erwarte(
             menue.ok && JSON.stringify(await lesen()) === '["microphone","bewertbar","anmeldung"]',

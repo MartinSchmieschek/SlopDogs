@@ -74,9 +74,14 @@ export interface PluginRegistryOptionen {
     warn?: (text: string) => void;
     /**
      * core 0.3.9: der Host je Plugin (eigener Speicher, eigene Schluessel). Ohne: alle Plugins bekommen `host`.
-     * `aliase` = die apiKey-Aliase, die Base-Dogs aus dem Paket des Plugins deklarieren, samt Domains.
+     * `aliase` = die apiKey-Aliase, die Base-Dogs aus dem Paket des Plugins deklarieren, samt Domains; `paket` = das npm-Paket
+     * des Plugins (Dienste wie `projekte` haengen an Name und Paket).
      */
-    hostFuer?: (plugin: { readonly name: string; readonly aliase: ReadonlyMap<string, readonly string[]> }) => IPluginHost;
+    hostFuer?: (plugin: {
+        readonly name: string;
+        readonly aliase: ReadonlyMap<string, readonly string[]>;
+        readonly paket: string;
+    }) => IPluginHost;
     /** core 0.3.9: hier reserviert die Registry die apiKey-Aliase der Plugin-Pakete (Policy-Fix). Ohne: eine eigene. */
     schluesselSperre?: PluginSchluesselSperre;
 }
@@ -134,7 +139,8 @@ export class PluginRegistry {
         PluginRegistry.reserviereVerworfene(funde, alleDogs, paketVon, sperre, warn);
         for (const fund of funde) {
             let instanz: IPluginInstanz;
-            const pluginHost = optionen.hostFuer?.({ name: fund.plugin.name, aliase: sperre.aliaseVon(fund.plugin.name) }) ?? host;
+            const pluginHost =
+                optionen.hostFuer?.({ name: fund.plugin.name, aliase: sperre.aliaseVon(fund.plugin.name), paket: fund.paket }) ?? host;
             try {
                 instanz = fund.plugin.erzeuge(pluginHost) ?? {};
             } catch (err) {

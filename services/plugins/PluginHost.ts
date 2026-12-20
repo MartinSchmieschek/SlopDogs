@@ -9,9 +9,13 @@
 //   - fetch: nach aussen ohne Cookies (das globale `fetch`, zur Aufrufzeit gelesen; Tests reichen ihr eigenes).
 //   - core 0.3.9, nur am Host eines Plugins (`fuerPlugin`): speicher/speicherGlobal (PluginSpeicher, Dog-Code kommt nicht
 //     dran) und schluessel (Klartext NUR der eigenen, vom eigenen Paket deklarierten Aliase, nur des Nutzers selbst).
+//   - core 0.3.10, nur am Host des Plugins `projekt` aus dem Paket dogs-projekt (Name UND Paket): projekte (Verwaltung der
+//     Projekte: anlegen, einstellen, binden, loeschen).
+//   - Projekt-Dog Phase 5, nur am Host des Plugins `shell`: shellLauf (Faehigkeit `kennel_lauf`, services/shell/ShellKennelLauf.ts).
 import type {
     IPluginFreigaben,
     IPluginHost,
+    IPluginProjekte,
     IPluginSpeicher,
     IVerbindung,
     PluginDateiGrenzen,
@@ -31,15 +35,22 @@ import type {
     ShellStartPruefung,
     ShellStartUrteil,
 } from '../shell/ShellKennelAuskunft';
+import type { ShellKennelLauf, ShellLaufAnfrage, ShellLaufErgebnis } from '../shell/ShellKennelLauf';
+import { PROJEKT_PAKET } from '../projekte/ProjektDienst';
 import { PluginSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
 
 /** Was `host.schluessel` vom Key-Store braucht. */
 export type PluginSchluesselQuelle = Pick<KeyStoreService, 'enabled' | 'eigenerFuerDog' | 'decrypt' | 'touch'>;
 
-/** Wem ein Host gehoert (core 0.3.9): Name des Plugins und die Aliase seines Pakets samt Domains. */
+/** Wem ein Host gehoert (core 0.3.9): Name des Plugins, die Aliase seines Pakets samt Domains und das Paket selbst. */
 export interface PluginIdentitaet {
     readonly name: string;
     readonly aliase: ReadonlyMap<string, readonly string[]>;
+    /**
+     * Das npm-Paket, aus dem das Plugin kommt (PluginRegistry: Paket der Klasse). Dienste, die nur einem bestimmten Paket
+     * gehoeren (`projekte`), haengen an Name UND Paket; fehlt es, bekommt das Plugin sie nicht.
+     */
+    readonly paket?: string;
 }
 
 export interface PluginHostOptionen {
@@ -63,6 +74,10 @@ export interface PluginHostOptionen {
     plugin?: PluginIdentitaet;
     /** Kennel-Shell-Prototyp: Auskunft ueber Faehigkeiten, Besitz und Gemini-Key eines Kennels (nur fuer die Plugins `shell` und `gemini`). */
     shellAuskunft?: ShellKennelAuskunft;
+    /** Projekt-Dog (core 0.3.10): die Verwaltung der Projekte (nur fuer das Plugin `projekt`). Ohne: keine Projekte. */
+    projekte?: IPluginProjekte;
+    /** Projekt-Dog Phase 5: Laeufe fuer `kennel_lauf` (nur fuer das Plugin `shell`). Ohne: die Route `/lauf` antwortet 404. */
+    shellLauf?: Pick<ShellKennelLauf, 'lauf'>;
 }
 
 export class ServerPluginHost implements IPluginHost {
@@ -97,6 +112,13 @@ export class ServerPluginHost implements IPluginHost {
      * ohne Karte noch (ShellKennelAuskunft.startPruefen, frisch)?
      */
     readonly shellStartPruefen?: (kennelId: string, nutzerId: string | null, pruefung: ShellStartPruefung) => Promise<ShellStartUrteil>;
+    /** Nur am Host des Plugins `projekt` (core 0.3.10): Projekte anlegen, einstellen, binden, loeschen — jede Rolle rechnet der Server. */
+    readonly projekte?: IPluginProjekte;
+    /**
+     * Nur am Host des Plugins `shell` (dogs-shell 0.3.0, `kennel_lauf`): laesst einen Ziel-Kennel des Shell-Kennels mit der Sitzung des
+     * Nutzers laufen; der Server prueft alles selbst (ShellKennelLauf) und antwortet nie 401.
+     */
+    readonly shellLauf?: (kennelId: string, nutzerId: string, anfrage: ShellLaufAnfrage) => Promise<ShellLaufErgebnis>;
     private readonly optionen: PluginHostOptionen;
 
     constructor(optionen: PluginHostOptionen) {
@@ -136,13 +158,21 @@ export class ServerPluginHost implements IPluginHost {
             this.schluesselFuerKennel = (kennelId, nutzerId) => auskunft.geminiSchluessel(kennelId, nutzerId);
             this.kennelEigenSicher = (kennelId, nutzerId) => auskunft.geminiEigenSicher(kennelId, nutzerId);
         }
+        // Nur das Plugin `projekt` aus dem Paket dogs-projekt: ein gleichnamiges Plugin eines anderen Pakets bekommt nichts.
+        if (optionen.projekte && plugin?.name === 'projekt' && plugin.paket === PROJEKT_PAKET) this.projekte = optionen.projekte;
+        const shellLauf = optionen.shellLauf;
+        if (shellLauf && plugin?.name === 'shell')
+            this.shellLauf = (kennelId, nutzerId, anfrage) => shellLauf.lauf(kennelId, nutzerId, anfrage);
         const quelle = optionen.schluesselQuelle;
         if (plugin && quelle) this.schluessel = (nutzerId, alias) => ServerPluginHost.eigenerSchluessel(quelle, plugin, nutzerId, alias);
     }
 
     /** Der Host fuer genau ein Plugin (core 0.3.9): dieselben Dienste, dazu Speicher und Schluessel nur dieses Plugins. */
     fuerPlugin(plugin: PluginIdentitaet): ServerPluginHost {
-        return new ServerPluginHost({ ...this.optionen, plugin: { name: plugin.name, aliase: new Map(plugin.aliase) } });
+        return new ServerPluginHost({
+            ...this.optionen,
+            plugin: { name: plugin.name, aliase: new Map(plugin.aliase), ...(plugin.paket ? { paket: plugin.paket } : {}) },
+        });
     }
 
     /** Eine echte Nutzer-ID (keine Dog-Identitaet, keine leere), sonst null. */

@@ -24,6 +24,7 @@ model Dog {
   emoji                String?
   task                 String?
   shellFaehigkeiten    String?
+  shellLaufZiele       String?  // JSON-Array von Kennel-Lineage-IDs, die die Shell dieses Kennels laufen lassen darf (Projekt-Dog Phase 5; noch ungenutzt). Additiv.
   projekt              String?  // Projekt-Name (Slug, services/KennelProjekt.ts) — Konvention, wer den Kennel aendern darf, setzt es. Additiv.
   nodes                String?
   edges                String?
@@ -73,7 +74,7 @@ model Dog {
 model KennelCallDaily {
   lineageId  String
   day        String   // 'YYYY-MM-DD' in UTC — String, damit SQLite und Postgres gleich vergleichen
-  source     String   // public | api-execute | mcp-execute | api-run | mcp-run | mcp-snapshot | mcp-build | swagger | unknown | landing
+  source     String   // public | api-execute | mcp-execute | api-run | mcp-run | mcp-snapshot | mcp-build | swagger | unknown | landing | shell-lauf | projekt-lauscher
   count      Int      @default(0)
   leadFailed Int      @default(0)   // Laeufe, deren Lead-Dog ein error-Brandzeichen trug
   cached     Int      @default(0)   // davon aus dem Ergebnis-Cache beantwortet (kein Lauf, keine Dog-Zeilen)
@@ -208,6 +209,100 @@ model KennelKopfZugang {
 
   @@id([lineageId, userId, rolle])
   @@index([userId])
+}
+
+// Projekt-Dog (0.13.0): ein Projekt ist eine eigene Einheit mit eigener ID (pid, 12 Zeichen [a-z0-9], vom Dienst vergeben),
+// gebunden an beliebig viele Kennels (ProjektZugang). Zeiten als ms (BigInt), JSON als String, keine Fremdschluessel.
+// Zugriff nur ueber config/projekte/IProjektStore.ts. Projektdaten verschwinden nur durch "Delete project" (alle Zeilen
+// der vier Projekt-Tabellen mit dieser pid); Kennel loeschen, deleteVersion und Zweige loeschen nichts. Nur neue
+// Tabellen: db push ohne Datenverlust.
+model ProjektKopf {
+  pid          String @id
+  titel        String
+  besitzerId   String                   // User.id dessen, der angelegt hat
+  einstellung  String                   // JSON: Mindestrollen und Schalter des Projekts
+  knotenNr     Int    @default(0)       // zuletzt vergebene Knoten-Nummer
+  ereignisNr   Int    @default(0)       // zuletzt vergebene Ereignis-Nummer
+  angelegtAm   BigInt
+  geaendertAm  BigInt
+  @@index([besitzerId])
+}
+
+// Ein Knoten des Projektbaums (bereich | aufgabe | frage | entscheidung | eingang). Jede Aenderung bedingt auf status und
+// ver (updateMany), Nummern lueckenlos je Projekt aus ProjektKopf.knotenNr.
+model ProjektKnoten {
+  pid          String
+  nr           Int
+  elternNr     Int?
+  art          String                   // bereich | aufgabe | frage | entscheidung | eingang
+  titel        String                   // <= 120
+  kurz         String                   // <= 280
+  text         String                   // Langtext <= 20000
+  status       String
+  wartetAuf    String                   // 'mensch' | 'worker' | ''
+  ver          Int    @default(1)
+  geprueftVer  Int?
+  freigabeVer  Int?
+  freigabeVon  String?
+  nimmtVon     String?
+  nimmtSeit    BigInt?
+  vonArt       String                   // agent | gemini | eingang | lauscher | nutzer
+  von          String                   // User.id oder '' (anonym)
+  angelegtAm   BigInt
+  geaendertAm  BigInt
+  @@id([pid, nr])
+  @@index([pid, elternNr])
+  @@index([pid, wartetAuf])
+  @@index([pid, status])               // Knotengrenze (nicht verworfen) und offene Eingaenge
+}
+
+// Verlauf je Projekt, Nummern lueckenlos aus ProjektKopf.ereignisNr. knotenNr 0 = das Projekt selbst (Einstellung, Bindung).
+model ProjektEreignis {
+  pid          String
+  nr           Int
+  knotenNr     Int                      // 0 = Projekt selbst (Einstellung, Bindung)
+  art          String                   // feste Liste der Ereignis-Arten (angelegt, geaendert, ..., einstellung, bindung)
+  vonArt       String
+  von          String
+  am           BigInt
+  statusVon    String?
+  statusNach   String?
+  knotenVer    Int    @default(0)
+  kurz         String                   // <= 280
+  text         String?                  // <= 20000
+  versionen    String?                  // nur 'gebaut': JSON [{lineageId, versionId}] (<= 10)
+  wartetAuf    String  @default("")     // wartetAuf des Knotens NACH dem Ereignis (fuer den Lauscher)
+  @@id([pid, nr])
+  @@index([pid, knotenNr, nr])
+}
+
+// Bindung eines Kennels (Lineage) an ein Projekt. Hoechstens eine Bindung voll/lesen/eingang/gemini je Kennel ueber alle
+// Projekte, lauscher fuer mehrere; je Projekt hoechstens 20 Bindungen ohne Lauscher und 5 Lauscher. Eine Bindung lebt nur,
+// solange KennelGeburt.stempel == geburt (gerechnet je Aufruf, nicht gespeichert).
+model ProjektZugang {
+  pid          String
+  kennelId     String                   // Lineage des gebundenen Kennels
+  art          String                   // voll | lesen | eingang | lauscher | gemini
+  geburt       String                   // Geburtsstempel des Kennels beim Binden (KennelGeburt.stempel)
+  gebundenVon  String                   // User.id des Binders
+  gebundenAls  String                   // Projektrolle des Binders beim Binden (nur Anzeige; gerechnet wird je Aufruf)
+  arten        String?                  // nur lauscher: JSON-Liste der Ereignis-Arten, null = alle
+  gemeldetBis  Int     @default(0)      // nur lauscher: bis zu dieser Ereignis-Nr gemeldet
+  sperreBis    BigInt  @default(0)      // nur lauscher: ms, bis dahin meldet niemand sonst (bedingtes updateMany)
+  fehlerFolge  Int     @default(0)      // nur lauscher: gescheiterte Meldungen in Folge
+  letzterLaufAm BigInt?                 // nur lauscher: ms des letzten Laufs (gelungen oder gescheitert), null = noch keiner
+  angelegtAm   BigInt
+  @@id([pid, kennelId])
+  @@index([kennelId])
+}
+
+// Geburtsstempel je Kennel-Lineage: KennelController.create setzt ihn bei JEDER Neuanlage einer Lineage-ID neu (zufaellig,
+// 16 hex). delete/deleteVersion beruehren ihn nicht — ein spaeterer Kennel mit derselben ID bekommt einen neuen Stempel,
+// und alte Bindungen (ProjektZugang.geburt) sind damit tot.
+model KennelGeburt {
+  lineageId    String @id
+  stempel      String                   // zufaellig (16 hex), neu bei JEDER Neuanlage einer Lineage-ID
+  am           BigInt
 }
 
 // ---------------------------------------------------------------------------

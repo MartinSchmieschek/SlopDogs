@@ -9,6 +9,10 @@
  *    die .env-Dateien des Entwicklers wuerden die Test-URLs ueberschreiben (override: true). So laeuft
  *    der Lauf lokal wie in der CI.
  * 3. Exit-Code des Laufs durchreichen.
+ *
+ * Gezielte Bloecke: `STARTUP_NUR=projekte npm run test:startup` laesst nur den Minimum-Satz und die genannten Bloecke
+ * laufen (Komma-Liste, Namen in StartupTest.runAllTests). Die Variable kommt mit der Umgebung durch (testEnvironment
+ * kopiert process.env).
  */
 const fs = require('fs');
 const path = require('path');

@@ -8,6 +8,7 @@ import type { IUserPageStore } from '../store/IUserPageStore';
 import type { SharedPrismaClients } from '../store/SharedPrismaClients';
 import type { PrunableTileFeatureCache } from '../services/StoreCacheHandler';
 import type { ICacheStore } from './cache/ICacheStore';
+import type { IProjektStore } from './projekte/IProjektStore';
 
 /** Was der Server vom Store braucht: Nodes/Kennels, Statistik, eigene Seiten — und Start/Ende. */
 export type AppStore = IStore &
@@ -62,6 +63,11 @@ export interface AppConfig<D extends AppDatabase = AppDatabase> {
     cache(ctx: ConfigContext, db: D): ICacheStore;
     /** Der Tile-Feature-Cache der OSM-Dogs (Features je Kachel, kein Schluessel-Wert-Speicher). */
     tiles(ctx: ConfigContext, db: D): PrunableTileFeatureCache;
+    /**
+     * Die Ablage des Projekt-Dogs (Projekte, Knoten, Ereignisse, Bindungen, Geburtsstempel), Standard: Prisma auf dem
+     * Store-Client. Optional: eine Config ohne sie hat keine Projekte (und keinen Geburtsstempel beim Anlegen).
+     */
+    projekte?(ctx: ConfigContext, db: D): IProjektStore;
     /** Die Base-Dogs, die der Server laedt. Wer hier fehlt, wird nicht importiert. */
     dogs: readonly BaseDogClass[];
     /** Die Pacts, die der Server kennt. */

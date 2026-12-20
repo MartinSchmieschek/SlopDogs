@@ -1,0 +1,97 @@
+// Reiter "Projects": Liste, Detail, Bindungen. Die Kontoseite liefert Variablen und sd-*-Klassen.
+.pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s4) 0;
+}
+
+.notice {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  background: var(--live-soft);
+  color: var(--live-ink);
+
+  &--error {
+    background: var(--warn-soft);
+    color: var(--ink);
+    border-left: 2px solid var(--warn-ink);
+  }
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s2) var(--s3);
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--ink);
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+
+  &__title {
+    font-weight: 600;
+  }
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.fld {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.chk {
+  display: flex;
+  gap: var(--s2);
+}
+
+.bind {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s2) var(--s3);
+  border-left: 2px solid var(--ink);
+
+  &--dead {
+    border-left-color: var(--danger-ink);
+  }
+
+  &__head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s3);
+    align-items: baseline;
+  }
+
+  p {
+    margin: 0;
+  }
+}
+
+.events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
+}
+
+.dead {
+  color: var(--danger-ink);
+}
+
+.lnk {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

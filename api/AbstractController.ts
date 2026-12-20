@@ -286,8 +286,12 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
      * Entitaet prueft der Aufrufer die Rechte, und nur ihre Lineage (Zeilen ihrer Art, findAllVersions) wird geloescht.
      * Eine Versions-GUID dieser Lineage loescht genau diese Version, jede andere Angabe (lineageId, andere Schreibweise)
      * die ganze Lineage.
+     *
+     * `loeschenderId`: wer loescht — setzen die Eingaenge (REST, MCP), die Controller kennen ihn nicht (wie `speichernderId`).
+     * Loescht ein anderer als der Besitzer die Kopfversion, verliert die Version, die Kopf wird, ihre Besitz-Bestaetigung
+     * (deleteVersion). `undefined` (interne Wege: Seeds, Tests) laesst sie, wie sie ist.
      */
-    async deleteRef(id: string): Promise<IDeleteOutcome> {
+    async deleteRef(id: string, loeschenderId?: string | null): Promise<IDeleteOutcome> {
         try {
             if (!id) return { ok: false, code: 'not_found' };
             const ziel = await this.aufgeloest(id);
@@ -300,7 +304,8 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
             }
             const versions = await this.store.findAllVersions(this.entityType, ziel.lineageId);
             if (versions.length === 0) return { ok: false, code: 'not_found' };
-            if (id !== ziel.lineageId && versions.some((v) => v.id === id)) return await this.deleteVersion(ziel.lineageId, id);
+            if (id !== ziel.lineageId && versions.some((v) => v.id === id))
+                return await this.deleteVersion(ziel.lineageId, id, loeschenderId);
             return await this.deleteLineageRows(
                 ziel.lineageId,
                 versions.map((v) => v.id),
@@ -315,18 +320,41 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
      * Eine Version loeschen. Ist sie der Kopf, bekommt die Version, die danach Kopf ist, VORHER die Rechte des alten
      * Kopfes (kopfRechteVon) — die Rechte einer Lineage aendern sich nur ueber die Rechte-Werkzeuge, nicht dadurch, dass
      * eine Version wegfaellt. Scheitert das Loeschen danach, traegt eine aeltere Version die Rechte, die ohnehin gelten.
+     *
+     * Die Besitz-Bestaetigung gehoert der Zeile, nicht dem Kopf: der neue Kopf behaelt seine — ausser ein Nicht-Besitzer
+     * loescht. Sonst holte ein Editor einen aelteren, bestaetigten Stand zurueck (Dogs, `shellLaufZiele`, `defaultQuery`),
+     * und Eigene-Hand-Pruefungen (Lauscher, Shell-Lauf, Verbindungen) liefen auf Code, den der Besitzer so nicht als Kopf
+     * gesetzt hat. Der Besitzer bestaetigt danach neu.
      */
-    private async deleteVersion(lineageId: string, versionId: string): Promise<IDeleteOutcome> {
+    private async deleteVersion(lineageId: string, versionId: string, loeschenderId?: string | null): Promise<IDeleteOutcome> {
         const warKopf = (await this.kopfVersionVon(lineageId)) === versionId;
         const rechte = warKopf ? await this.kopfRechteVon(versionId) : null;
-        if (rechte) {
-            const naechster = await this.naechsterKopfOhne(lineageId, versionId);
-            if (naechster) await this.store.save({ id: naechster.id, type: naechster.type ?? this.entityType, ...rechte });
+        if (warKopf) {
+            const besitzer = rechte ? rechte.ownerId : undefined;
+            const leeren = AbstractController.bestaetigungFaellt(besitzer, loeschenderId);
+            const naechster = rechte || leeren ? await this.naechsterKopfOhne(lineageId, versionId) : null;
+            if (naechster) {
+                await this.store.save({
+                    id: naechster.id,
+                    type: naechster.type ?? this.entityType,
+                    ...(rechte ?? {}),
+                    ...(leeren ? { besitzBestaetigtVon: null } : {}),
+                });
+            }
         }
         await this.store.delete(versionId);
         const left = await this.store.findAllVersions(this.entityType, lineageId);
         await this.afterDelete(lineageId, left.length === 0);
         return { ok: true, scope: 'version', lineageId, deleted: 1 };
+    }
+
+    /**
+     * Faellt beim Loeschen der Kopfversion die Bestaetigung des neuen Kopfes? Nur wenn der Weg den Loeschenden kennt und er
+     * nicht der Besitzer ist (ohne bekannten Besitzer: immer). `undefined` = interner Weg ohne Loeschenden.
+     */
+    private static bestaetigungFaellt(besitzer: unknown, loeschenderId: string | null | undefined): boolean {
+        if (loeschenderId === undefined) return false;
+        return !(typeof besitzer === 'string' && besitzer && loeschenderId === besitzer);
     }
 
     /** Die Versions-GUID des Kopfes einer Lineage — Basis: die neueste Zeile; die Unterklassen setzen ihre Kopfregel ein. */

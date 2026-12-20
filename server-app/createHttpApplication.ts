@@ -33,6 +33,7 @@ import { NodesRouteHandler } from '../api/routes/NodesRouteHandler';
 import { ReadmeRouteHandler } from '../api/routes/ReadmeRouteHandler';
 import { StoreCacheHandler, type PrunableTileFeatureCache } from '../services/StoreCacheHandler';
 import type { ICacheStore } from '../config/cache/ICacheStore';
+import type { IProjektStore } from '../config/projekte/IProjektStore';
 import { CacheStoreKennelResultStore } from '../services/kennelCache/KennelResultStore';
 import { withResilientCacheInfra } from '../services/resilientCacheHandler';
 import { createPrismaAuthClient, openPrismaAuthClient } from '../store/createPrismaAuthClient';
@@ -101,11 +102,15 @@ import { DateiFreigaben, type DateiFreigabePrisma } from '../services/dateien/Da
 import { ServerPluginHost } from '../services/plugins/PluginHost';
 import { ShellSeitenAnbieter } from '../services/shell/ShellSeitenAnbieter';
 import { ShellKennelAuskunft, type ShellKennelAnsicht } from '../services/shell/ShellKennelAuskunft';
+import { ShellKennelLauf } from '../services/shell/ShellKennelLauf';
 import { PluginSchluesselSperre } from '../services/plugins/PluginSchluesselSperre';
 import type { PluginSpeicherAblage } from '../services/plugins/PluginSpeicher';
 import { PluginRegistry } from '../services/plugins/PluginRegistry';
 import { PluginFreigabenAnbieter } from '../services/plugins/PluginFreigabenAnbieter';
 import { KennelAblageTor } from '../services/schreiben/KennelAblageTor';
+import { PROJEKT_PAKET, ProjektDienst, ProjektKennelWelt } from '../services/projekte/ProjektDienst';
+import { ProjektLauscherLauf } from '../services/projekte/ProjektLauscherLauf';
+import { ProjektMelder } from '../services/projekte/ProjektMelder';
 import { DateiGrenzen, type DateiGrenzenPrisma } from '../services/dateien/DateiGrenzen';
 import { SystemKennels } from '../services/plugins/SystemKennels';
 
@@ -143,6 +148,8 @@ export type CreateHttpApplicationInput = {
     channelTickets?: ChannelTickets;
     /** core 0.3.9: die JSON-Ablage fuer den Plugin-Speicher (`host.speicher`). Ohne: Plugins haben keinen Speicher. */
     jsonStorage?: PluginSpeicherAblage;
+    /** Projekt-Dog: die Ablage aus der App-Config. Ohne: keine Projekte, kein Geburtsstempel beim Anlegen eines Kennels. */
+    projekte?: IProjektStore;
 };
 
 export type CreateHttpApplicationResult = {
@@ -176,7 +183,10 @@ export type CreateHttpApplicationResult = {
      * Ausloeser aus `--reseed` bzw. SLOPDOGS_RESEED; ohne Ausloeser tut es nichts.
      */
     reseed: (trigger: ReseedTrigger | null) => Promise<ReseedOutcome>;
-    /** Plugins (Teil 7.8): `start()` jedes Plugins — main.ts ruft es nach listen(), nicht abgewartet. Wirft nie. */
+    /**
+     * Plugins (Teil 7.8): `start()` jedes Plugins — main.ts ruft es nach listen(), nicht abgewartet. Wirft nie. Dazu die Startrunde
+     * des Projekt-Melders (liegengebliebene Lauscher-Meldungen).
+     */
     startePlugins: () => void;
     /**
      * Spur K: fuellt das Memo von `/kennels` aus der gemerkten Ausgabe (sonst ein Lauf, hoechstens 10 s) — main.ts ruft es vor
@@ -367,8 +377,62 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         eigeneHand: async (kennel, nutzerId) =>
             eigeneHandLuecke !== null && (await eigeneHandLuecke(kennel as unknown as IKennelConfig, nutzerId)) === null,
     });
+    // Projekt-Dog: der Dienst hinter der Andockstelle `projekt` (Kennel-Laeufe) und hinter dem Plugin `projekt` (Verwaltung).
+    // Ohne Projekt-Ablage in der App-Config bleibt beides aus. Der KennelController entsteht erst weiter unten — die
+    // Kennel-Welt fragt ihn erst bei einem Aufruf (wie die Shell-Auskunft).
+    const projekte = input.projekte;
+    const projektKennels = projekte
+        ? new ProjektKennelWelt(
+              {
+                  getVersionHead: (id) => kennelsController.getVersionHead(id),
+                  getById: (id) => kennelsController.getById(id),
+              },
+              input.prismaClients.store(),
+              projekte,
+          )
+        : null;
+    const projektKlasse = (klasse: unknown): boolean => packs.packageOf(klasse)?.name === PROJEKT_PAKET;
+    // Projekt-Dog Phase 6: der Aenderungs-Lauscher. Der Dienst stoesst den Melder nach jeder erfolgreichen Aenderung an (nach dem
+    // Commit); der Melder laesst die Lauscher-Kennels als ihr Besitzer laufen (ProjektLauscherLauf). Lauf-Handler und Zulassung
+    // kommen weiter unten (verbinde); bis dahin scheitert eine Pruefung mit `nicht_bereit` und der Melder versucht es spaeter.
+    const projektLauscher = projekte && projektKennels ? new ProjektLauscherLauf({ store: projekte, kennels: projektKennels }) : null;
+    const projektMelder =
+        projekte && projektLauscher
+            ? new ProjektMelder({
+                  store: projekte,
+                  pruefe: (zugang) => projektLauscher.pruefe(zugang),
+                  laufe: (zugang, ausfuehrender, body, signal) => projektLauscher.laufe(zugang, ausfuehrender, body, signal),
+              })
+            : null;
+    // Nach Loesen, Neu-Binden und Loeschen vergisst der Dienst die Kopien eines Kennels (Ergebnis-Cache und Landing-Memo) — beide
+    // entstehen erst weiter unten.
+    let projektKopienVergessen: ((lineageId: string) => Promise<void>) | null = null;
+    const projektDienst =
+        projekte && projektKennels
+            ? new ProjektDienst({
+                  store: projekte,
+                  kennels: projektKennels,
+                  beiAenderung: (pid) => projektMelder?.angestossen(pid),
+                  vergiss: async (lineageId) => {
+                      await projektKopienVergessen?.(lineageId);
+                  },
+                  // Lauscher-Zustand in der Sicht: dieselbe Pruefung wie vor jedem Lauf des Melders.
+                  ...(projektLauscher ? { lauscherPruefe: (zugang) => projektLauscher.pruefe(zugang) } : {}),
+              })
+            : null;
+    console.log(
+        projektDienst
+            ? `[projekte] Projekt-Dog an: Ablage ${projekte!.name}, Plugin projekt und Lauf-Andockstelle fuer ${PROJEKT_PAKET}`
+            : '[projekte] Projekt-Dog aus: keine Projekt-Ablage in der App-Config (keine /api/projekt-Verwaltung, kein Projekt im Lauf)',
+    );
+    // Projekt-Dog Phase 5: Laeufe fuer die Shell-Faehigkeit `kennel_lauf` (nur der Host des Plugins `shell`). Lauf-Handler und
+    // Zulassung entstehen erst weiter unten und werden dort verbunden; bis dahin antwortet der Dienst 503.
+    const shellLauf = new ShellKennelLauf();
     const pluginHost = new ServerPluginHost({
         shellAuskunft,
+        shellLauf,
+        // Nur das Plugin `projekt` bekommt die Verwaltung (host.projekte).
+        ...(projektDienst ? { projekte: projektDienst } : {}),
         google: googleVerbindungen,
         freigaben: new DateiFreigaben(authPrisma as unknown as DateiFreigabePrisma),
         grenzen: dateiGrenzen,
@@ -446,6 +510,14 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // P4b: beide Controller melden jede neue Kopfversion an den Referenzindex (Konstruktor-Option).
     const nodesController = new Controller<ISerializedDogConfig>(nodesStore, SerializedDog.name, true, { refIndex: input.refIndex });
     const kennelsController = new KennelController(kennelsStore, { refIndex: input.refIndex });
+    // Projekt-Dog: jede Neuanlage einer Kennel-ID bekommt einen neuen Geburtsstempel — alte Bindungen derselben ID sterben.
+    if (projekte) {
+        kennelsController.setLineageGeburt({
+            neu: async (lineageId) => {
+                await projekte.neueGeburt(lineageId);
+            },
+        });
+    }
     registry.register('nodes', nodesController);
     registry.register('kennels', kennelsController);
     // Teil 7 (M2): die IDs der System-Kennels legt niemand an (REST, MCP, Import) — nur der Seed hier drunter. Ohne Plugin leer.
@@ -548,6 +620,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
             input.userPageStore,
             kennelResultStore,
             input.cacheStore,
+            projekte && projektKennels ? { store: projekte, kennels: projektKennels, klasseErlaubt: projektKlasse } : undefined,
         );
     };
     const runStartupTests = async (): Promise<void> => {
@@ -639,6 +712,9 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         ausgabe: new KennelAusgabeMerker(kennelsStore),
     });
     eigeneHandLuecke = (config, nutzerId) => kennelRunHandler.eigeneHandLuecke(config, nutzerId);
+    shellLauf.verbinde(kennelRunHandler, runGates);
+    // Projekt-Dog Phase 6: Lauscher-Laeufe ueber denselben Lauf-Handler und dieselbe Zulassung wie MCP.
+    projektLauscher?.verbinde(kennelRunHandler, runGates);
     // Teil 7: die Freigabe-Tabelle im Lauf — nur fuer Dog-Klassen aus einem Paket, das ein registriertes Plugin stellt.
     // Teil 7.9: Schreiben im Lauf — die Ablage des (ersten) Plugins, das eine stellt. Stufe, Freigabe am Kennel,
     // Tageslimit und Log prueft das Tor; schreiben duerfen nur Dog-Klassen aus dem Paket dieses Plugins.
@@ -658,6 +734,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     kennelRunHandler.useLaufErweiterungen({
         freigaben: PluginFreigabenAnbieter.erweiterung(plugins, (dog) => packs.packageOf(dog)),
         ...(ablageTor ? { ablage: (ctx: AblageLaufKontext) => ablageTor.anbieter(ctx) } : {}),
+        // Projekt-Dog: ein Projekt im Lauf bekommen nur Dog-Klassen aus dem Paket dogs-projekt.
+        ...(projektDienst ? { projekt: projektDienst.laufErweiterung(projektKlasse) } : {}),
     });
     // Ergebnis-Cache P2: jede angefragte TTL wird gegen die Cache-Klasse der Crew geprueft (REST, MCP, Import).
     kennelsController.setResultCacheTtlGate(kennelRunHandler.cacheClasses);
@@ -678,6 +756,11 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         },
         forgetResults: (lineageId) => resultCache.forgetKennel(lineageId),
     });
+    projektKopienVergessen = async (lineageId) => {
+        landingPage.forget(lineageId);
+        if (lineageId === kennelListPage.kennelId) kennelListPage.forget();
+        await resultCache.forgetKennel(lineageId);
+    };
     landingPage.useRunner(kennelRunHandler);
     // Spur K: der Fingerabdruck von /kennels = Hash des Kennel-Codes ohne Server-Stand (codeOf: dieselbe Aufloesung wie der
     // Ergebnis-Cache, wenige IN-Abfragen) plus der Server-Stempel, den die Seite dazunimmt. Die letzte Ausgabe liegt dauerhaft
@@ -873,13 +956,23 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Jeder Disconnect fuer sich gekapselt: ein sterbender Pool darf den naechsten
     // nicht mit in die Tiefe ziehen. Geliehene Store-Clients bleiben verbunden (release trennt nur eigene).
     const disconnect = async (): Promise<void> => {
+        // Zuerst der Melder (Timer weg, laufende Lauscher-Laeufe abgebrochen): er schreibt noch in die Projekt-Ablage, die
+        // main.ts erst danach mit dem Store trennt.
+        await projektMelder?.schliesse().catch(() => undefined);
         await Promise.allSettled([storeCacheHandler.disconnect(), authLease.release()]);
     };
 
     const reseed = (trigger: ReseedTrigger | null): Promise<ReseedOutcome> => seedReseed.run(trigger);
 
-    const startePlugins = (): void => plugins.starte();
+    const startePlugins = (): void => {
+        plugins.starte();
+        // Projekt-Dog Phase 6: was vor dem Neustart liegen blieb, meldet der Melder jetzt (nicht abgewartet, wirft nie). Hier und
+        // nicht beim Aufbau: die Startup-Suite bootet ohne startePlugins und bekommt so keine Lauscher-Laeufe dazwischen.
+        if (projektMelder) void projektMelder.startRunde();
+    };
     const warmPages = (): Promise<void> => kennelListPage.warm();
+    // Projekte eines geloeschten Kontos bleiben bewusst stehen: Projektdaten verschwinden nur ueber „Delete project“
+    // (ProjektDienst.loeschen), nie nebenbei.
     const vergissNutzer = async (nutzerId: string): Promise<void> => {
         await plugins.vergissNutzer(nutzerId);
         await dateiGrenzen

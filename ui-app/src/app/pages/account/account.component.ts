@@ -31,6 +31,8 @@ import { SdKeyRowComponent } from '../../components/sd-key-row/sd-key-row.compon
 import { SdKeyFormComponent, type KeyFormPreset } from '../../components/sd-key-form/sd-key-form.component';
 import { SdTrackSkeletonComponent } from '../../components/sd-track-skeleton/sd-track-skeleton.component';
 import { ServerVersionService } from '../../services/server-version.service';
+import { ProjekteService } from '../../services/projekte.service';
+import { AccountProjectsComponent } from './projects/account-projects.component';
 import { GeminiNotbremseService, NOTBREMSE, type INotbremseStand } from '../../services/gemini-notbremse.service';
 
 type ListState = 'idle' | 'loading' | 'ready' | 'error' | 'disabled';
@@ -70,7 +72,7 @@ interface PageRow {
   selector: 'app-account',
   imports: [
     SdTopBarComponent, SdChapterCardComponent, SdBannerComponent, SdUrlChipComponent,
-    SdTokenRowComponent, SdKeyRowComponent, SdKeyFormComponent, SdTrackSkeletonComponent,
+    SdTokenRowComponent, SdKeyRowComponent, SdKeyFormComponent, SdTrackSkeletonComponent, AccountProjectsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './account.component.html',
@@ -98,7 +100,11 @@ export class AccountComponent {
   readonly localMode = this.auth.localMode;
   /** Files exist only when the server's app config loads the Drive base dog (`/api/health` → `funktionen.dateien`). */
   readonly filesFeature = signal<boolean | null>(null);
-  readonly tabs = computed(() => visibleAccountTabs(!!this.user(), !!this.beta()?.admin, this.localMode(), this.filesFeature() !== false));
+  /** The projekt plugin is there (GET /api/projekt answered); 404 or a failure hides the tab, like the brake. */
+  readonly projectsFeature = signal<boolean | null>(null);
+  private readonly projekteApi = inject(ProjekteService);
+  private projectsProbedFor: string | null = null;
+  readonly tabs = computed(() => visibleAccountTabs(!!this.user(), !!this.beta()?.admin, this.localMode(), this.filesFeature() !== false, this.projectsFeature() === true));
   readonly keysNotice = KEYS_NOTICE;
   readonly keystoreOff = KEYSTORE_OFF;
   readonly tab = signal<AccountTab>('profile');
@@ -272,11 +278,19 @@ export class AccountComponent {
       const user = this.user();
       const tabs = this.tabs();
       const tab = this.tab();
+      const projects = this.projectsFeature();
       untracked(() => {
         if (tabs.length === 0) {
           void this.router.navigate(['/login'], { queryParams: { returnTo: `/account?tab=${tab}` }, replaceUrl: true });
           return;
         }
+        if (user && this.projectsProbedFor !== user.id) {
+          this.projectsProbedFor = user.id;
+          this.projectsFeature.set(null);
+          this.projekteApi.list().subscribe({ next: () => this.projectsFeature.set(true), error: () => this.projectsFeature.set(false) });
+        }
+        // A deep link to the projects tab waits for the probe before it may fall back to the first tab.
+        if (user && tab === 'projects' && projects === null) return;
         if (!tabs.includes(tab)) {
           this.tab.set(tabs[0]);
           return;
@@ -302,6 +316,7 @@ export class AccountComponent {
 
   tabLabel(tab: AccountTab): string {
     if (tab === 'keys') return 'Keys & connections';
+    if (tab === 'projects') return 'Projects';
     return tab === 'files' ? 'Files' : tab;
   }
 

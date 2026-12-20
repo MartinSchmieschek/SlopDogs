@@ -564,7 +564,7 @@ export function getNodeTools(): ToolDef[] {
         {
             name: 'delete_node',
             description:
-                "Deletes a Breed (SerializedDog / MimicDog). A lineageId deletes the whole dog — every version; a version GUID deletes exactly that one version (an older one becomes the head and keeps the dog's current rights). The owner or an editor can delete; not while frozen; a dog without owner only a maintainer ('system_owned'). Irreversible. Kennels that still reference the dog keep the reference and fail to run it — check get_node `usage` first and confirm with the user. When the last version goes, the dog's references and run stats go with it. Hunters (base:*) are code, not stored — they cannot be deleted.",
+                "Deletes a Breed (SerializedDog / MimicDog). A lineageId deletes the whole dog — every version; a version GUID deletes exactly that one version (an older one becomes the head and keeps the dog's current rights; if anyone but the owner deletes the head version, the new head is no longer confirmed as the owner's own). The owner or an editor can delete; not while frozen; a dog without owner only a maintainer ('system_owned'). Irreversible. Kennels that still reference the dog keep the reference and fail to run it — check get_node `usage` first and confirm with the user. When the last version goes, the dog's references and run stats go with it. Hunters (base:*) are code, not stored — they cannot be deleted.",
             inputSchema: {
                 type: 'object',
                 required: ['id'],
@@ -584,7 +584,11 @@ export function getNodeTools(): ToolDef[] {
                     if (!canRead(existing.data as any, ctx)) return fail(`Node ${id} not found`);
                     return fail(nodeMutationRefusal(existing.data, id, ctx));
                 }
-                const outcome = await deps.nodesController.deleteRef(AbstractController.gepruefteRef(id, existing.data));
+                // Loescht ein Nicht-Besitzer die Kopfversion, faellt die Bestaetigung des neuen Kopfes (AbstractController.deleteVersion).
+                const outcome = await deps.nodesController.deleteRef(
+                    AbstractController.gepruefteRef(id, existing.data),
+                    ctx.user?.id ?? null,
+                );
                 if (!outcome.ok)
                     return fail(
                         outcome.code === 'not_found'

@@ -13,6 +13,8 @@ export const KENNEL_CALL_SOURCES = [
     'swagger',
     'unknown', // gespeichert, rankt nicht
     'landing', // Lauf fuer / (P5): gespeichert, rankt nicht
+    'shell-lauf', // Projekt-Dog: Lauf aus der Shell (kennel_lauf) — gespeichert, rankt nicht
+    'projekt-lauscher', // Projekt-Dog: Lauf des Aenderungs-Lauschers (Melder) — gespeichert, rankt nicht
 ] as const;
 export type KennelCallSource = (typeof KENNEL_CALL_SOURCES)[number];
 /** Quellen, die in rankedTotal/ranked30d einfliessen. Einzige Stelle fuer diese Regel. */

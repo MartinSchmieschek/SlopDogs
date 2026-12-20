@@ -432,6 +432,10 @@
         <sd-key-form [open]="keyFormOpen()" [preset]="keyPreset()" (closed)="keyFormOpen.set(false)" (saved)="onKeySaved($event)" />
       }
 
+      @case ('projects') {
+        <sd-account-projects />
+      }
+
       @case ('files') {
         <section class="pane">
           <h3 class="sd-h2">Your files</h3>

@@ -97,8 +97,9 @@ export class HealthRouteTests {
         if (body.commit !== null && !/^[0-9a-f]{7}$/.test(String(body.commit))) throw new Error(`commit ${body.commit}`);
         if (!['local', 'dev', 'deployed'].includes(String(body.mode))) throw new Error(`mode ${body.mode}`);
         if (!Number.isInteger(body.uptimeSec) || Number(body.uptimeSec) < 0) throw new Error(`uptimeSec ${body.uptimeSec}`);
-        // Die Test-Config laedt den Drive-Dog: Dateien an (ohne ihn: OhneDriveTests); seit core 0.3.9 auch Telegram und Gemini.
-        if (JSON.stringify(body.funktionen) !== JSON.stringify({ dateien: true, telegram: true, gemini: true, shell: true }))
+        // Die Test-Config laedt den Drive-Dog: Dateien an (ohne ihn: OhneDriveTests); seit core 0.3.9 auch Telegram und Gemini,
+        // seit core 0.3.10 das Plugin `projekt` (ProjektDog).
+        if (JSON.stringify(body.funktionen) !== JSON.stringify({ dateien: true, telegram: true, gemini: true, shell: true, projekt: true }))
             throw new Error(`funktionen ${JSON.stringify(body.funktionen)}`);
         // Nira A3: kein Plugin der Config ist ausgefallen (sonst stuende es hier).
         if (body.stoerungen?.pluginAusgefallen) throw new Error(`pluginAusgefallen ${JSON.stringify(body.stoerungen)}`);
