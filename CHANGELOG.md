@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.0 (2026-12-20)
+
+### Added
+- Shell capability `standort_verfolgen` (dogs-shell 0.4.0): a kennel page records a GPS track. The shell streams `shell:standort` points (at most one per second, high accuracy), keeps the screen awake while recording, shows the red ring and "Standort wird aufgezeichnet", and every start needs a tap, also when remembered. Allowed in `shellFaehigkeiten` (`create_kennel`, `update_kennel`, REST, export/import).
+
+### Changed
+- Pins `@martinschmieschek/slopdogs-dogs-shell` 0.4.0.
+
 ## 0.13.0 (2026-12-19)
 
 ### Added
