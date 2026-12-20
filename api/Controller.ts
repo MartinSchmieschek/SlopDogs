@@ -4,7 +4,7 @@
 import { AbstractController, ICreateInput, IUpdateInput, IControllerResponse } from './AbstractController';
 import { IStore } from '../store/IStore';
 import { generateVersionId, generateLineageId } from './utils/versioning';
-import { aclOf, normalizeVisibility } from '../mcp/auth/visibility';
+import { aclOf, normalizeVisibility, type AclEntity } from '../mcp/auth/visibility';
 import { BesitzBestaetigung } from '../services/dogAccess';
 import { BasisVersion } from './utils/BasisVersion';
 import { DogKopfRegel } from '../store/DogKopfRegel';
@@ -392,22 +392,53 @@ export class Controller<
             if (rows.length === 0) {
                 return { ok: false, error: `Entity mit ID ${id} nicht gefunden`, data: null };
             }
-            const r: any = await this.withHeadAcl(rows[0], id);
-            const parsed = this.parseEntity(r.serializedDogConfig || r);
-            if (r.id) (parsed as any).id = r.id;
-            if (r.lineageId) (parsed as any).lineageId = r.lineageId;
-            if (r.displayName) (parsed as any).displayName = r.displayName;
-            if (r.visibility !== undefined && r.visibility !== null) (parsed as any).visibility = r.visibility;
-            if (r.ownerId !== undefined && r.ownerId !== null) (parsed as any).ownerId = r.ownerId;
-            if (r.editors !== undefined && r.editors !== null) (parsed as any).editors = r.editors;
-            if (r.viewers !== undefined && r.viewers !== null) (parsed as any).viewers = r.viewers;
-            if (r.runners !== undefined && r.runners !== null) (parsed as any).runners = r.runners;
-            (parsed as any).frozen = Boolean(r.frozen);
-            // B1: die Bestaetigung DIESER Zeile (withHeadAcl laesst sie einer alten Version) — nie ein Feld aus der Konfig.
-            (parsed as unknown as { besitzBestaetigtVon: string | null }).besitzBestaetigtVon = r.besitzBestaetigtVon ?? null;
-            return { ok: true, data: parsed };
+            return { ok: true, data: this.entityAusZeile(await this.withHeadAcl(rows[0], id)) };
         } catch (error) {
             return { ok: false, error: String(error), data: null };
+        }
+    }
+
+    /**
+     * Die Entitaet aus einer vollen Zeile (formatRow): die Konfig, darueber Identitaet und die ACL-Spalten, wo sie gesetzt
+     * sind — ein ACL-Schluessel in der Konfig gilt nur bei leerer Spalte.
+     */
+    private entityAusZeile(r: any): T {
+        const parsed = this.parseEntity(r.serializedDogConfig || r);
+        if (r.id) (parsed as any).id = r.id;
+        if (r.lineageId) (parsed as any).lineageId = r.lineageId;
+        if (r.displayName) (parsed as any).displayName = r.displayName;
+        if (r.visibility !== undefined && r.visibility !== null) (parsed as any).visibility = r.visibility;
+        if (r.ownerId !== undefined && r.ownerId !== null) (parsed as any).ownerId = r.ownerId;
+        if (r.editors !== undefined && r.editors !== null) (parsed as any).editors = r.editors;
+        if (r.viewers !== undefined && r.viewers !== null) (parsed as any).viewers = r.viewers;
+        if (r.runners !== undefined && r.runners !== null) (parsed as any).runners = r.runners;
+        (parsed as any).frozen = Boolean(r.frozen);
+        // B1: die Bestaetigung DIESER Zeile (withHeadAcl laesst sie einer alten Version) — nie ein Feld aus der Konfig.
+        (parsed as unknown as { besitzBestaetigtVon: string | null }).besitzBestaetigtVon = r.besitzBestaetigtVon ?? null;
+        return parsed;
+    }
+
+    /**
+     * Der Kopf fuer das Lesen der Historie (0.12.0), schlank: welche Zeile der Kopf ist, entscheiden die schmalen
+     * Versions-Referenzen ueber beide Dog-Typen (Dog-Kopfregel) — dieselbe Aufloesung wie getById (Versions-GUID, lineageId,
+     * displayName). Ein Treffer, der nicht ueber seine lineageId kam, fuehrt auf den Kopf seiner Lineage (wie withHeadAcl).
+     * Geladen wird genau EINE volle Zeile — die des Kopfes, mit seinen Rechten, seiner id und lineageId.
+     */
+    async getVersionHead(id: string): Promise<AclEntity | null> {
+        const [treffer] = await this.store.findVersionRefsByType(this.kopfTypen, [id]);
+        if (!treffer) return null;
+        let kopfId = treffer.id;
+        if (treffer.lineageId && !(treffer.lineageId === id && treffer.id !== id)) {
+            const [kopf] = await this.store.findVersionRefsByType(this.kopfTypen, [treffer.lineageId]);
+            if (kopf) kopfId = kopf.id;
+        }
+        const [zeile] = await this.store.findLatestVersionsByType(this.kopfTypen, [kopfId]);
+        if (!zeile) return null;
+        try {
+            return this.entityAusZeile(zeile) as AclEntity;
+        } catch {
+            // Die Konfig des Kopfes ist kein JSON: wie getById nicht gefunden — nie ein Fehler, nie Rechte ohne sie.
+            return null;
         }
     }
 

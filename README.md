@@ -287,8 +287,12 @@ The status fields ride the same versioning rail as `dogIds`. Every `PUT` that ch
 | Endpoint | Returns |
 |----------|---------|
 | `GET /api/kennels/:id/versions` | Full version list. Each entry's `config` carries the **complete `task`, `nodes`, `edges` snapshot** as it was at that save — not just a diff. |
+| `GET /api/kennels/:id/versions?inhalt=0` | Only the tree: `[{ id, lineageId, parentId, createdAt, version, name }]`, newest first — no `task`, `nodes`, `edges` (also `inhalt=false`; the same for `/api/nodes/:id/versions`). |
+| `GET /api/kennels/:id/brief?version=<guid>` | The brief of one version: `{ versionId, lineageId, createdAt, parentId, task, notizen: [{ dogId, comment }] }` — `notizen` are the `nodes[]` entries with a non-empty `comment`. Without `version` the head (one row read). |
 | `GET /api/kennels/<version-guid>` | The exact historical Kennel config — `task`, `nodes`, `edges` frozen at that incarnation. |
 | `GET /api/kennels/:id/run?version=<guid>` | Re-runs the Kennel under the historical config — see what the pack was supposed to do *back then*. |
+
+Reading history needs the read right of the lineage **head**: an old version of a kennel that is private today stays hidden from others, even if it was public back then. Unknown ids, a version of another lineage and a missing read right all answer the same 404. MCP: `get_kennel_versions`, `get_kennel_brief { id, version? }`, `get_node_versions { id, inhalt: false }`.
 
 Editing notes therefore costs nothing — wrong comment, stale TODO, mis-spelled mission? Just `PUT` the corrected version; the old text lives on in the version timeline and the Wave-Viewer lets you click any past incarnation to inspect it.
 
@@ -499,7 +503,8 @@ The MCP server returns **Spuren rules + a pointer to the full guide** as the `in
 | `DELETE` | `/api/kennels/:id` | Dissolve the pack — the kennel id (lineage) takes every version, a version GUID exactly that one; answers `{ok, scope, lineageId, deleted}`, errors as codes (`not_found`, `forbidden`, `frozen`, `locked_landing`, `delete_failed`) |
 | `GET/POST` | `/api/kennels/:id/run` | Unleash the hunt, return Waves + config |
 | `GET/POST` | `/api/kennels/:id/execute` | Unleash the hunt, return the lead's yield |
-| `GET` | `/api/kennels/:id/versions` | List all versions of a Kennel's lineage |
+| `GET` | `/api/kennels/:id/versions` | List all versions of a Kennel's lineage; `?inhalt=0` only the tree `{id, lineageId, parentId, createdAt, version, name}` (read right on the head) |
+| `GET` | `/api/kennels/:id/brief` | The brief of one version — `task` and `notizen` (`nodes[]` with a comment); `?version=<guid>` of the same lineage, else the head (read right on the head, 404 otherwise) |
 | `GET` | `/api/kennels/:id/result-cache` | [Result cache](#result-cache): class, reasons, allowed TTLs, current `resultCacheTtl`; the owner also gets why the last run was not cached and a hint from the call statistics (read right needed) |
 | `GET` | `/api/kennels/:id/rating` | Stars: `{avg, count, score, histogram, mine}` (run right needed; `mine` null when anonymous or unrated) |
 | `PUT` | `/api/kennels/:id/rating` | Rate 1-5 (`{ "stars": 4 }`) — logged in, not the owner, not an editor |
@@ -525,7 +530,7 @@ The MCP server returns **Spuren rules + a pointer to the full guide** as the `in
 | `GET` | `/api/nodes` | List all dogs (BaseDogs + SerializedDogs) — every entry carries `stats` {calls, reuse, proven}; `?sort=proven|calls30d|reuse|failures30d|name&dir=desc`, `?proven=1` (badge only), `?usage=` (as for kennels), `?minReliability=0.8`, `?q=`, `?limit=&offset=` |
 | `GET` | `/api/nodes?kennelId=xxx` | List dogs **not yet** in that Kennel (toolbar: what can be added) |
 | `GET` | `/api/nodes/:id` | Load a specific dog or version |
-| `GET` | `/api/nodes/:id/versions` | List all versions of a dog's lineage |
+| `GET` | `/api/nodes/:id/versions` | List all versions of a dog's lineage; `?inhalt=0` only the tree `{id, lineageId, parentId, createdAt, version, name}` |
 | `GET` | `/api/nodes/:id/usage` | Where the dog runs: kennels (crew or transitive, only those you may run; the rest as `hiddenKennels`), `dependents`, `dependencies`, `byOwner` — `:id` is a lineageId, version GUID or `base:X` |
 | `GET` | `/api/nodes/:id/acl` | Read visibility, owner, editors/viewers/runners, `myRights` (owner/editor only) |
 | `PUT` | `/api/nodes/:id/acl` | Set visibility and editors/viewers/runners (owner only) |

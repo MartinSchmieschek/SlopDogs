@@ -239,12 +239,13 @@ GET    /api/kennels/:id/execute?params — lead's result only
 GET    /k/:id?params                   — public endpoint
 GET    /k/:id/docs                     — Swagger UI
 GET    /k/:id/openapi.json             — OpenAPI spec
-GET    /api/kennels/:id/versions       — version history
+GET    /api/kennels/:id/versions       — version history (?inhalt=0: tree only)
+GET    /api/kennels/:id/brief          — task + notes of one version (?version=<guid>, default head)
 
 GET    /api/nodes                      — all dogs (hunters + breeds)
 POST   /api/nodes                      — create new breed
 POST   /save?id=:versionId             — save code (new version)
-GET    /api/nodes/:id/versions         — version history
+GET    /api/nodes/:id/versions         — version history (?inhalt=0: tree only)
 
 GET    /api/readme                     — current README (always read first)
 

@@ -50,6 +50,7 @@ import { HeavyRequestLimiter } from './heavyRequestLimiter';
 import { RunGates } from './runAdmission';
 import { KennelResultCache } from '../services/kennelCache/KennelResultCache';
 import { KennelResultCacheHandler } from '../api/routes/KennelResultCacheHandler';
+import { KennelBriefHandler } from '../api/routes/KennelBriefHandler';
 import { KennelFingerprints } from '../services/kennelCache/KennelFingerprint';
 import type { KennelCallCounter } from '../services/KennelCallCounter';
 import { KennelStatsService } from '../services/KennelStatsService';
@@ -861,6 +862,8 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     ).registerRoutes(app);
     // Ergebnis-Cache (P4): /api/kennels/:id/result-cache — eigenes Literal, keine Kollision.
     new KennelResultCacheHandler(kennelsController, kennelRunHandler, kennelStats).registerRoutes(app);
+    // 0.12.0: der Brief einer Kennel-Version (task + Notizen), Rechte vom Kopf der Lineage.
+    new KennelBriefHandler(kennelsController).registerRoutes(app);
 
     frontBinder.afterKennelRoutes(app, frontCtx);
 

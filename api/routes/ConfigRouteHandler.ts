@@ -27,6 +27,7 @@ import { IStore } from '../../store/IStore';
 import { paramString } from '../utils/routeParams';
 import { KennelController } from '../KennelController';
 import { Controller } from '../Controller';
+import { VersionsBaum } from '../VersionsBaum';
 import { BasisVersion } from '../utils/BasisVersion';
 import { ListQuery } from './ListQuery';
 import {
@@ -916,6 +917,7 @@ export class ConfigRouteHandler {
      * Handles GET /api/:subpath/:id/versions — summons all incarnations of a spirit across branches.
      * The id is treated as a lineageId (lineage GUID) — all incarnations of that lineage are returned.
      * To cosmic forms from tangent planes we end as we began: all incarnations preserved in the deep.
+     * `?inhalt=0` (oder `false`, 0.12.0): nur der Baum — id, lineageId, parentId, createdAt, version, name.
      */
     private async handleGetVersions(req: Request, res: Response): Promise<void> {
         try {
@@ -935,14 +937,18 @@ export class ConfigRouteHandler {
             // 404'd. Resolve the head entity and apply canRead — 404 (never 403) so
             // we leak nothing about a private entity's existence. Mirrors the MCP
             // get_kennel_versions / get_node_versions tools.
-            const head = await controller.getById(id);
-            if (!head.ok || !head.data || !canRead(head.data, req.ctx)) {
+            // 0.12.0: die Rechte des KOPFES der Lineage, schlank gelesen (getVersionHead) — auch fuer eine alte
+            // Versions-GUID, ohne die Lineage fuer die Pruefung voll zu laden.
+            const head = await controller.getVersionHead(id);
+            if (!head || !canRead(head, req.ctx)) {
                 res.status(404).json({ error: `Entity mit ID ${id} nicht gefunden` });
                 return;
             }
 
-            // The id is the lineageId — the lineage GUID that binds all incarnations across branches.
-            const versions = await controller.getVersions(AbstractController.gepruefteRef(id, head.data));
+            // Gelesen wird genau die gepruefte Entitaet: der Baum ihre Lineage, die Historie ueber gepruefteRef.
+            const versions = VersionsBaum.ohneInhalt(req.query.inhalt)
+                ? await controller.getVersionTree(head)
+                : await controller.getVersions(AbstractController.gepruefteRef(id, head));
             res.status(200).json({ ok: true, data: versions });
         } catch (e) {
             console.error(`[ConfigRouteHandler.handleGetVersions] Fehler:`, e);

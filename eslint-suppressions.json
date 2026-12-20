@@ -149,12 +149,12 @@
   },
   "mcp/tools/kennels.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 53
+      "count": 51
     }
   },
   "mcp/tools/nodes.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 26
+      "count": 25
     }
   },
   "mcp/tools/snapshots.ts": {

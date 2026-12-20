@@ -1,7 +1,9 @@
 // The AbstractController — the ancient pact that all controllers must honour.
 // From brooding gulfs are we beheld: every CRUD operation flows through these eldritch methods.
-import { IStore } from '../store/IStore';
+import { IStore, type VersionsBaumZeile } from '../store/IStore';
 import { istNeuer, neuesteZuerst } from '../store/VersionsZeit';
+import type { AclEntity } from '../mcp/auth/visibility';
+import { VersionsBaum, type VersionsBaumEintrag } from './VersionsBaum';
 
 /**
  * The base form of all entities that sail under our flag.
@@ -431,6 +433,32 @@ export abstract class AbstractController<T extends IEntity = IEntity> {
             }
             return { id: v.id, version: v.version, config, parentId: v.parentId ?? null, createdAt: v.createdAt ?? undefined };
         });
+    }
+
+    /**
+     * Der Versionsbaum ohne Inhalt (0.12.0) der Entitaet `geprueft` — der Kopf aus getVersionHead, an dem der Aufrufer
+     * die Rechte geprueft hat. Gelesen wird genau ihre Lineage (ohne Lineage: ihre id), keine neue Aufloesung der
+     * Anfrage-id; nur Zeilen dieser Art (findVersionTree mit Typfilter wie findAllVersions), neueste zuerst.
+     */
+    async getVersionTree(geprueft: Pick<AclEntity, 'id' | 'lineageId'>): Promise<VersionsBaumEintrag[]> {
+        const lineageId = geprueft.lineageId || geprueft.id;
+        if (!lineageId) return [];
+        return (await this.store.findVersionTree(this.entityType, lineageId)).map((zeile) => this.versionsEintrag(zeile));
+    }
+
+    /**
+     * Der Kopf der Lineage von `id` (lineageId oder Versions-GUID) mit den Rechten, an denen ein Lesen der Historie
+     * geprueft wird, samt seiner id und lineageId — null, wenn es nichts gibt. Grundform: getById; die Controller lesen
+     * den Kopf schlank.
+     */
+    async getVersionHead(id: string): Promise<AclEntity | null> {
+        const found = await this.getById(id);
+        return found.ok && found.data ? (found.data as AclEntity) : null;
+    }
+
+    /** Ein Baum-Eintrag dieses Typs: Dogs tragen displayName und die Nummer aus ihrer Konfig. */
+    protected versionsEintrag(zeile: VersionsBaumZeile): VersionsBaumEintrag {
+        return VersionsBaum.eintrag(zeile, zeile.displayName, zeile.version);
     }
 
     /**
