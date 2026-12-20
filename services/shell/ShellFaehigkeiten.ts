@@ -2,7 +2,8 @@
 // die Shell anfragt, und die Menue-Faehigkeiten `bewertbar` (Bewertung und Favorit im Menue) und `anmeldung` (Anmelden/Konto im Menue,
 // die Seite darf "angemeldet?" fragen und die Anmelde-Karte anstossen). `kennel_lauf` (Projekt-Dog, dogs-shell 0.3.0) ist ebenfalls keine
 // Browser-Funktion: die Seite laesst die Shell einen der Ziel-Kennels laufen, die der Besitzer am Kennel nennt (`shellLaufZiele`, siehe
-// ShellLaufZiele), mit der Sitzung des Besuchers ueber `POST /api/shell/lauf` (services/shell/ShellKennelLauf.ts).
+// ShellLaufZiele), mit der Sitzung des Besuchers ueber `POST /api/shell/lauf` (services/shell/ShellKennelLauf.ts). `standort_verfolgen`
+// (dogs-shell 0.4.0) ist eine Browser-Funktion: die Seite zeichnet eine GPS-Spur auf (z. B. eine Fahrt), jeder Start mit einem Tipp.
 //
 // Der bauende Agent meldet sie je Kennel an (`shellFaehigkeiten`); die Shell gibt nur frei, was angemeldet ist. Leer = keine
 // Shell (der Kennel kommt roh). Der Server kennt nur diese Namen; alles andere weist jeder Eingang (REST, MCP, Import) ab. Gespeichert wird
@@ -23,6 +24,7 @@ export const SHELL_FAEHIGKEITEN = [
     'bewertbar',
     'anmeldung',
     'kennel_lauf',
+    'standort_verfolgen',
 ] as const;
 
 export type ShellFaehigkeit = (typeof SHELL_FAEHIGKEITEN)[number];

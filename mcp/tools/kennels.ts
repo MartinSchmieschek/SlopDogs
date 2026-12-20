@@ -134,7 +134,8 @@ const SHELL_FAEHIGKEITEN_FIELD = {
             'IN THE SHELL location is about:srcdoc: read path and query from window.slopdogs = { kennel, pfad, query } (query with "?"), never from ' +
             'location (invite links too); history.pushState/replaceState and localStorage do not work; relative addresses, fetch and POST work as before; ' +
             'a clicked link navigates the browser tab. ' +
-            'Browser capabilities (microphone, camera, screen, datei, zwischenablage, benachrichtigung, wachhalten, vollbild, standort, token:gemini): the page ' +
+            'Browser capabilities (microphone, camera, screen, datei, zwischenablage, benachrichtigung, wachhalten, vollbild, standort, token:gemini, ' +
+            'standort_verfolgen): the page ' +
             'requests them with shell:anfrage, the user allows each in a card. Register ONLY what the page really uses; anything else is answered with ' +
             'shell:abgelehnt (nicht_angemeldet = not registered). ' +
             'token:gemini lets the page mint a short-lived Gemini Live token (the visitor own gemini key first, else the owner key if the owner shared it with visitors; costs money). Only the kennel owner may add token:gemini; an editor may keep or remove it. ' +
@@ -142,6 +143,7 @@ const SHELL_FAEHIGKEITEN_FIELD = {
             'anmeldung = the menu shows sign-in or account; the page may ask { typ: "shell:anmeldung" } -> { angemeldet: true|false } (never who) and ' +
             'open a sign-in card with shell:anfrage { faehigkeit: "anmeldung" }. Neither unlocks a browser function. See the KennelShell base dog guidance for the protocol. ' +
             'kennel_lauf = the page may let the shell run one of the kennels in shellLaufZiele with the session of its visitor (POST /api/shell/lauf; the answer is the lead result of that kennel); only the kennel owner may add kennel_lauf. ' +
+            'standort_verfolgen = the page records a GPS track (e.g. a ride): every start needs a tap on the card, then the shell streams shell:standort points (at most one per second) and keeps the screen awake until it stops. ' +
             'On update_kennel, the array replaces the stored one; [] clears it.',
     },
 };
