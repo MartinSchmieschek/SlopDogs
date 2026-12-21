@@ -14,21 +14,25 @@
  *     Paket), kein anderes Plugin bekommt sie — auch kein gleichnamiges aus einem anderen Paket.
  *   - Gemini-Notbremse (dogs-gemini 0.3.0) ueber den echten Router: Einstellung im Plugin-Speicher, Schreiben nur Sitzung und eigener
  *     Origin (auch ohne beide Koepfe 403), entriegeln nur den eigenen Eimer.
+ *   - TelegramDatei (dogs-telegram 0.2.0): in den Base-Dogs der Config, darf den Plugin-Alias; ein Kennel-Lauf ueber den echten
+ *     Base-Dog-Schluessel (`antwort: 'bytes'`, 0.15.0) und Plugin-Speicher liefert alle Bytewerte einer Attrappe Byte-genau
+ *     als base64 im Ergebnis, nie das Token.
  *
  * Kein Netz: Abrufe gehen an eine Attrappe. Alles, was die Suite anlegt, raeumt sie wieder ab.
  */
-import { randomBytes } from 'crypto';
+import { randomBytes, randomInt } from 'crypto';
 import express from 'express';
 import type { IDogPlugin, IPluginHost, IPluginProjekte, PluginRoute } from '@martinschmieschek/slopdogs-core';
 import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
-import type { VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
+import { BodyRetriever, KennelRun, QueryRetriever, type VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
+import { TelegramDatei, TelegramNachricht, TelegramPluginZugang } from '@martinschmieschek/slopdogs-dogs-telegram';
 import { HealthRouteHandler } from '../../api/routes/HealthRouteHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { JsonStorageService } from '../../services/JsonStorageService';
 import { JsonStoreBruecke } from '../../services/JsonStoreBruecke';
 import { KeyStoreService, MasterKeyring } from '../../services/KeyStoreService';
-import { KeyRunState, KeysCapability, type KeysFetchResult, type KeysNetwork } from '../../services/keysCapability';
+import { KeyRunState, KeysCapability, type KeysFetchResult, type KeysNetzAntwort, type KeysNetwork } from '../../services/keysCapability';
 import { ServerPluginHost } from '../../services/plugins/PluginHost';
 import { PluginRegistry } from '../../services/plugins/PluginRegistry';
 import { PluginSchluesselSperre } from '../../services/plugins/PluginSchluesselSperre';
@@ -40,6 +44,7 @@ import { SecurityHeaders } from '../../server-app/SecurityHeaders';
 import { SharedPrismaClients } from '../../store/SharedPrismaClients';
 import { createPrismaAuthClient } from '../../store/createPrismaAuthClient';
 import type { PrismaClient } from '../../store/generated/prisma-auth-client';
+import { BaseDogPacks } from '../../services/BaseDogPacks';
 import { MiniHttp } from './miniHttp';
 import type { TestResultSink } from './packageCandidates';
 
@@ -83,6 +88,8 @@ export class PluginHostTests {
         private readonly addResult: TestResultSink,
         /** Die gebootete App (optional): deren Registry aus der Config muss telegram und gemini tragen. */
         private readonly app?: object,
+        /** Die Base-Dogs der gebooteten Config (optional): TelegramDatei muss darin stehen. */
+        private readonly baseDogsMap?: ReadonlyMap<string, unknown>,
     ) {}
 
     async run(): Promise<void> {
@@ -132,6 +139,10 @@ export class PluginHostTests {
                     () => this.configFall(this.app!),
                 );
             }
+            await this.fall(
+                'Plugin-Host: TelegramDatei registriert; Kennel-Lauf mit Attrappe liefert base64 Byte-genau, fremde fileId abgewiesen, kein Token',
+                () => this.telegramDateiFall(),
+            );
             await this.fall(
                 'Plugin-Host: Plugin-Seite — Typ und strenge CSP vom Server, Groesse begrenzt; nurSitzung weist Tokens ab; Quelle da',
                 () => this.seiteFall(),
@@ -715,6 +726,169 @@ export class PluginHostTests {
             ),
             `Startzeile: ${zeile}`,
         );
+    }
+
+    // --- TelegramDatei (dogs-telegram 0.2.0) ---
+
+    /**
+     * Echt: Paket-Zuordnung, Registry und Sperre, Base-Dog-Schluessel mit `schluessel.fetch` (antwort bytes, Byte-Scrub),
+     * Plugin-Speicher, core-Lauf mit BodyRetriever. Attrappe: nur das Netz der Capability (getFile, Download; die Kodierung
+     * des echten Netzes prueft test/unit/keysAntwortBase64) und die Regel `eigenerLauf`
+     * (die Kennel-Pruefung des Servers testet eigeneHandTests). Der prozessweite Zugang des Pakets wird danach zurueckgesetzt.
+     */
+    private async telegramDateiFall(): Promise<void> {
+        const packs = BaseDogPacks.fromLoadedModules();
+        const paketVon = (k: unknown) => packs.packageOf(k);
+        const paket = paketVon(TelegramDatei)?.name ?? null;
+        PluginHostTests.erwarte(paket === '@martinschmieschek/slopdogs-dogs-telegram', `Paket von TelegramDatei: ${paket}`);
+        if (this.baseDogsMap) {
+            PluginHostTests.erwarte(
+                this.baseDogsMap.get('TelegramDatei') === TelegramDatei,
+                'TelegramDatei fehlt in den Base-Dogs der Config',
+            );
+        }
+        const appRegistry = this.app ? PluginRegistry.vonApp(this.app) : null;
+        if (appRegistry) {
+            PluginHostTests.erwarte(
+                appRegistry.schluesselSperre.erlaubtFuerPaket('telegram-bot', paket),
+                'Config-Sperre verweigert TelegramDatei',
+            );
+        }
+
+        const token = `${randomInt(100_000_000, 999_999_999)}:${randomBytes(27).toString('base64url')}`;
+        const bytes = Buffer.concat([Buffer.from(Array.from({ length: 256 }, (_, i) => i)), randomBytes(96 * 1024)]);
+        const abrufe: string[] = [];
+        const stoerung = { getFile: false, wirft: false, gross: false };
+        // Das Netz der Schluessel-Capability: der Server setzt das Token ein (URL-kodiert) und fragt die Rumpf-Art an.
+        const kodiert = encodeURIComponent(token);
+        const netz: KeysNetwork = {
+            resolve: async () => ['93.184.216.34'],
+            send: async (anfrage): Promise<KeysNetzAntwort> => {
+                const url = anfrage.url.toString();
+                abrufe.push(url);
+                if (url === `https://api.telegram.org/bot${kodiert}/getFile` && stoerung.getFile) {
+                    // Telegram spiegelt das Token im Fehlertext.
+                    return { status: 400, headers: {}, body: JSON.stringify({ ok: false, description: `Bad Request: bot${token} nope` }) };
+                }
+                if (url === `https://api.telegram.org/bot${kodiert}/getFile`) {
+                    const body = JSON.parse(anfrage.body ?? '{}') as { file_id?: string };
+                    const ok = body.file_id === 'phx-foto';
+                    const json = ok
+                        ? { ok: true, result: { file_id: 'phx-foto', file_size: bytes.byteLength, file_path: 'photos/file_7.jpg' } }
+                        : { ok: false, description: 'Bad Request' };
+                    return { status: ok ? 200 : 400, headers: { 'content-type': 'application/json' }, body: JSON.stringify(json) };
+                }
+                if (url === `https://api.telegram.org/file/bot${kodiert}/photos/file_7.jpg` && anfrage.antwort === 'bytes') {
+                    // Wie das echte Netz: der Text eines Netzfehlers traegt die URL samt Token.
+                    if (stoerung.wirft) throw new Error(`connect ECONNRESET ${url}`);
+                    if (stoerung.gross || (anfrage.maxBytes ?? 0) < bytes.byteLength)
+                        throw new Error(`response larger than ${anfrage.maxBytes} bytes`);
+                    // Wie das echte Netz: die Bytes ohne base64-Umweg.
+                    return { status: 200, headers: { 'content-type': 'image/jpeg' }, body: '', bytes: Buffer.from(bytes) };
+                }
+                return { status: 404, headers: {}, body: '{"ok":false}' };
+            },
+        };
+        const host = new ServerPluginHost({
+            google: {} as never,
+            freigaben: {} as never,
+            basis: () => 'https://phx.test',
+            speicher: this.json,
+            schluesselQuelle: this.keyStore,
+            fetch: (async () => {
+                throw new Error('TelegramDatei darf host.fetch nicht nutzen');
+            }) as typeof fetch,
+        });
+        const vorher = TelegramPluginZugang.aktiv();
+        const sperre = new PluginSchluesselSperre();
+        try {
+            const registry = PluginRegistry.ausBaseDogs([TelegramNachricht, TelegramDatei], paketVon, host, {
+                schluesselSperre: sperre,
+                hostFuer: (p) => host.fuerPlugin(p),
+            });
+            PluginHostTests.erwarte(registry.namen.includes('telegram'), `Plugins: ${registry.namen.join(',')}`);
+            await this.prisma.userKey.deleteMany({ where: { ownerId: { startsWith: PREFIX } } });
+            await this.keyStore.set(this.A, { alias: 'telegram-bot', secret: token, allowedDomains: ['api.telegram.org'] });
+            await PluginSpeicher.fuerNutzer(this.json, 'telegram', this.A).set('eingang:000000000000005', {
+                updateId: 5,
+                chatId: 42,
+                von: { id: 42, name: 'E' },
+                art: 'foto',
+                datei: { typ: 'photo', fileId: 'phx-foto', groesse: bytes.byteLength },
+                ts: Date.now(),
+            });
+            const schluessel = new BaseDogSchluessel(this.keyStore, { network: netz, sperre, paketVon });
+            const lauf = async (body: unknown): Promise<Record<string, unknown>> => {
+                const run = new KeyRunState();
+                const anbieter = schluessel.anbieterFuer({ ausfuehrender: this.A, kennelBesitzer: this.A, run });
+                const map = new Map<string, new () => unknown>([
+                    ['QueryRetriever', QueryRetriever],
+                    ['BodyRetriever', BodyRetriever],
+                    ['TelegramDatei', TelegramDatei],
+                ]);
+                const kennel = new KennelRun(
+                    { id: 'phx-telegram-datei', dogIds: ['base:TelegramDatei', 'base:BodyRetriever'] } as never,
+                    map as never,
+                    undefined,
+                    {},
+                    body,
+                );
+                kennel.setCapabilityContext({ userId: this.A, isSuperUser: false });
+                kennel.setBaseDogLaufOptionen({ schluessel: anbieter, eigenerLauf: () => null });
+                try {
+                    const season = await kennel.run();
+                    const ran = season.exhausted.find((d) => d.name === 'TelegramDatei') as unknown as {
+                        collected?: Record<string, unknown>;
+                    };
+                    return run.scrubValue(ran?.collected ?? {});
+                } finally {
+                    anbieter.schliesse();
+                }
+            };
+            const r = await lauf({ fileId: 'phx-foto' });
+            PluginHostTests.erwarte(r.ok === true, `Lauf: ${JSON.stringify(r).slice(0, 300)}`);
+            PluginHostTests.erwarte(Buffer.from(String(r.base64), 'base64').equals(bytes), 'Bytes nicht Byte-genau');
+            PluginHostTests.erwarte(
+                r.art === 'foto' && r.mime === 'image/jpeg' && r.groesse === bytes.byteLength,
+                `Meta: ${r.art} ${r.mime} ${r.groesse}`,
+            );
+            PluginHostTests.erwarte(!JSON.stringify(r).includes(token), 'Token in der Antwort');
+            PluginHostTests.erwarte(abrufe.length === 2, `Abrufe: ${abrufe.length}`);
+
+            const fremd = await lauf({ fileId: 'phx-erraten' });
+            PluginHostTests.erwarte(fremd.grund === 'unbekannte_datei', `fremde fileId: ${JSON.stringify(fremd)}`);
+            PluginHostTests.erwarte(abrufe.length === 2, 'fremde fileId ging an Telegram');
+
+            // Fehlerwege ueber die echte Capability: fester Grund, kein Token, keine URL — auch nicht im Log.
+            const log: string[] = [];
+            const original = { log: console.log, warn: console.warn, error: console.error };
+            for (const k of ['log', 'warn', 'error'] as const) console[k] = (...a: unknown[]) => void log.push(a.map(String).join(' '));
+            try {
+                for (const [schalter, grund] of [
+                    ['getFile', 'telegram_fehler'],
+                    ['wirft', 'telegram_fehler'],
+                    ['gross', 'zu_gross'],
+                ] as const) {
+                    stoerung[schalter] = true;
+                    const f = await lauf({ fileId: 'phx-foto' });
+                    stoerung[schalter] = false;
+                    const text = JSON.stringify(f);
+                    PluginHostTests.erwarte(f.ok === false && f.grund === grund, `${schalter}: ${text.slice(0, 200)}`);
+                    PluginHostTests.erwarte(
+                        !text.includes(token) && !text.includes(kodiert) && !text.includes('api.telegram.org'),
+                        `${schalter}: Token/URL`,
+                    );
+                }
+            } finally {
+                Object.assign(console, original);
+            }
+            PluginHostTests.erwarte(!log.join('\n').includes(token) && !log.join('\n').includes(kodiert), 'Token im Log');
+        } finally {
+            TelegramPluginZugang.setze(vorher);
+            await PluginSpeicher.fuerNutzer(this.json, 'telegram', this.A)
+                .leere()
+                .catch(() => undefined);
+        }
     }
 
     // --- Plugin-Seite ---

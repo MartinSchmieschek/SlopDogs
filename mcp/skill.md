@@ -721,6 +721,12 @@ return JSON.parse(r.body);
   redirects (a 3xx comes back as status). A network failure only says its kind (`timeout`, `tls_error`,
   `network_error`, …), never address or port. Errors: `keys_unavailable`, `key_not_found:<alias>`,
   `domain_not_allowed`, `quota_exceeded`, `key_undecryptable:<alias>`.
+- **No binary responses:** the body is UTF-8 text of at most 5 MB. `keys.fetch` has no binary mode — the options
+  `antwort` and `maxBytes` are refused (they exist only for base dogs). Larger responses fail with
+  `response_too_large`.
+- **Limits:** the server sets `accept-encoding` (gzip, deflate, br) and drops yours; any other `content-encoding`
+  fails with `unsupported_encoding`. At most 4 `keys.fetch` per run at once (more wait); each response body must
+  arrive within 30 s.
 - **Several keys per alias:** `set_key {…, neu: true}` adds another, `set_key {alias, id, …}` changes exactly one
   (only the fields given), `delete_key {alias, id}` removes one; `list_keys` shows `schluesselJeAlias`. `keys.fetch`
   takes the oldest of your keys whose domains allow the target host.

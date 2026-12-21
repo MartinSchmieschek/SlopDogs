@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.0 (2026-12-21)
+
+### Added
+- Base dogs pass `{ antwort: 'bytes', maxBytes? }` to `schluessel.fetch` (`maxBytes` 1..8 MB, default 5 MB; text stays the default) and get the bytes themselves as the Response body, marked `x-slopdogs-antwort: bytes`. Binary answers are for base dogs only: sandbox `keys.fetch` stays text as before and refuses the options `antwort` and `maxBytes` with a fixed error — foreign dog code gets no bytes in which a mirrored key could hide packed. Key values inside the bytes are replaced by `[redacted:key]` — as UTF-8, latin1, UTF-16LE and UTF-16BE, in one pass into one buffer; more than 1000 matches fail with `too_many_key_matches`, and `maxBytes` holds after the replacement. Unknown values or `maxBytes` without a binary answer are refused before any call.
+- At most 4 `keys.fetch`/`schluessel.fetch` per run at the same time — further ones wait their turn. The end of a kennel run aborts its running and waiting calls (`aborted`) instead of letting downloads continue.
+- Base dog `TelegramDatei` (dogs-telegram 0.2.0, global `TelegramDatei`, pact `TelegramDateiPact`): downloads a photo, voice message, document or video from an open entry of the runner's own Telegram inbox — body `{ fileId, art?: 'inhalt' | 'meta' }` through `base:BodyRetriever`, answer `{ ok: true, fileId, art, name?, mime, groesse, base64, text? }`. Only in the runner's own run, only fileIds from his own open inbox (others `unbekannte_datei` without asking Telegram), at most 8 MB (`zu_gross` with metadata), 30 downloads per 10 minutes per user, cache class `live`, nothing stored. `getFile` and the download go through `schluessel.fetch` (bytes with `antwort: 'bytes'`) — the dog never sees the token. One download per user at a time (`beschaeftigt`).
+
+### Changed
+- `keys.fetch` and `schluessel.fetch` send `accept-encoding: gzip, deflate, br` themselves; a value from the dog (and `te`) is dropped. A response with any other `content-encoding` (`zstd`, `x-gzip`, chains) or a `transfer-encoding` other than `chunked` fails with `unsupported_encoding` in text and binary mode — packed bytes would pass the key scrub unseen.
+
+### Fixed
+- A response body that breaks off or stalls no longer leaves the call hanging: the body is read through `stream.pipeline` / `stream.finished` (a closed socket inside a gzip body ended in no promise settlement before), and every call has an absolute deadline of 30 s for the whole body on top of the idle timeout (a trickle of single bytes no longer keeps it open).
+- Pins `@martinschmieschek/slopdogs-dogs-telegram` 0.2.0.
+
 ## 0.14.0 (2026-12-20)
 
 ### Added

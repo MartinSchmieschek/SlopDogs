@@ -10,6 +10,7 @@
 import dns from 'dns';
 import http from 'http';
 import https from 'https';
+import stream from 'stream';
 import zlib from 'zlib';
 import { isIP } from 'net';
 import {
@@ -26,7 +27,18 @@ export const REDACTED_KEY = '[redacted:key]';
 const SCRUB_MIN = 8;
 const PLACEHOLDER_RX = /\{\{key:([a-z0-9][a-z0-9_-]{0,31})\}\}/g;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+/** Mit `antwort: 'bytes'` (nur Base-Dogs, schluessel.fetch) darf ein Aufruf seine Grenze bis hierhin heben (`maxBytes`). */
+export const MAX_RESPONSE_BYTES_ROH = 8 * 1024 * 1024;
 const MAX_REQUEST_BODY = 5 * 1024 * 1024;
+const REDACTED_KEY_BYTES = Buffer.from(REDACTED_KEY, 'utf8');
+/** Mehr Treffer in einem Byte-Rumpf: fester Fehler statt teurer Ersetzung. */
+export const SCRUB_BYTES_MAX_TREFFER = 1000;
+/** Was der Server je Abruf als `accept-encoding` schickt — fest; einen Wert des Dogs (auch `te`) verwirft er. */
+export const KEYS_ACCEPT_ENCODING = 'gzip, deflate, br';
+/** Die `content-encoding`-Werte, die der Server entpacken (und damit bereinigen) kann; jede andere: `unsupported_encoding`. */
+const ENTPACKBAR = new Set(['', 'identity', 'gzip', 'deflate', 'br']);
+/** Absolute Frist je Abruf bis zum letzten Byte des Rumpfs — zusaetzlich zum Leerlauf-Timeout (ein Rinnsal haelt es nicht auf). */
+export const KEYS_RUMPF_FRIST_MS = 30_000;
 /** Antwort-Header, die der Dog nie sieht. */
 const DROPPED_RESPONSE_HEADERS = new Set(['set-cookie', 'set-cookie2', 'authorization', 'proxy-authorization']);
 
@@ -34,7 +46,10 @@ const DROPPED_RESPONSE_HEADERS = new Set(['set-cookie', 'set-cookie2', 'authoriz
 export const KEYS_CAPABILITY_DOC =
     'keys.fetch(url, {method, headers, body}) — ersetzt `{{key:<alias>}}` in URL, Header-Werten und Body serverseitig ' +
     'durch deinen hinterlegten Schluessel (set_key) und ruft nur Domains, die der Key erlaubt (https, keine privaten Netze, ' +
-    'keine Umleitungen); liefert {status, headers, body} ohne den Wert. keys.list() — nur Aliase, last4 und Domains. ' +
+    'keine Umleitungen); liefert {status, headers, body} ohne den Wert (body als Text, hoechstens 5 MB; keine ' +
+    'Binaerantwort — die Option antwort wird abgewiesen). accept-encoding setzt der Server (gzip, deflate, br); eine andere ' +
+    'content-encoding der Antwort: Fehler unsupported_encoding. Hoechstens 4 Abrufe je Lauf gleichzeitig (weitere warten). ' +
+    'keys.list() — nur Aliase, last4 und Domains. ' +
     'Kein keys.get: den Klartext sieht der Dog-Code nie. Laeuft mit den Keys dessen, der den Kennel ausfuehrt.';
 
 /**
@@ -46,7 +61,15 @@ export class KeyRunState {
     private readonly variants = new Set<string>();
     private readonly memo = new Map<string, Promise<ResolvedKey | null>>();
     private ordered: string[] | null = null;
+    private formen: Buffer[] | null = null;
     private readonly personal = new Set<string>();
+    /** Hoechstens so viele keys.fetch/schluessel.fetch eines Laufs gleichzeitig; weitere warten. */
+    static readonly MAX_PARALLEL = 4;
+    private laufend = 0;
+    private readonly wartend: Array<{ weiter: () => void }> = [];
+
+    /** `laufEnde`: das Abbruchsignal des Laufendes — bricht jeden noch laufenden oder wartenden Abruf dieses Laufs ab. */
+    constructor(readonly laufEnde?: AbortSignal) {}
 
     /** Der Laufzustand eines Capability-Kontexts, falls der Server einen angelegt hat. */
     static of(ctx: VmGlobalCapabilityContext | undefined | null): KeyRunState | null {
@@ -87,6 +110,7 @@ export class KeyRunState {
         ];
         for (const v of varianten) if (v.length >= SCRUB_MIN) this.variants.add(v);
         this.ordered = null;
+        this.formen = null;
     }
 
     /** Teil 8: die Formen der Werte (fuer die Byte-Suche der Datei-Auslieferung) — nie ausgeben, nie loggen. */
@@ -118,6 +142,104 @@ export class KeyRunState {
             if (out.includes(v)) out = out.split(v).join(REDACTED_KEY);
         }
         return out;
+    }
+
+    /**
+     * Jeden bekannten Wert in Bytes ersetzen — in den Formen UTF-8, latin1 (Zeichen bis U+00FF), UTF-16LE und UTF-16BE —
+     * fuer Antworten mit `antwort: 'bytes'` (Base-Dogs), deren Rumpf kein Text ist. Ein Durchlauf: erst alle Treffer sammeln
+     * (ueberlappende verschmelzen zu einem), dann EIN Ausgabe-Buffer. Mehr als SCRUB_BYTES_MAX_TREFFER Treffer: fester
+     * Fehler `too_many_key_matches` (ein Anbieter, der den Wert massenhaft spiegelt, kostet sonst Zeit und Speicher).
+     * Ohne Treffer dieselben Bytes.
+     */
+    scrubBytes(bytes: Buffer): Buffer {
+        if (!this.hasSecrets || bytes.length === 0) return bytes;
+        const treffer: Array<[number, number]> = [];
+        for (const muster of this.bytesFormen()) {
+            for (let i = bytes.indexOf(muster); i >= 0; i = bytes.indexOf(muster, i + muster.length)) {
+                if (treffer.length >= SCRUB_BYTES_MAX_TREFFER) throw new KeysFetchError('too_many_key_matches');
+                treffer.push([i, i + muster.length]);
+            }
+        }
+        if (treffer.length === 0) return bytes;
+        treffer.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+        const bereiche: Array<[number, number]> = [];
+        for (const [von, bis] of treffer) {
+            const letzter = bereiche[bereiche.length - 1];
+            if (letzter && von < letzter[1]) letzter[1] = Math.max(letzter[1], bis);
+            else bereiche.push([von, bis]);
+        }
+        let entfernt = 0;
+        for (const [von, bis] of bereiche) entfernt += bis - von;
+        const out = Buffer.allocUnsafe(bytes.length - entfernt + bereiche.length * REDACTED_KEY_BYTES.length);
+        let ab = 0;
+        let pos = 0;
+        for (const [von, bis] of bereiche) {
+            pos += bytes.copy(out, pos, ab, von);
+            pos += REDACTED_KEY_BYTES.copy(out, pos);
+            ab = bis;
+        }
+        bytes.copy(out, pos, ab);
+        return out;
+    }
+
+    /** Die Byte-Formen aller Varianten, laengste zuerst (einmal je Variantenstand). */
+    private bytesFormen(): Buffer[] {
+        if (this.formen) return this.formen;
+        const gesehen = new Set<string>();
+        const formen: Buffer[] = [];
+        const nimm = (b: Buffer) => {
+            const k = b.toString('latin1');
+            if (b.length >= SCRUB_MIN && !gesehen.has(k)) {
+                gesehen.add(k);
+                formen.push(b);
+            }
+        };
+        for (const v of this.byLength()) {
+            nimm(Buffer.from(v, 'utf8'));
+            if (!/[^\u0000-\u00ff]/.test(v)) nimm(Buffer.from(v, 'latin1'));
+            const le = Buffer.from(v, 'utf16le');
+            nimm(le);
+            nimm(Buffer.from(le).swap16());
+        }
+        this.formen = formen.sort((a, b) => b.length - a.length);
+        return this.formen;
+    }
+
+    /**
+     * Ein Platz fuer einen Abruf dieses Laufs (keys.fetch und schluessel.fetch zusammen): hoechstens MAX_PARALLEL
+     * gleichzeitig, weitere warten der Reihe nach. Am Laufende (oder mit `signal`) wirft ein wartender Abruf `aborted`.
+     * Liefert die Freigabe (einmal wirksam).
+     */
+    async platz(signal?: AbortSignal): Promise<() => void> {
+        if (signal?.aborted) throw new KeysFetchError('aborted');
+        if (this.laufend >= KeyRunState.MAX_PARALLEL) {
+            await new Promise<void>((weiter, ab) => {
+                const wartender = { weiter: () => (signal?.removeEventListener('abort', abbruch), weiter()) };
+                const abbruch = () => {
+                    const i = this.wartend.indexOf(wartender);
+                    if (i >= 0) this.wartend.splice(i, 1);
+                    ab(new KeysFetchError('aborted'));
+                };
+                signal?.addEventListener('abort', abbruch, { once: true });
+                this.wartend.push(wartender);
+            });
+        } else {
+            this.laufend++;
+        }
+        let frei = false;
+        return () => {
+            if (frei) return;
+            frei = true;
+            const naechster = this.wartend.shift();
+            // Der Platz geht direkt an den naechsten Wartenden ueber; ohne Wartende wird er frei.
+            if (naechster) naechster.weiter();
+            else this.laufend--;
+        };
+    }
+
+    /** Wie viele Abrufe dieses Laufs gerade laufen (Tests). */
+    get laufendeAbrufe(): number {
+        return this.laufend;
     }
 
     /**
@@ -185,7 +307,16 @@ export interface KeysOutboundRequest {
     timeoutMs: number;
     /** Abbruch durch den Aufrufer (Base-Dog-Schluessel, Teil 6); keys.fetch setzt keinen. */
     signal?: AbortSignal;
+    /** Wie der Rumpf zurueckkommt: Text (UTF-8, Standard) oder `bytes` (unveraendert, in `bytes`; nur Base-Dogs). */
+    antwort?: 'bytes';
+    /** Groesster Rumpf in Bytes; Standard 5 MB. */
+    maxBytes?: number;
+    /** Absolute Frist bis zum Ende des Rumpfs; Standard KEYS_RUMPF_FRIST_MS. */
+    rumpfFristMs?: number;
 }
+
+/** Was das Netz liefert: mit `antwort: 'bytes'` die Bytes in `bytes` (`body` leer). */
+export type KeysNetzAntwort = KeysFetchResult & { bytes?: Buffer };
 
 /** Die Argumente eines Aufrufs in fester Form (URL-Text mit Platzhaltern, Methode, String-Header, String-Body). */
 export interface KeysParsedRequest {
@@ -193,6 +324,9 @@ export interface KeysParsedRequest {
     method: string;
     headers: Record<string, string>;
     body?: string;
+    /** Nur fuer Base-Dogs (schluessel.fetch): `bytes`, dann auch `maxBytes`. */
+    antwort?: 'bytes';
+    maxBytes?: number;
 }
 
 /** Wie ein Abruf mit eingesetzten Schluesseln laufen soll (keys.fetch und Base-Dog-Schluessel teilen ihn). */
@@ -224,7 +358,7 @@ export interface KeysNetwork {
     /** Alle Adressen eines Hostnamens (A und AAAA). */
     resolve(hostname: string): Promise<string[]>;
     /** Die Anfrage an genau `address` — keine zweite Aufloesung (DNS-Rebinding), keine Umleitung. */
-    send(request: KeysOutboundRequest): Promise<KeysFetchResult>;
+    send(request: KeysOutboundRequest): Promise<KeysNetzAntwort>;
 }
 
 /** Das echte Netz: node:http(s) mit gepinnter Adresse; TLS prueft weiter gegen den Hostnamen. */
@@ -234,61 +368,139 @@ export const nodeKeysNetwork: KeysNetwork = {
         return records.map((r) => r.address);
     },
 
-    send(request: KeysOutboundRequest): Promise<KeysFetchResult> {
+    send(request: KeysOutboundRequest): Promise<KeysNetzAntwort> {
         const { url, address } = request;
         const family = isIP(address);
         const lib = url.protocol === 'https:' ? https : http;
-        return new Promise<KeysFetchResult>((resolve, reject) => {
-            const req = lib.request(
-                {
-                    protocol: url.protocol,
-                    hostname: url.hostname,
-                    port: url.port || undefined,
-                    path: `${url.pathname}${url.search}`,
-                    method: request.method,
-                    headers:
-                        request.body !== undefined
-                            ? { ...request.headers, 'content-length': String(Buffer.byteLength(request.body)) }
-                            : request.headers,
-                    lookup: (_host: string, options: any, cb: any) => {
-                        if (options && options.all) cb(null, [{ address, family }]);
-                        else cb(null, address, family);
+        return new Promise<KeysNetzAntwort>((resolve, reject) => {
+            // Genau einmal entschieden: Erfolg, Fehler, Abbruch, Frist — kein Promise bleibt haengen, kein Ausgang zweimal.
+            let entschieden = false;
+            let req: http.ClientRequest | null = null;
+            const frist = setTimeout(
+                () => scheitere(new Error(`timeout after ${request.rumpfFristMs ?? KEYS_RUMPF_FRIST_MS} ms`)),
+                request.rumpfFristMs ?? KEYS_RUMPF_FRIST_MS,
+            );
+            const scheitere = (err: Error) => {
+                if (entschieden) return;
+                entschieden = true;
+                clearTimeout(frist);
+                req?.destroy(err);
+                reject(err);
+            };
+            const gelingt = (antwort: KeysNetzAntwort) => {
+                if (entschieden) return;
+                entschieden = true;
+                clearTimeout(frist);
+                resolve(antwort);
+            };
+            try {
+                req = lib.request(
+                    {
+                        protocol: url.protocol,
+                        hostname: url.hostname,
+                        port: url.port || undefined,
+                        path: `${url.pathname}${url.search}`,
+                        method: request.method,
+                        headers:
+                            request.body !== undefined
+                                ? { ...request.headers, 'content-length': String(Buffer.byteLength(request.body)) }
+                                : request.headers,
+                        lookup: (_host: string, options: any, cb: any) => {
+                            if (options && options.all) cb(null, [{ address, family }]);
+                            else cb(null, address, family);
+                        },
+                        ...(request.signal ? { signal: request.signal } : {}),
                     },
-                    ...(request.signal ? { signal: request.signal } : {}),
-                },
-                (res) => {
-                    const encoding = String(res.headers['content-encoding'] || '').toLowerCase();
-                    const stream =
-                        encoding === 'gzip'
-                            ? res.pipe(zlib.createGunzip())
-                            : encoding === 'deflate'
-                              ? res.pipe(zlib.createInflate())
-                              : encoding === 'br'
-                                ? res.pipe(zlib.createBrotliDecompress())
-                                : res;
-                    const chunks: Buffer[] = [];
-                    let size = 0;
-                    stream.on('data', (chunk: Buffer) => {
-                        size += chunk.length;
-                        if (size > MAX_RESPONSE_BYTES) {
-                            req.destroy(new Error(`response larger than ${MAX_RESPONSE_BYTES} bytes`));
+                    (res) => {
+                        const encoding = String(res.headers['content-encoding'] || '')
+                            .trim()
+                            .toLowerCase();
+                        // Nur was der Server entpacken kann, kommt an den Scrub; alles andere (zstd, x-gzip, Ketten) wird
+                        // nicht gelesen — der Wert ginge sonst gepackt an ihm vorbei.
+                        const transfer = String(res.headers['transfer-encoding'] || '')
+                            .trim()
+                            .toLowerCase();
+                        if (!ENTPACKBAR.has(encoding) || (transfer !== '' && transfer !== 'chunked')) {
+                            scheitere(new Error('unsupported_encoding'));
                             return;
                         }
-                        chunks.push(chunk);
-                    });
-                    stream.on('error', reject);
-                    stream.on('end', () => {
-                        const headers: Record<string, string> = {};
-                        for (const [name, value] of Object.entries(res.headers)) {
-                            if (value === undefined) continue;
-                            headers[name] = Array.isArray(value) ? value.join(', ') : String(value);
+                        const max = request.maxBytes ?? MAX_RESPONSE_BYTES;
+                        // HEAD, 1xx, 204 und 304 haben keinen Rumpf, auch wenn content-length etwas nennt.
+                        const status = res.statusCode ?? 0;
+                        const ohneRumpf = request.method === 'HEAD' || status < 200 || status === 204 || status === 304;
+                        const genannt = Number(res.headers['content-length']);
+                        const laenge =
+                            !ohneRumpf && (encoding === '' || encoding === 'identity') && Number.isSafeInteger(genannt) && genannt >= 0
+                                ? genannt
+                                : null;
+                        if (laenge !== null && laenge > max) {
+                            scheitere(new Error(`response larger than ${max} bytes`));
+                            return;
                         }
-                        resolve({ status: res.statusCode ?? 0, headers, body: Buffer.concat(chunks).toString('utf8') });
-                    });
-                },
-            );
-            req.setTimeout(request.timeoutMs, () => req.destroy(new Error(`timeout after ${request.timeoutMs} ms`)));
-            req.on('error', reject);
+                        const chunks: Buffer[] = [];
+                        let size = 0;
+                        // Bytes mit genannter Laenge: gleich in EINEN Buffer lesen (kein Chunk-Stapel plus Kopie am Ende).
+                        let ziel: Buffer | null =
+                            request.antwort === 'bytes' && laenge !== null && laenge > 0 ? Buffer.allocUnsafeSlow(laenge) : null;
+                        const decoder =
+                            encoding === 'gzip'
+                                ? zlib.createGunzip()
+                                : encoding === 'deflate'
+                                  ? zlib.createInflate()
+                                  : encoding === 'br'
+                                    ? zlib.createBrotliDecompress()
+                                    : null;
+                        const quelle: NodeJS.ReadableStream = decoder ?? res;
+                        quelle.on('data', (chunk: Buffer) => {
+                            if (entschieden) return;
+                            size += chunk.length;
+                            if (size > max) {
+                                scheitere(new Error(`response larger than ${max} bytes`));
+                                return;
+                            }
+                            if (ziel && size <= ziel.length) {
+                                chunk.copy(ziel, size - chunk.length);
+                                return;
+                            }
+                            if (ziel) {
+                                // Mehr als genannt: ab hier wie ohne Laenge.
+                                chunks.push(ziel.subarray(0, size - chunk.length));
+                                ziel = null;
+                            }
+                            chunks.push(chunk);
+                        });
+                        // pipeline bzw. finished melden auch Abbruch und vorzeitiges Ende (Socket zu, `aborted`, `close` ohne
+                        // `end`) — mit res.pipe blieb ein abgebrochener gepackter Rumpf fuer immer offen.
+                        const fertig = (err?: Error | null) => {
+                            if (err) {
+                                scheitere(err);
+                                return;
+                            }
+                            if (entschieden) return;
+                            const headers: Record<string, string> = {};
+                            for (const [name, value] of Object.entries(res.headers)) {
+                                if (value === undefined) continue;
+                                headers[name] = Array.isArray(value) ? value.join(', ') : String(value);
+                            }
+                            const rumpf = ziel ? ziel.subarray(0, size) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size);
+                            ziel = null;
+                            chunks.length = 0;
+                            gelingt(
+                                request.antwort === 'bytes'
+                                    ? { status, headers, body: '', bytes: rumpf }
+                                    : { status, headers, body: rumpf.toString('utf8') },
+                            );
+                        };
+                        if (decoder) stream.pipeline(res, decoder, fertig);
+                        else stream.finished(res, fertig);
+                    },
+                );
+            } catch (err) {
+                scheitere(err instanceof Error ? err : new Error('network_error'));
+                return;
+            }
+            req.setTimeout(request.timeoutMs, () => scheitere(new Error(`timeout after ${request.timeoutMs} ms`)));
+            req.on('error', scheitere);
             if (request.body !== undefined) req.write(request.body);
             req.end();
         });
@@ -398,7 +610,7 @@ export class KeysCapability {
      * (URL-kodiert in der URL, roh in Header-Werten und Body), nur https, Host gegen die Allowlist JEDES Schluessels (und
      * `auchErlaubtDurch`), Aufloesung gegen private Netze und gepinnt (kein DNS-Rebinding), Kontingent, keine Umleitung
      * (der Status kommt zurueck, gefolgt wird nie), Antwort ohne Set-Cookie/Authorization und ohne jeden benutzten Wert.
-     * Jeder Fehlertext ist bereinigt.
+     * Jeder Fehlertext ist bereinigt. Mit `antwort: 'bytes'` (nur Base-Dogs) die bereinigten Bytes in `bytes`.
      */
     static async abrufMitSchluesseln(
         store: KeyStoreService,
@@ -407,7 +619,7 @@ export class KeysCapability {
         request: KeysParsedRequest,
         resolvedKeys: ReadonlyMap<string, ResolvedKey>,
         optionen: KeysAbrufOptionen,
-    ): Promise<KeysFetchResult> {
+    ): Promise<KeysNetzAntwort> {
         const name = optionen.name;
         const substitute = (text: string, encode: boolean) =>
             text.replace(PLACEHOLDER_RX, (_m, alias: string) => {
@@ -433,55 +645,103 @@ export class KeysCapability {
         }
         if (optionen.auchErlaubtDurch && !hostAllowedBy(hostname, optionen.auchErlaubtDurch))
             throw new KeysFetchError('domain_not_allowed');
-        let addresses: string[];
+
+        // Hoechstens KeyRunState.MAX_PARALLEL Abrufe je Lauf; das Laufende bricht wartende und laufende ab.
+        const signal = KeysCapability.signalAus(optionen.signal, run.laufEnde);
+        let frei: () => void;
         try {
-            addresses = isIP(hostname) ? [hostname] : await network.resolve(hostname);
+            frei = await run.platz(signal);
         } catch {
-            throw new KeysFetchError(`${name}: host not found`);
+            throw new KeysFetchError(`${name} failed: aborted`);
         }
-        if (addresses.length === 0 || addresses.some((a) => isPrivateNetworkAddress(a))) throw new KeysFetchError('domain_not_allowed');
-
-        // Kontingente (Quota je Key, Besucher-Limit), atomar in der Datenbank.
-        // Ein Fehler der Datenbank geht nie mit seinem Text hinaus (er nennt Host und Port des DB-Servers).
-        let kontingent: string | null;
         try {
-            kontingent = await optionen.kontingent();
-        } catch {
-            kontingent = 'kontingent_fehler';
-        }
-        if (kontingent) throw new KeysFetchError(kontingent);
+            let addresses: string[];
+            try {
+                addresses = isIP(hostname) ? [hostname] : await network.resolve(hostname);
+            } catch {
+                throw new KeysFetchError(`${name}: host not found`);
+            }
+            if (addresses.length === 0 || addresses.some((a) => isPrivateNetworkAddress(a))) throw new KeysFetchError('domain_not_allowed');
 
-        // Die Werte gehoeren ab jetzt zum Scrub des Laufs.
-        for (const { secret } of resolvedKeys.values()) run.remember(secret);
+            // Kontingente (Quota je Key, Besucher-Limit), atomar in der Datenbank.
+            // Ein Fehler der Datenbank geht nie mit seinem Text hinaus (er nennt Host und Port des DB-Servers).
+            let kontingent: string | null;
+            try {
+                kontingent = await optionen.kontingent();
+            } catch {
+                kontingent = 'kontingent_fehler';
+            }
+            if (kontingent) throw new KeysFetchError(kontingent);
 
-        // Der Aufruf — Host, Timeout, keine Umleitungen.
-        const headers: Record<string, string> = {};
-        for (const [headerName, value] of Object.entries(request.headers)) headers[headerName] = substitute(value, false);
-        let response: KeysFetchResult;
-        try {
-            response = await network.send({
-                url,
-                address: addresses[0],
-                method: request.method,
-                headers,
-                body: request.body === undefined ? undefined : substitute(request.body, false),
-                timeoutMs: optionen.timeoutMs,
-                ...(optionen.signal ? { signal: optionen.signal } : {}),
-            });
-        } catch (err) {
-            // Nur eine feste Kategorie — nie der Text des Netz-Stacks: der nennt Adresse und Port (Port-Scan-Orakel) und
-            // koennte Teile der Anfrage tragen.
-            throw new KeysFetchError(`${name} failed: ${KeysCapability.netzFehlerArt(err, optionen.signal)}`);
-        }
-        const now = new Date();
-        await Promise.all([...resolvedKeys.values()].map(({ row }) => store.touch(row.id, now)));
+            // Die Werte gehoeren ab jetzt zum Scrub des Laufs.
+            for (const { secret } of resolvedKeys.values()) run.remember(secret);
 
-        const outHeaders: Record<string, string> = {};
-        for (const [headerName, value] of Object.entries(response.headers ?? {})) {
-            if (DROPPED_RESPONSE_HEADERS.has(headerName.toLowerCase())) continue;
-            outHeaders[headerName.toLowerCase()] = run.scrubText(String(value));
+            // Der Aufruf — Host, Timeout, keine Umleitungen. `accept-encoding` setzt nur der Server: nur was er entpacken
+            // kann, kommt am Scrub vorbei.
+            const headers: Record<string, string> = {};
+            for (const [headerName, value] of Object.entries(request.headers)) {
+                const klein = headerName.toLowerCase();
+                if (klein === 'accept-encoding' || klein === 'te') continue;
+                headers[headerName] = substitute(value, false);
+            }
+            headers['accept-encoding'] = KEYS_ACCEPT_ENCODING;
+            let response: KeysNetzAntwort;
+            try {
+                response = await network.send({
+                    url,
+                    address: addresses[0],
+                    method: request.method,
+                    headers,
+                    body: request.body === undefined ? undefined : substitute(request.body, false),
+                    timeoutMs: optionen.timeoutMs,
+                    ...(signal ? { signal } : {}),
+                    ...(request.antwort ? { antwort: request.antwort, maxBytes: request.maxBytes } : {}),
+                });
+            } catch (err) {
+                // Nur eine feste Kategorie — nie der Text des Netz-Stacks: der nennt Adresse und Port (Port-Scan-Orakel) und
+                // koennte Teile der Anfrage tragen.
+                throw new KeysFetchError(`${name} failed: ${KeysCapability.netzFehlerArt(err, signal)}`);
+            }
+            // Auch fuer ein Netz, das selbst nicht prueft: eine Kodierung, die der Server nicht entpackt hat, geht nie hinaus.
+            for (const [headerName, value] of Object.entries(response.headers ?? {})) {
+                const klein = headerName.toLowerCase();
+                const wert = String(value).trim().toLowerCase();
+                if (
+                    (klein === 'content-encoding' && !ENTPACKBAR.has(wert)) ||
+                    (klein === 'transfer-encoding' && wert !== '' && wert !== 'chunked')
+                )
+                    throw new KeysFetchError(`${name} failed: unsupported_encoding`);
+            }
+            const bytes = request.antwort === 'bytes' ? (response.bytes ?? Buffer.from(String(response.body ?? ''), 'utf8')) : null;
+            const now = new Date();
+            await Promise.all([...resolvedKeys.values()].map(({ row }) => store.touch(row.id, now)));
+
+            const outHeaders: Record<string, string> = {};
+            for (const [headerName, value] of Object.entries(response.headers ?? {})) {
+                if (DROPPED_RESPONSE_HEADERS.has(headerName.toLowerCase())) continue;
+                outHeaders[headerName.toLowerCase()] = run.scrubText(String(value));
+            }
+            if (!bytes) return { status: response.status, headers: outHeaders, body: run.scrubText(String(response.body ?? '')) };
+            let sauber: Buffer;
+            try {
+                sauber = run.scrubBytes(bytes);
+            } catch {
+                throw new KeysFetchError(`${name} failed: too_many_key_matches`);
+            }
+            // Der Ersatz ist laenger als ein kurzer Wert: auch nach dem Scrub gilt die Grenze des Aufrufs.
+            if (sauber.length > (request.maxBytes ?? MAX_RESPONSE_BYTES)) throw new KeysFetchError(`${name} failed: response_too_large`);
+            return { status: response.status, headers: outHeaders, body: '', bytes: sauber };
+        } finally {
+            frei();
         }
-        return { status: response.status, headers: outHeaders, body: run.scrubText(String(response.body ?? '')) };
+    }
+
+    /** Abbruch durch den Aufrufer und durch das Laufende — eins von beiden genuegt. */
+    private static signalAus(a: AbortSignal | undefined, b: AbortSignal | undefined): AbortSignal | undefined {
+        // Immer ein eigenes Signal je Abruf: Warte- und Netz-Listener haengen dann daran, nicht am geteilten Laufende-Signal
+        // (AbortSignal.any meldet sich bei den Quellen ohne Event-Listener an — keine Listener-Warnung bei vielen Abrufen).
+        const quellen = [a, b].filter((x): x is AbortSignal => !!x);
+        return quellen.length > 0 ? AbortSignal.any(quellen) : undefined;
     }
 
     /**
@@ -520,7 +780,7 @@ export class KeysCapability {
     }
 
     /** Die Argumente des Dogs in eine feste Form: URL-Text, Methode, String-Header, String-Body. */
-    static parseRequest(rawUrl: unknown, rawOpts: unknown, name = 'keys.fetch'): KeysParsedRequest {
+    static parseRequest(rawUrl: unknown, rawOpts: unknown, name = 'keys.fetch', bytesErlaubt = false): KeysParsedRequest {
         if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 8192)
             throw new KeysFetchError(`${name}: url must be a string`);
         const opts = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {}) as Record<string, unknown>;
@@ -539,10 +799,47 @@ export class KeysCapability {
             if (!headers['content-type']) headers['content-type'] = 'application/json';
         }
         if (body !== undefined && body.length > MAX_REQUEST_BODY) throw new KeysFetchError(`${name}: body too large`);
-        return { url: rawUrl, method, headers, ...(body !== undefined ? { body } : {}) };
+        return {
+            url: rawUrl,
+            method,
+            headers,
+            ...(body !== undefined ? { body } : {}),
+            ...KeysCapability.antwortAus(opts, name, bytesErlaubt),
+        };
     }
 
-    /** Die Art eines Netzfehlers ohne Adresse, Port oder Text: timeout, aborted, response_too_large, tls_error, network_error. */
+    /**
+     * `antwort` und `maxBytes` eines Aufrufs. Sandbox-`keys.fetch` antwortet nur mit Text: beide Optionen werden dort
+     * abgewiesen (keine Binaerantwort fuer fremden Dog-Code). Base-Dogs (`bytesErlaubt`): `text` oder `bytes`, `maxBytes`
+     * nur mit `bytes`, 1..8 MB, Standard 5 MB.
+     */
+    private static antwortAus(
+        opts: Record<string, unknown>,
+        name: string,
+        bytesErlaubt: boolean,
+    ): Pick<KeysParsedRequest, 'antwort' | 'maxBytes'> {
+        if (!bytesErlaubt) {
+            if (opts.antwort !== undefined || opts.maxBytes !== undefined)
+                throw new KeysFetchError(`${name}: no binary responses — the options antwort and maxBytes are for base dogs only`);
+            return {};
+        }
+        const antwort = opts.antwort ?? 'text';
+        if (antwort !== 'text' && antwort !== 'bytes') throw new KeysFetchError(`${name}: antwort must be 'text' or 'bytes'`);
+        const maxBytes = opts.maxBytes;
+        if (antwort === 'text') {
+            if (maxBytes !== undefined) throw new KeysFetchError(`${name}: maxBytes only with antwort 'bytes'`);
+            return {};
+        }
+        if (maxBytes === undefined) return { antwort, maxBytes: MAX_RESPONSE_BYTES };
+        if (typeof maxBytes !== 'number' || !Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_RESPONSE_BYTES_ROH)
+            throw new KeysFetchError(`${name}: maxBytes must be an integer from 1 to ${MAX_RESPONSE_BYTES_ROH}`);
+        return { antwort, maxBytes };
+    }
+
+    /**
+     * Die Art eines Netzfehlers ohne Adresse, Port oder Text: timeout, aborted, response_too_large, unsupported_encoding,
+     * tls_error, network_error.
+     */
     static netzFehlerArt(err: unknown, signal?: AbortSignal): string {
         if (signal?.aborted) return 'aborted';
         const e = err as { name?: unknown; code?: unknown; message?: unknown } | null;
@@ -550,6 +847,7 @@ export class KeysCapability {
         const message = typeof e?.message === 'string' ? e.message : '';
         if (e?.name === 'AbortError' || code === 'ETIMEDOUT' || /^timeout after \d+ ms$/.test(message)) return 'timeout';
         if (/^response larger than \d+ bytes$/.test(message)) return 'response_too_large';
+        if (message === 'unsupported_encoding') return message;
         if (/^(ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED)/.test(code)) return 'tls_error';
         return 'network_error';
     }

@@ -1,6 +1,6 @@
 {
   "name": "slopdogs",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "SlopDogs — dogs hunt data: Kennels, Waves, Serialized TypeScript in the void. Express, Angular, Prisma.",
   "main": "main.ts",
   "repository": {
@@ -50,7 +50,7 @@
     "format:check": "node scripts/format-check.cjs",
     "format:baseline": "node scripts/format-check.cjs --update",
     "test": "npm run typecheck && npm run check:integration-dogs && npm run check:dog-packs && npm run check:env-catalog && npm run check:prisma-schemas && npm run lint:docs && npm run lint && npm run format:check && npm run test:unit",
-    "test:unit": "node -r ts-node/register --test test/unit/heavyRequestLimiterLease.test.ts test/unit/versionsZeit.test.ts test/unit/schalterArgumente.test.ts test/unit/kennelListeProjekt.test.ts test/unit/lineageZuordnung.test.ts test/unit/versionenSchlank.test.ts test/unit/projektStore.test.ts test/unit/projektRegeln.test.ts test/unit/projektRollen.test.ts test/unit/projektUebergaenge.test.ts test/unit/projektMelder.test.ts test/unit/projektNira.test.ts test/unit/projektBindungNira.test.ts test/unit/projektAnsichten.test.ts",
+    "test:unit": "node -r ts-node/register --test test/unit/heavyRequestLimiterLease.test.ts test/unit/versionsZeit.test.ts test/unit/schalterArgumente.test.ts test/unit/kennelListeProjekt.test.ts test/unit/lineageZuordnung.test.ts test/unit/versionenSchlank.test.ts test/unit/projektStore.test.ts test/unit/projektRegeln.test.ts test/unit/projektRollen.test.ts test/unit/projektUebergaenge.test.ts test/unit/projektMelder.test.ts test/unit/projektNira.test.ts test/unit/projektBindungNira.test.ts test/unit/projektAnsichten.test.ts test/unit/keysAntwortBase64.test.ts test/unit/keysAntwortGrenzen.test.ts",
     "test:startup": "node scripts/run-startup-tests.cjs",
     "test:mcp:integration": "node mcp/integration/mcp-gateway.integration.cjs",
     "test:mcp:integration:int": "cross-env NODE_ENV=integration node -r ./scripts/load-env.cjs mcp/integration/mcp-gateway.integration.cjs"
@@ -110,7 +110,7 @@
     "@martinschmieschek/slopdogs-dogs-storm": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-storm%400.4.0/martinschmieschek-slopdogs-dogs-storm-0.4.0.tgz",
     "@martinschmieschek/slopdogs-dogs-sun": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-sun%400.4.0/martinschmieschek-slopdogs-dogs-sun-0.4.0.tgz",
     "@martinschmieschek/slopdogs-dogs-talking": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-talking%400.3.1/martinschmieschek-slopdogs-dogs-talking-0.3.1.tgz",
-    "@martinschmieschek/slopdogs-dogs-telegram": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-telegram%400.1.0/martinschmieschek-slopdogs-dogs-telegram-0.1.0.tgz",
+    "@martinschmieschek/slopdogs-dogs-telegram": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-telegram%400.2.0/martinschmieschek-slopdogs-dogs-telegram-0.2.0.tgz",
     "@martinschmieschek/slopdogs-dogs-transit-trips": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-transit-trips%400.3.0/martinschmieschek-slopdogs-dogs-transit-trips-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-translate": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-translate%400.3.0/martinschmieschek-slopdogs-dogs-translate-0.3.0.tgz",
     "@martinschmieschek/slopdogs-dogs-travel": "https://github.com/MartinSchmieschek/slopdogs-base-dogs/releases/download/%40martinschmieschek%2Fslopdogs-dogs-travel%400.3.0/martinschmieschek-slopdogs-dogs-travel-0.3.0.tgz",

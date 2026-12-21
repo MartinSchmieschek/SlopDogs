@@ -645,13 +645,14 @@ export class KennelRunHandler {
         const watchToken = Watchpost.shared?.runStarted(lineageId, source);
         let waveCount: number | undefined;
         let leadFailed = false;
-        const keyRun = new KeyRunState();
         const counted = KennelRunHandler.countsInStats(source);
         const trace = new KennelRunTrace();
         let laufAnbieter: LaufVerbindungsAnbieter | null = null;
         let laufSchluessel: LaufSchluesselAnbieter | null = null;
         // Teil 7: Freigabe- und Ablage-Anbieter gelten nur in ihrem Lauf; Datei-Ergebnisse, die keiner ausliefert, gehen weg.
         const laufEnde = new AbortController();
+        // Das Laufende bricht auch laufende und wartende keys.fetch/schluessel.fetch dieses Laufs ab.
+        const keyRun = new KeyRunState(laufEnde.signal);
         let season: Awaited<ReturnType<KennelRun['run']>> | null = null;
         // Die Dogs des Laufs, sobald gefuellt — auch wenn der Lauf danach scheitert, gibt das finally ihre Dateien frei (N7).
         let laufDogs: readonly unknown[] = [];
