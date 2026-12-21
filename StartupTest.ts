@@ -493,7 +493,7 @@ export class StartupTest {
             // core 0.3.9: Plugin-Speicher, jsonStore-Sperre, eigener Host je Plugin, host.schluessel, Policy-Fix keys.fetch und
             // Base-Dog-Schluessel, Plugin-Seiten mit Server-CSP.
             if (this.nur('pluginHost')) {
-                await new PluginHostTests((name, passed, error) => this.addResult(name, passed, error), app).run();
+                await new PluginHostTests((name, passed, error) => this.addResult(name, passed, error), app, baseDogsMap).run();
             }
 
             // Kennel-Shell-Prototyp: Feld shellFaehigkeiten, MCP-Pruefung, Shell-Route, Gemini-Key je Kennel (eigener, Besitzer, Limit, anonym).

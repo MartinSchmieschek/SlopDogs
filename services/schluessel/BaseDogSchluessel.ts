@@ -23,7 +23,7 @@
 import type { ISchluessel, SchluesselAnfrage, SchluesselHerkunft } from '@martinschmieschek/slopdogs-core';
 import type { ISchluesselAnbieter, SchluesselAnfrageAnAnbieter, VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
 import { KEY_ALIAS_RX, KeyStoreService, type UserKeyRow } from '../KeyStoreService';
-import { KeyRunState, KeysCapability, KeysFetchError, nodeKeysNetwork, type KeysFetchResult, type KeysNetwork } from '../keysCapability';
+import { KeyRunState, KeysCapability, KeysFetchError, nodeKeysNetwork, type KeysNetwork, type KeysNetzAntwort } from '../keysCapability';
 
 /** Ein Fehler eines Base-Dog-Schluessels — der Text traegt nie einen Wert. */
 export class SchluesselFehler extends Error {
@@ -190,6 +190,15 @@ interface LaufSchluesselUmgebung {
     offen: () => boolean;
 }
 
+/** Die Kopfzeile, an der ein Base-Dog erkennt, dass der Rumpf die rohen Bytes sind (`bytes`, 0.15.0). */
+export const ANTWORT_KOPF = 'x-slopdogs-antwort';
+
+/** Wie `schluessel.fetch` den Rumpf liefert: `text` (UTF-8, Standard) oder `bytes` (unveraendert, ohne base64-Umweg). */
+export type SchluesselAntwortArt = 'text' | 'bytes';
+
+/** `SchluesselAnfrage` aus core, dazu die Rumpf-Art (0.15.0) — aeltere Dogs reichen sie nicht und bekommen Text. */
+export type SchluesselAnfrageMitAntwort = SchluesselAnfrage & { antwort?: SchluesselAntwortArt; maxBytes?: number };
+
 /** Status ohne Rumpf (Response wirft sonst). */
 const OHNE_RUMPF = new Set([101, 204, 205, 304]);
 
@@ -224,16 +233,28 @@ export class LaufSchluessel implements ISchluessel {
         this.fingerabdruck = fingerabdruck;
     }
 
-    async fetch(url: string, init: SchluesselAnfrage = {}): Promise<Response> {
+    /**
+     * Wie `keys.fetch`; dazu (0.15.0) `antwort: 'bytes'` mit `maxBytes` (1..8 MB, Standard 5 MB): der Rumpf der Response
+     * sind dann die bereinigten Bytes selbst (`arrayBuffer()`), erkennbar an der Kopfzeile `x-slopdogs-antwort: bytes`.
+     * base64 gibt es nur auf dem Sandbox-Weg (`keys.fetch`), ein Base-Dog bekommt die Bytes ohne Umweg.
+     */
+    async fetch(url: string, init: SchluesselAnfrageMitAntwort = {}): Promise<Response> {
         const u = this.#umgebung;
         const name = `schluessel.fetch (${this.alias})`;
         if (!u.offen()) throw new SchluesselFehler('lauf_beendet', `${name}: the key is only valid during its run`);
-        let ergebnis: KeysFetchResult;
+        let ergebnis: KeysNetzAntwort;
         try {
             const request = KeysCapability.parseRequest(
                 url,
-                { method: init.method, headers: LaufSchluessel.kopfzeilen(init.headers), body: init.body },
+                {
+                    method: init.method,
+                    headers: LaufSchluessel.kopfzeilen(init.headers),
+                    body: init.body,
+                    ...(init.antwort !== undefined ? { antwort: init.antwort } : {}),
+                    ...(init.maxBytes !== undefined ? { maxBytes: init.maxBytes } : {}),
+                },
                 name,
+                true,
             );
             const aliases = KeysCapability.aliasesIn(request);
             if (aliases.length === 0 || aliases.some((a) => a !== this.alias)) {
@@ -283,15 +304,36 @@ export class LaufSchluessel implements ISchluessel {
         }
         const headers = new Headers();
         for (const [kopf, wert] of Object.entries(ergebnis.headers)) {
-            // Gepackte Antworten sind schon entpackt; Laengen stimmen nach dem Scrub nicht mehr.
-            if (kopf === 'content-encoding' || kopf === 'content-length' || kopf === 'transfer-encoding') continue;
+            // Gepackte Antworten sind schon entpackt; Laengen stimmen nach dem Scrub nicht mehr. Die Marke der Rumpf-Art
+            // setzt nur der Server.
+            if (kopf === 'content-encoding' || kopf === 'content-length' || kopf === 'transfer-encoding' || kopf === ANTWORT_KOPF) continue;
             try {
                 headers.append(kopf, wert);
             } catch {
                 /* eine Kopfzeile, die Headers nicht annimmt, faellt weg */
             }
         }
-        return new Response(OHNE_RUMPF.has(ergebnis.status) ? null : ergebnis.body, { status: ergebnis.status, headers });
+        if (ergebnis.bytes) headers.set(ANTWORT_KOPF, 'bytes');
+        if (OHNE_RUMPF.has(ergebnis.status)) return new Response(null, { status: ergebnis.status, headers });
+        return new Response(ergebnis.bytes ? LaufSchluessel.strom(ergebnis.bytes) : ergebnis.body, { status: ergebnis.status, headers });
+    }
+
+    /**
+     * Die Bytes als Strom — die Response haelt so keine zweite Kopie; `arrayBuffer()` liest sie einmal aus. Ein Buffer, der
+     * nur einen Ausschnitt seines Speichers belegt (Node-Pool, Socket-Chunk), wird kopiert: ueber `.buffer` saehe ein Dog
+     * sonst fremde Bytes.
+     */
+    private static strom(bytes: Buffer): ReadableStream<Uint8Array> {
+        const eigen =
+            bytes.byteOffset === 0 && bytes.buffer.byteLength === bytes.length
+                ? new Uint8Array(bytes.buffer, 0, bytes.length)
+                : new Uint8Array(bytes);
+        return new ReadableStream<Uint8Array>({
+            start(c) {
+                if (eigen.length > 0) c.enqueue(eigen);
+                c.close();
+            },
+        });
     }
 
     toJSON(): string {
