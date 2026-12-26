@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0 (2026-12-26)
+
+### Added
+- Example project: when `ProjektDog` and `ProjektBeispiel` (dogs-projekt 0.2.0) are in the config, the server creates the system kennel `projekt-beispiel` at start (public, no owner). `/k/projekt-beispiel` shows a fixed sample project, the text an AI reads from a project kennel, and how to start your own. No login, no database rows of a project, nothing is written. The id is reserved like `datei`; an existing kennel of that id with an owner stays untouched and is reported in `/api/health`.
+
+### Changed
+- Pins `@martinschmieschek/slopdogs-dogs-projekt` 0.2.0.
+
 ## 0.15.0 (2026-12-21)
 
 ### Added
