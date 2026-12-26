@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.17.0 (2026-12-27)
+
+### Added
+- Tools for projects (MCP and Actions, dogs-projekt 0.3.0): `projekt_liste`, `projekt_anlegen`, `projekt_umbenennen`, `projekt_binden`, `projekt_loesen`. Your AI creates a project and binds kennels without a visit to the account page. Same roles, kennel rights and limits as there; settings and deleting stay on the website; answers carry no user ids. `projekt_binden` accepts only a private kennel that the user owns and has shared with nobody, and no listeners: any other binding would share the project and stays on the account page.
+
+### Changed
+- `detail` of a built or accepted task carries the whole result of the last build under the text (`Ergebnis:`, continued with `ab`), for editors and owners. Before, only the first 280 characters were readable.
+- Pins `@martinschmieschek/slopdogs-dogs-projekt` 0.3.0.
+
+### Fixed
+- Removing a binding: whoever may not bind is refused before the lookup and no longer learns whether a kennel is bound.
+
 ## 0.16.0 (2026-12-26)
 
 ### Added

@@ -30,6 +30,7 @@ import type { IProjektStore, ProjektEreignisZeile, ProjektKnotenZeile } from '..
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { getKennelTools } from '../../mcp/tools/kennels';
+import { pluginWerkzeuge } from '../../mcp/tools/plugins';
 import type { ToolDeps } from '../../mcp/tools/types';
 import { KennelCallCounter } from '../../services/KennelCallCounter';
 import { KennelFingerprints } from '../../services/kennelCache/KennelFingerprint';
@@ -172,6 +173,10 @@ export class ProjektTests {
             );
             await this.fall('Projekte Routen: 401, 403 mit Token, Origin null, Liste bis Delete project (4 Tabellen leer)', () =>
                 this.routenFall(),
+            );
+            await this.fall(
+                'Projekte Werkzeuge: anlegen, binden, umbenennen, loesen mit Token; Fremde, Editor und ohne Nutzer abgewiesen',
+                () => this.werkzeugFall(),
             );
         } finally {
             await this.kennels.cleanup();
@@ -696,6 +701,78 @@ export class ProjektTests {
     }
 
     // ------------------------------------------------------------------ Routen (Plugin `projekt`)
+
+    /** Dieselbe Verwaltung ueber MCP: der Nutzer kommt aus der Anmeldung, die Rechte rechnet der Dienst wie bei den Routen. */
+    private async werkzeugFall(): Promise<void> {
+        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });
+        const registry = PluginRegistry.ausBaseDogs([ProjektDog], () => ({ name: PROJEKT_PAKET }), host, {
+            hostFuer: (p) => host.fuerPlugin(p),
+        });
+        const werkzeuge = pluginWerkzeuge(registry, []);
+        const namen = werkzeuge.map((w) => w.name).join(',');
+        ProjektTests.erwarte(namen === 'projekt_liste,projekt_anlegen,projekt_umbenennen,projekt_binden,projekt_loesen', `Namen: ${namen}`);
+        const rufe = async (name: string, args: Record<string, unknown>, id: string | null): Promise<{ fehler: boolean; text: string }> => {
+            const ctx: AuthCtx = id
+                ? { user: { id, email: `${id}@test.invalid`, name: null }, isSuperUser: false, via: 'bearer' }
+                : { user: null, isSuperUser: true };
+            const out = await werkzeuge.find((w) => w.name === name)!.handler(args, ctx, {} as ToolDeps);
+            return { fehler: out.isError === true, text: out.content.map((c) => c.text).join('') };
+        };
+        const gut = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+            const r = await rufe(name, args, this.O);
+            ProjektTests.erwarte(!r.fehler, `${name}: ${r.text}`);
+            ProjektTests.erwarte(!r.text.includes(this.O), `${name} nennt eine Nutzer-ID`);
+            return JSON.parse(r.text) as Record<string, unknown>;
+        };
+        const nein = async (name: string, args: Record<string, unknown>, id: string | null, code: string): Promise<void> => {
+            const r = await rufe(name, args, id);
+            ProjektTests.erwarte(r.fehler && r.text.includes(`${code}: `), `${name} erwartet ${code}: ${r.text}`);
+        };
+        const pid = String((await gut('projekt_anlegen', { titel: 'Von der KI' })).pid);
+        const k = await this.kennel('w2', { ownerId: this.O });
+        const fremd = await this.kennel('w3', { ownerId: this.F });
+        const gebunden = (await gut('projekt_binden', { pid, kennel: k.id })).bindungen as { kennel: string; art: string; lebt: boolean }[];
+        ProjektTests.erwarte(gebunden.length === 1 && gebunden[0].kennel === k.id && gebunden[0].art === 'voll', JSON.stringify(gebunden));
+        await this.ok(k.id, this.O, { op: 'anlegen', art: 'frage', titel: 'Aus dem Lauf' });
+        await nein('projekt_binden', { pid, kennel: k.id, erneuern: true }, this.O, 'konflikt');
+        // Ein fremder privater Kennel sieht aus wie keiner; ein fremdes Projekt auch.
+        await nein('projekt_binden', { pid, kennel: fremd.id }, this.O, 'nicht_gefunden');
+        for (const [name, args] of [
+            ['projekt_liste', { pid }],
+            ['projekt_umbenennen', { pid, titel: 'gekapert' }],
+            ['projekt_binden', { pid, kennel: fremd.id }],
+            ['projekt_loesen', { pid, kennel: k.id }],
+        ] as const) {
+            await nein(name, args, this.F, 'nicht_gefunden');
+            await nein(name, args, null, 'no_identity');
+        }
+        // Was das Projekt weitergaebe, bindet kein Werkzeug: oeffentlich, run-only, geteilt, fremd mit Editor-Recht, Lauscher.
+        const teilend = [
+            await this.kennel('w4', { ownerId: this.O, visibility: 'public' }),
+            await this.kennel('w5', { ownerId: this.O, visibility: 'run-only' }),
+            await this.kennel('w6', { ownerId: this.O, editors: [this.E] }),
+            await this.kennel('w7', { ownerId: this.O, viewers: [this.L] }),
+            await this.kennel('w8', { ownerId: this.O, runners: [this.L] }),
+            await this.kennel('w9', { ownerId: this.F, editors: [this.O] }),
+        ];
+        for (const t of teilend) await nein('projekt_binden', { pid, kennel: t.id }, this.O, 'keine_rechte');
+        const allein = await this.kennel('w10', { ownerId: this.O });
+        await nein('projekt_binden', { pid, kennel: allein.id, art: 'lauscher' }, this.O, 'keine_rechte');
+        // Der Mensch bindet den geteilten Kennel (ohne die Schranke). Tot und neu angelegt erneuert ihn auch kein Werkzeug.
+        const geteilt = teilend[2];
+        await this.binde(this.O, pid, geteilt.id, 'voll');
+        await nein('projekt_umbenennen', { pid, titel: 'gekapert' }, this.E, 'keine_rechte');
+        ProjektTests.erwarte((await this.deps.kennelsController.delete(geteilt.id)).ok, 'w6 loeschen');
+        await this.kennel('w6', { ownerId: this.O, editors: [this.E] });
+        await nein('projekt_binden', { pid, kennel: geteilt.id, erneuern: true }, this.O, 'keine_rechte');
+        ProjektTests.erwarte((await this.dienst.neuBinden(this.O, pid, geteilt.id)).ok, 'der Mensch bindet neu');
+        await gut('projekt_loesen', { pid, kennel: geteilt.id });
+        ProjektTests.erwarte((await gut('projekt_umbenennen', { pid, titel: 'Neuer Titel' })).titel === 'Neuer Titel', 'umbenennen');
+        ProjektTests.erwarte(JSON.stringify(await gut('projekt_liste', {})).includes(pid), 'Liste');
+        const leer = (await gut('projekt_loesen', { pid, kennel: k.id })).bindungen as unknown[];
+        ProjektTests.erwarte(leer.length === 0, 'loesen');
+        ProjektTests.erwarte((await this.dienst.loeschen(this.O, pid, 'Neuer Titel')).ok, 'aufraeumen');
+    }
 
     private async routenFall(): Promise<void> {
         const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });

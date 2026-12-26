@@ -251,6 +251,32 @@ test('versionen aus fertig: Detail und wartet (abnahme) ab editor; anonym/leser 
     assert.ok(!('versionen' in d.knoten));
 });
 
+// ------------------------------------------------------------------ Ergebnis des Baus
+
+test('detail einer gebauten Aufgabe: ganzer Befund unter dem Text, mit Fortsetzung; nur ab editor, nur letzter Bau, nicht in Arbeit', async () => {
+    const pid = await neuesProjekt();
+    const nr = await gebauteAufgabe(pid, 'Fundament', []);
+    const befund = `Anfang ${'x'.repeat(5000)} Schluss`;
+    await prisma.projektEreignis.updateMany({ where: { pid, knotenNr: nr, art: 'gebaut' }, data: { text: befund } });
+    const lies = async (rolle: ProjektRolleOderKeine): Promise<string> => {
+        const a = await ansichten(pid, rolle);
+        let text = '';
+        for (let ab: number | null = 0, i = 0; ab !== null && i < 5; i++) {
+            const d: ProjektDetailDaten = daten<ProjektDetailDaten>(
+                await a.zeige({ ansicht: 'detail', knoten: nr, ...(ab ? { ab } : {}) }),
+                'detail',
+            );
+            text += d.text;
+            ab = d.fortsetzung;
+        }
+        return text;
+    };
+    for (const rolle of ROLLEN_OFFEN) assert.ok((await lies(rolle)).endsWith(`Ergebnis:\n${befund}`), String(rolle));
+    for (const rolle of ROLLEN_ZU) assert.ok(!(await lies(rolle)).includes('Ergebnis:'), String(rolle));
+    await prisma.projektKnoten.updateMany({ where: { pid, nr }, data: { status: 'in_arbeit' } });
+    assert.ok(!(await lies('besitzer')).includes('Ergebnis:'), 'in Arbeit');
+});
+
 // ------------------------------------------------------------------ wartet: kurz, n, Fortsetzung
 
 test('wartet: kurz je Zeile, n (hoechstens 50), Fortsetzung {vor, am} ohne Verlust und Doppel; vor ohne am → ungueltig', async () => {

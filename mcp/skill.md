@@ -389,6 +389,8 @@ läuft (2026-12-18)
 
 **Projekte:** Kennels eines Projekts tragen `projekt: "<name>"` (Slug, `create_kennel`/`update_kennel`); der Plan-Kennel des Projekts hat den Projektnamen als id. `list_kennels {projekt: "<name>"}` zeigt alle, die du sehen darfst.
 
+**Projekt mit Fragen, Aufgaben und Verlauf (`ProjektDog`):** etwas anderes als das Label oben. Das richtest du selbst ein, der Nutzer muss dafür nicht auf die Webseite: (1) `projekt_liste` — gibt es das Projekt schon? (2) `projekt_anlegen {titel}`, (3) privater Kennel mit `dogIds: ["base:ProjektDog", "base:BodyRetriever"]` (ProjektDog zuerst), (4) `projekt_binden {pid, kennel}` (Standard `voll`). Danach liest `execute_kennel` mit Body `{ansicht: "ueberblick" | "wartet" | "knoten" | "detail" | "verlauf"}` und schreibt mit `{op: "anlegen", art, titel, …}`. Der Kennel muss dem Nutzer gehören, privat und mit niemandem geteilt sein; alles andere lehnt der Server ab und der Nutzer bindet es selbst (Konto, Reiter „Projects“). Mach einen gebundenen Kennel nie öffentlich und teile ihn nicht, ohne dass der Nutzer es will: wer ihn öffnen darf, liest das Projekt mit. Lies vor jeder Frage `verlauf` und `detail`, damit du nichts fragst, was schon entschieden ist. Wer was darf und das Löschen stellt nur der Nutzer ein (Konto, Reiter „Projects“).
+
 **`nodes[]`** — jeder Hund in `dogIds`: `{ id, comment }` mit **einem Satz** (Wunsch-Perspektive, kein JSON-Vertrag).
 
 ### Wann Pflicht (zusätzlich zum Hunt-Gate)
