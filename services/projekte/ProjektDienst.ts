@@ -46,7 +46,16 @@ import {
     type ProjektZugangZeile,
 } from '../../config/projekte/IProjektStore';
 import type { AuthCtx } from '../../mcp/auth/middleware';
-import { aclOf, canMutate, canRead, isCommunityOwned, isFrozen, parseList, type AclEntity } from '../../mcp/auth/visibility';
+import {
+    aclOf,
+    canMutate,
+    canRead,
+    effectiveVisibility,
+    isCommunityOwned,
+    isFrozen,
+    parseList,
+    type AclEntity,
+} from '../../mcp/auth/visibility';
 import { ProjektAnsichten } from './ProjektAnsichten';
 import { ProjektEinstellungen } from './ProjektEinstellungen';
 import { ProjektRegeln, type ProjektTorKontext } from './ProjektRegeln';
@@ -471,7 +480,7 @@ export class ProjektDienst implements IPluginProjekte {
     async binden(
         nutzerId: string,
         pid: string,
-        e: { kennel: string; art: ProjektBindungsArt; arten?: readonly string[] | null },
+        e: { kennel: string; art: ProjektBindungsArt; arten?: readonly string[] | null; nurEigenerPrivater?: boolean },
     ): Promise<Verwaltung<ProjektSicht>> {
         const zugriff = await this.zugriff(nutzerId, pid);
         if (!zugriff.ok) return zugriff;
@@ -483,6 +492,8 @@ export class ProjektDienst implements IPluginProjekte {
         if (arten === false) return ProjektDienst.fehler('ungueltig', 'Event kinds are only for listeners and must be known event kinds.');
         const kennel = await this.kennelZumBinden(nutzerId, e.kennel);
         if (!kennel.ok) return kennel;
+        const teilt = e.nurEigenerPrivater === true ? ProjektDienst.teiltOhneMensch(kennel.wert, nutzerId, art) : null;
+        if (teilt) return teilt;
         const ohneDog = ProjektDienst.ohneProjektDog(art, kennel.wert);
         if (ohneDog) return ohneDog;
         const lineageId = kennel.wert.lineageId;
@@ -521,7 +532,12 @@ export class ProjektDienst implements IPluginProjekte {
         return this.sicht(nutzerId, pid);
     }
 
-    async neuBinden(nutzerId: string, pid: string, kennelEingabe: string): Promise<Verwaltung<ProjektSicht>> {
+    async neuBinden(
+        nutzerId: string,
+        pid: string,
+        kennelEingabe: string,
+        e: { nurEigenerPrivater?: boolean } = {},
+    ): Promise<Verwaltung<ProjektSicht>> {
         const zugriff = await this.zugriff(nutzerId, pid);
         if (!zugriff.ok) return zugriff;
         const recht = this.bindeRecht(zugriff.wert);
@@ -531,6 +547,8 @@ export class ProjektDienst implements IPluginProjekte {
         const lineageId = kennel.wert.lineageId;
         const zugang = zugriff.wert.zugaenge.find((z) => z.kennelId === lineageId);
         if (!zugang) return ProjektDienst.fehler('nicht_gefunden', 'This kennel is not bound to the project.');
+        const teilt = e.nurEigenerPrivater === true ? ProjektDienst.teiltOhneMensch(kennel.wert, nutzerId, zugang.art) : null;
+        if (teilt) return teilt;
         // Nur eine tote Bindung (wie im Reiter): eine lebende neu zu binden wechselte still den Binder — Rollen Dritter und
         // ein Lauscher des Besitzers fielen weg, ohne dass die Liste es zeigt. Ein Lesefehler wirft (nie „tot“).
         if ((await zugriff.wert.rollen.lebt(zugang)).lebt) return ProjektDienst.fehler('konflikt', 'This binding is alive.');
@@ -553,6 +571,9 @@ export class ProjektDienst implements IPluginProjekte {
         const zugriff = await this.zugriff(nutzerId, pid);
         if (!zugriff.ok) return zugriff;
         if (typeof kennelEingabe !== 'string' || !kennelEingabe) return ProjektDienst.fehler('ungueltig', 'A kennel is required.');
+        // Vor der Suche: wer nicht binden darf, erfaehrt nicht, ob ein Kennel gebunden ist.
+        const recht = zugriff.wert.rolle === 'besitzer' ? null : this.bindeRecht(zugriff.wert);
+        if (recht) return recht;
         // Auch eine tote Bindung (Kennel geloescht) muss entfernbar bleiben: ohne Kopf gilt die Eingabe als Lineage.
         // Der Projekt-Besitzer entfernt auch bei einem Lesefehler (dann gilt die Eingabe als Lineage); andere brauchen den Kopf.
         let kennel: Awaited<ReturnType<typeof this.kennels.kopf>> = null;
@@ -565,8 +586,6 @@ export class ProjektDienst implements IPluginProjekte {
         const zugang = zugriff.wert.zugaenge.find((z) => z.kennelId === lineageId);
         if (!zugang) return ProjektDienst.fehler('nicht_gefunden', 'This kennel is not bound to the project.');
         if (zugriff.wert.rolle !== 'besitzer') {
-            const recht = this.bindeRecht(zugriff.wert);
-            if (recht) return recht;
             if (!kennel || !ProjektDienst.inDerHand(kennel, nutzerId)) {
                 return ProjektDienst.fehler('keine_rechte', 'Only the project owner or someone who can edit the kennel can remove it.');
             }
@@ -653,6 +672,25 @@ export class ProjektDienst implements IPluginProjekte {
         return ProjektDienst.fehler(
             'ungueltig',
             `Add ${PROJEKT_DOG_ID} to this kennel first — as lead, or behind your own page dog; put base:BodyRetriever after it, never before. Without it the kennel never reads or writes the project.`,
+        );
+    }
+
+    /**
+     * Schranke fuer Werkzeuge (`nurEigenerPrivater`): eine KI bindet nur einen eigenen, privaten, mit niemandem geteilten Kennel.
+     * Jede andere Bindung gibt das Projekt weiter (oeffentlich liest jeder mit; Besitzer und Editoren eines fremden Kennels werden
+     * Projekt-Editor), und ein Lauscher laeuft von selbst weiter. Das entscheidet ein Mensch im Konto-Reiter; ein Feld zum
+     * Bestaetigen reichte nicht, das setzte eine getaeuschte KI selbst. null = erlaubt.
+     */
+    private static teiltOhneMensch(
+        kennel: ProjektKennelAcl,
+        nutzerId: string,
+        art: string,
+    ): Extract<Verwaltung<never>, { ok: false }> | null {
+        const geteilt = kennel.editors.length + kennel.viewers.length + kennel.runners.length > 0;
+        if (art !== 'lauscher' && kennel.ownerId === nutzerId && effectiveVisibility(kennel.acl) === 'private' && !geteilt) return null;
+        return ProjektDienst.fehler(
+            'keine_rechte',
+            'Tools bind only a private kennel that the user owns and has shared with nobody, and no listeners. Anything else would share the project: the user binds it on the account page, tab Projects.',
         );
     }
 

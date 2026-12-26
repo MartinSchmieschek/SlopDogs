@@ -55,6 +55,8 @@ const WARTET_SEITEN = 5;
 const TEXT_AUSSCHNITT = 3000;
 /** Ereignisse im Detail. */
 const DETAIL_EREIGNISSE = 10;
+/** In diesen Status zeigt das Detail einer Aufgabe das Ergebnis des letzten Baus. */
+const MIT_ERGEBNIS: ReadonlySet<string> = new Set(['abnahme', 'erledigt']);
 const VERLAUF_STANDARD = 20;
 const VERLAUF_GRENZE = 50;
 const TIEFE_GRENZE = 10;
@@ -301,16 +303,16 @@ export class ProjektAnsichten {
         const [[k], schlank] = await Promise.all([this.store.knoten(this.kopf.pid, [nr], true), this.store.schlank(this.kopf.pid)]);
         // Ein Eingang ist fuer anonym/leser wie nicht da — erst danach seine Ereignisse lesen.
         if (!k || !this.sieht(k)) return { ok: false, fehler: 'nicht_gefunden', grund: 'knoten' };
-        const [ereignisse, versionen] = await Promise.all([
+        const [ereignisse, versionen, voll] = await Promise.all([
             this.store.ereignisse(this.kopf.pid, { knotenNrs: [nr], grenze: DETAIL_EREIGNISSE }),
             k.art === 'aufgabe' ? this.versionenVon([nr]) : Promise.resolve(new Map<number, ProjektVersionVerweis[]>()),
+            this.textMitErgebnis(k),
         ]);
         const baum = new ProjektBaum(schlank);
         const offeneFragen = baum
             .kinder(nr)
             .filter((c) => c.art === 'frage' && c.status === 'offen')
             .slice(0, ZEILEN);
-        const voll = k.text ?? '';
         const start = Math.min(Math.max(0, ab), voll.length);
         const ende = start + TEXT_AUSSCHNITT;
         return {
@@ -335,6 +337,18 @@ export class ProjektAnsichten {
                 fragen: await this.zeilen(offeneFragen.map((c) => c.nr)),
             },
         };
+    }
+
+    /**
+     * Text des Knotens; bei einer gebauten Aufgabe darunter der ganze Befund des letzten Baus. Das Ereignis traegt nur die ersten 280
+     * Zeichen: wer abnehmen soll, muss das Ergebnis lesen koennen. Wie `versionen` nur ab editor.
+     */
+    private async textMitErgebnis(k: ProjektKnotenZeile): Promise<string> {
+        const text = k.text ?? '';
+        if (!this.vollSicht || k.art !== 'aufgabe' || !MIT_ERGEBNIS.has(k.status)) return text;
+        const [gebaut] = await this.store.ereignisse(this.kopf.pid, { knotenNrs: [k.nr], art: 'gebaut', grenze: 1, mitText: true });
+        const ergebnis = gebaut?.text;
+        return ergebnis ? `${text}${text ? '\n\n' : ''}Ergebnis:\n${ergebnis}` : text;
     }
 
     /**
