@@ -21,7 +21,7 @@
  * Kein Netz: Abrufe gehen an eine Attrappe. Alles, was die Suite anlegt, raeumt sie wieder ab.
  */
 import { randomBytes, randomInt } from 'crypto';
-import express from 'express';
+import express, { type Application } from 'express';
 import type { IDogPlugin, IPluginHost, IPluginProjekte, PluginRoute } from '@martinschmieschek/slopdogs-core';
 import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import { BodyRetriever, KennelRun, QueryRetriever, type VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
@@ -134,6 +134,10 @@ export class PluginHostTests {
                 this.ausfallFall(),
             );
             if (this.app) {
+                await this.fall(
+                    'Plugin-Host: der Beispiel-Kennel des Plugins projekt steht nach dem Start da und liefert anonym seine Seite',
+                    () => this.beispielFall(this.app!),
+                );
                 await this.fall(
                     'Plugin-Host: Config-Registry — telegram und gemini registriert, ihre Aliase reserviert, kein Ausfall',
                     () => this.configFall(this.app!),
@@ -459,6 +463,26 @@ export class PluginHostTests {
         PluginHostTests.erwarte((await b!.speicher!(this.A).get('x')) === undefined, 'Speicher zwischen Plugins geteilt');
         await a!.speicher!(this.A).leere();
         PluginHostTests.erwarte(PluginRegistry.leer().schluesselSperre.aliase.length === 0, 'leere Registry reserviert');
+    }
+
+    /** Der Weg eines Besuchers: Config → Plugin → Start legt an → /k/projekt-beispiel ohne Anmeldung. */
+    private async beispielFall(app: object): Promise<void> {
+        const kennel = PluginRegistry.vonApp(app)
+            ?.systemKennels()
+            .find((s) => s.plugin === 'projekt')?.kennel;
+        PluginHostTests.erwarte(kennel?.id === 'projekt-beispiel', `System-Kennel: ${JSON.stringify(kennel)}`);
+        const http = await MiniHttp.start(app as Application);
+        try {
+            const antwort = await http.request('GET', '/k/projekt-beispiel', { host: `localhost:${process.env.PORT || 3000}` });
+            PluginHostTests.erwarte(antwort.status === 200, `Status ${antwort.status}: ${antwort.body.slice(0, 200)}`);
+            PluginHostTests.erwarte(String(antwort.headers['content-type']).includes('text/html'), 'kein HTML');
+            PluginHostTests.erwarte(
+                antwort.body.includes('Start your own') && antwort.body.includes('wartet mensch'),
+                antwort.body.slice(0, 200),
+            );
+        } finally {
+            await http.close();
+        }
     }
 
     private async projekteFall(): Promise<void> {

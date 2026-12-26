@@ -66,7 +66,7 @@ import {
 } from '@martinschmieschek/slopdogs-dogs-telegram';
 import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import { KennelShell } from '@martinschmieschek/slopdogs-dogs-shell';
-import { ProjektDog, ProjektAnfragePact } from '@martinschmieschek/slopdogs-dogs-projekt';
+import { ProjektDog, ProjektBeispiel, ProjektAnfragePact } from '@martinschmieschek/slopdogs-dogs-projekt';
 import { ThunderstormRetriever, ThunderstormQueryPact } from '@martinschmieschek/slopdogs-dogs-storm';
 import { SpeciesRetriever, BiodiversityQueryPact } from '@martinschmieschek/slopdogs-dogs-biodiversity';
 import { BirdRetriever, BirdQueryPact } from '@martinschmieschek/slopdogs-dogs-birds';
@@ -110,6 +110,7 @@ export const allBaseDogClasses = [
     GeminiStatus,
     KennelShell,
     ProjektDog,
+    ProjektBeispiel,
     ThunderstormRetriever,
     SpeciesRetriever,
     BirdRetriever,

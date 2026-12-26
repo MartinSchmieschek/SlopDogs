@@ -95,7 +95,7 @@ import {
 } from '@martinschmieschek/slopdogs-dogs-telegram';
 import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import { KennelShell } from '@martinschmieschek/slopdogs-dogs-shell';
-import { ProjektDog, ProjektAnfragePact } from '@martinschmieschek/slopdogs-dogs-projekt';
+import { ProjektDog, ProjektBeispiel, ProjektAnfragePact } from '@martinschmieschek/slopdogs-dogs-projekt';
 import { ThunderstormRetriever, ThunderstormQueryPact } from '@martinschmieschek/slopdogs-dogs-storm';
 import { ChargingStationRetriever, ChargingQueryPact } from '@martinschmieschek/slopdogs-dogs-charging';
 import { CurrencyRetriever, CurrencyQueryPact } from '@martinschmieschek/slopdogs-dogs-currency';
@@ -258,6 +258,7 @@ export const allBaseDogClasses = [
     GeminiStatus,
     KennelShell,
     ProjektDog,
+    ProjektBeispiel,
     ThunderstormRetriever,
     ChargingStationRetriever,
     NoiseRetriever,
