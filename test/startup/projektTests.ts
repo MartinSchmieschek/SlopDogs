@@ -845,6 +845,28 @@ export class ProjektTests {
             const gelesen = await rufe(c, 'read_project', { view: 'detail', task: nr });
             ProjektTests.erwarte(gelesen.includes('DER PLAN'), gelesen);
 
+            // Vergleich ueber den Dog: das Feld worker kommt am Server an, die Ansicht zeigt beide, die Wahl erledigt die Aufgabe.
+            const zweiter = await http.request('POST', weg, O, { ...eintrag, name: 'Mac', modell: 'Anderes Modell' });
+            const d = await verbinde((JSON.parse(zweiter.body) as { schluessel: string }).schluessel);
+            await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: 'Logo', text: 'Male es' });
+            const { nr: logo } = await this.letzterKnoten(pid);
+            await this.ok(k.id, this.O, { op: 'vorlegen', knoten: logo, ver: 1 });
+            await this.ok(k.id, this.O, { op: 'pruefen', knoten: logo, ver: 1, ergebnis: 'bereit' });
+            await this.nein(k.id, this.O, { op: 'freigeben', knoten: logo, ver: 1, worker: { a: 1 } }, 'ungueltig');
+            await this.ok(k.id, this.O, { op: 'freigeben', knoten: logo, ver: 1, worker: ['PC', 'Mac'] });
+            for (const [i, w] of [c, d].entries()) {
+                const v = logo + 1 + i;
+                ProjektTests.erwarte((await rufe(w, 'fetch_work')).includes(`# K${v} (build)`), `Variante ${v}`);
+                await rufe(w, 'deliver_work', { task: v, result: 'done', report: `LOGO ${i}` });
+            }
+            const fremd = await rufe(d, 'read_project', { view: 'detail', task: logo + 1 });
+            ProjektTests.erwarte(!fremd.includes('LOGO 0'), 'fremde Variante gelesen');
+            const beide = (await this.ok(k.id, this.O, { ansicht: 'vergleich', knoten: logo })).text ?? '';
+            ProjektTests.erwarte(beide.includes('LOGO 0') && beide.includes('LOGO 1') && beide.includes('Mac · Anderes Modell'), beide);
+            await this.ok(k.id, this.O, { op: 'abnehmen', knoten: logo + 2, ver: 1 });
+            ProjektTests.erwarte((await this.knoten(pid, logo)).status === 'erledigt', 'Wahl');
+            await d.close();
+
             // Nur der Schluessel zaehlt: weder die Sitzung des Besitzers noch sein Token noch der Dev-Super-User kommen hier hinein.
             const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
             for (const kopf of [O, ProjektTests.kopf(this.O, 'bearer'), { ...O, [MiniHttp.VIA]: 'local' }, { [MiniHttp.SUPER]: '1' }])

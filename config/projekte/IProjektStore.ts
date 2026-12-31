@@ -130,6 +130,8 @@ export interface ProjektKnotenZeile {
     readonly stufe: number | null;
     /** Noetige Faehigkeiten, mit Komma; null = keine. */
     readonly braucht: string | null;
+    /** Nur dieser Worker (wid) baut sie: zugewiesen, oder seine Variante in einem Vergleich; null = jeder passende. */
+    readonly fuer: string | null;
     readonly vonArt: string;
     readonly von: string;
     readonly angelegtAm: number;
@@ -137,7 +139,7 @@ export interface ProjektKnotenZeile {
 }
 
 /** Die schlanke Sicht fuer Ueberblick und Pfade: ohne Kurz- und Langtext. */
-export type ProjektKnotenSchlank = Pick<ProjektKnotenZeile, 'nr' | 'elternNr' | 'art' | 'status' | 'wartetAuf' | 'titel'>;
+export type ProjektKnotenSchlank = Pick<ProjektKnotenZeile, 'nr' | 'elternNr' | 'art' | 'status' | 'wartetAuf' | 'titel' | 'fuer'>;
 
 export interface ProjektEreignisZeile {
     readonly pid: string;
@@ -244,6 +246,9 @@ export interface ProjektKnotenNeu {
     readonly freigabeVon?: string | null;
     readonly nimmtVon?: string | null;
     readonly nimmtSeit?: number | null;
+    readonly stufe?: number | null;
+    readonly braucht?: string | null;
+    readonly fuer?: string | null;
     readonly angelegtAm?: number;
     readonly geaendertAm?: number;
 }
@@ -266,6 +271,7 @@ export type ProjektKnotenFelder = Partial<
         | 'nimmtSeit'
         | 'stufe'
         | 'braucht'
+        | 'fuer'
         | 'geaendertAm'
     >
 >;

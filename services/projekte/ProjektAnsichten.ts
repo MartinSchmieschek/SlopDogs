@@ -35,6 +35,8 @@ import {
     type ProjektListeDaten,
     type ProjektPfadStueck,
     type ProjektRolleOderKeine,
+    type ProjektVergleichDaten,
+    type ProjektWorkerDaten,
     type ProjektVerlaufDaten,
     type ProjektVersionVerweis,
     type ProjektWartetAuf,
@@ -66,7 +68,7 @@ const VERSIONEN_GRENZE = 10;
 const UEBERNAHME = /^aus Eingang K(\d+):/;
 /** `gebaut`-Ereignisse je Aufgabe, die `wartet` fuer die Versionen liest (das neueste zaehlt). */
 const GEBAUT_JE_AUFGABE = 5;
-const ANSICHTEN = ['ueberblick', 'wartet', 'knoten', 'detail', 'verlauf'] as const;
+const ANSICHTEN = ['ueberblick', 'wartet', 'knoten', 'detail', 'verlauf', 'vergleich', 'worker'] as const;
 /** Status, die als erledigt zaehlen (Aufgabe/Bereich/Entscheidung erledigt, Frage beantwortet, Eingang uebernommen). */
 const ERLEDIGT: ReadonlySet<string> = new Set(['erledigt', 'beantwortet', 'uebernommen']);
 
@@ -179,14 +181,39 @@ export class ProjektAnsichten {
         private readonly ohneEingaenge = false,
     ) {}
 
+    /**
+     * Der Baum. Ein Worker sieht die Varianten der anderen, samt allem darunter, erst wenn der Vergleich entschieden ist: sonst
+     * schriebe er ab.
+     */
+    private async schlank(): Promise<ProjektKnotenSchlank[]> {
+        const alle = await this.store.schlank(this.kopf.pid);
+        if (!this.ohneEingaenge) return alle;
+        const status = new Map(alle.map((k) => [k.nr, k.status]));
+        const verdeckt = new Set(
+            alle
+                .filter(
+                    (k) =>
+                        k.fuer && `worker:${k.fuer}` !== this.betrachter && k.elternNr !== null && status.get(k.elternNr) === 'vergleich',
+                )
+                .map((k) => k.nr),
+        );
+        for (let vorher = -1; vorher !== verdeckt.size;) {
+            vorher = verdeckt.size;
+            for (const k of alle) if (k.elternNr !== null && verdeckt.has(k.elternNr)) verdeckt.add(k.nr);
+        }
+        this.verdeckt = verdeckt;
+        return alle;
+    }
+    private verdeckt: ReadonlySet<number> = new Set();
+
     /** Sieht die Rolle alles (Eingaenge, Versionen, Projekt-Ereignisse)? Erst ab editor. */
     private get vollSicht(): boolean {
         return ProjektRang.mindestens(this.rolle, 'editor');
     }
 
     /** Darf die Rolle diesen Knoten sehen? Eingaenge nur ab editor. */
-    private sieht(k: Pick<ProjektKnotenSchlank, 'art'>): boolean {
-        return (this.vollSicht && !this.ohneEingaenge) || k.art !== 'eingang';
+    private sieht(k: { readonly art: string; readonly nr?: number }): boolean {
+        return !this.verdeckt.has(k.nr ?? 0) && ((this.vollSicht && !this.ohneEingaenge) || k.art !== 'eingang');
     }
 
     /** Die Ansicht zu einer (bereinigten) Anfrage ohne `op`. */
@@ -222,6 +249,11 @@ export class ProjektAnsichten {
             case 'detail':
                 if (werte.knoten == null) return { ok: false, fehler: 'ungueltig', grund: 'knoten' };
                 return this.detail(werte.knoten, werte.ab ?? 0);
+            case 'vergleich':
+                if (werte.knoten == null) return { ok: false, fehler: 'ungueltig', grund: 'knoten' };
+                return this.vergleich(werte.knoten);
+            case 'worker':
+                return this.worker();
             case 'verlauf':
                 return this.verlauf(werte.knoten ?? null, werte.vor ?? undefined, werte.n ?? VERLAUF_STANDARD);
         }
@@ -229,7 +261,7 @@ export class ProjektAnsichten {
 
     /** Oberste Knoten mit den Zaehlern ihres Zweigs; Eingaenge fuer anonym/leser nur als Zahl. */
     async ueberblick(): Promise<ProjektListeDaten> {
-        const baum = new ProjektBaum(await this.store.schlank(this.kopf.pid));
+        const baum = new ProjektBaum(await this.schlank());
         const alle = baum.kinder(null);
         const oben = alle.filter((k) => this.sieht(k));
         const gezeigt = oben.slice(0, ZEILEN);
@@ -252,7 +284,7 @@ export class ProjektAnsichten {
      */
     async wartet(auf: 'mensch' | 'worker', n = ZEILEN, nach?: ProjektWartetFortsetzung): Promise<ProjektListeDaten> {
         const grenze = Math.min(Math.max(1, n), WARTET_GRENZE);
-        const schlank = await this.store.schlank(this.kopf.pid);
+        const schlank = await this.schlank();
         const baum = new ProjektBaum(schlank);
         const rest: ProjektKnotenZeile[] = [];
         let cursor = nach;
@@ -287,7 +319,7 @@ export class ProjektAnsichten {
 
     /** Teilbaum unter `knoten` (null = oberste Ebene) bis `tiefe` (Standard 1, hoechstens 10). */
     async teilbaum(knoten: number | null, tiefe = 1): Promise<ProjektErgebnis<ProjektListeDaten>> {
-        const baum = new ProjektBaum(await this.store.schlank(this.kopf.pid));
+        const baum = new ProjektBaum(await this.schlank());
         if (knoten !== null && !this.vorhanden(baum, knoten)) return { ok: false, fehler: 'nicht_gefunden', grund: 'knoten' };
         const unter = baum.unter(knoten, Math.min(Math.max(1, tiefe), TIEFE_GRENZE));
         const alle = unter.filter((k) => this.sieht(k));
@@ -307,7 +339,7 @@ export class ProjektAnsichten {
 
     /** Ein Knoten mit Text-Ausschnitt ab `ab`, seinen letzten 10 Ereignissen und den offenen Kind-Fragen. */
     async detail(nr: number, ab = 0): Promise<ProjektErgebnis<ProjektDetailDaten>> {
-        const [[k], schlank] = await Promise.all([this.store.knoten(this.kopf.pid, [nr], true), this.store.schlank(this.kopf.pid)]);
+        const [[k], schlank] = await Promise.all([this.store.knoten(this.kopf.pid, [nr], true), this.schlank()]);
         // Ein Eingang ist fuer anonym/leser wie nicht da — erst danach seine Ereignisse lesen.
         if (!k || !this.sieht(k)) return { ok: false, fehler: 'nicht_gefunden', grund: 'knoten' };
         const [ereignisse, versionen, voll] = await Promise.all([
@@ -346,6 +378,72 @@ export class ProjektAnsichten {
         };
     }
 
+    /** Alle Varianten einer Aufgabe nebeneinander (auch die verworfenen); eine Variante fuehrt zu ihrer Aufgabe. Nie fuer Worker. */
+    async vergleich(nr: number): Promise<ProjektErgebnis<ProjektVergleichDaten>> {
+        if (!this.vollSicht || this.ohneEingaenge) return { ok: false, fehler: 'keine_rechte', grund: 'editor' };
+        const pid = this.kopf.pid;
+        const schlank = await this.schlank();
+        const kinder = (n: number | null | undefined): ProjektKnotenSchlank[] =>
+            n == null ? [] : schlank.filter((k) => k.elternNr === n && k.art === 'aufgabe' && !!k.fuer);
+        const oben = kinder(nr).length > 0 ? nr : (schlank.find((k) => k.nr === nr && k.fuer)?.elternNr ?? null);
+        const nrs = kinder(oben).map((k) => k.nr);
+        if (oben === null || nrs.length === 0) return { ok: false, fehler: 'nicht_gefunden', grund: 'kein_vergleich' };
+        const [knoten, worker, ereignisse] = await Promise.all([
+            this.store.knoten(pid, [oben, ...nrs], false),
+            this.store.workerVon(pid),
+            this.store.ereignisse(pid, { knotenNrs: nrs, grenze: 1000, mitText: true }),
+        ]);
+        const je = new Map(knoten.map((k) => [k.nr, k]));
+        return {
+            ok: true,
+            daten: {
+                ansicht: 'vergleich',
+                titel: this.kopf.titel,
+                knoten: ProjektAnsichten.zeile(je.get(oben)!),
+                varianten: nrs.map((n) => {
+                    const k = je.get(n)!;
+                    const w = worker.find((x) => x.wid === k.fuer);
+                    const e = ereignisse.filter((x) => x.knotenNr === n);
+                    const bau = e.findIndex((x) => x.art === 'gebaut');
+                    const anfang = bau < 0 ? undefined : e.slice(bau).find((x) => x.art === 'uebernommen');
+                    return {
+                        ...ProjektAnsichten.zeile(k),
+                        worker: w?.name ?? '',
+                        modell: e[bau]?.modell ?? w?.modell ?? '',
+                        dauer: anfang ? e[bau].am - anfang.am : null,
+                        ergebnis: e[bau]?.text ?? '',
+                        befunde: e
+                            .slice(0, Math.max(0, bau))
+                            .filter((x) => x.art === 'begutachtet')
+                            .map((x) => ({ modell: x.modell ?? '', text: x.kurz })),
+                    };
+                }),
+            },
+        };
+    }
+
+    /** Wen es gibt: zum Zuweisen. Nie fuer Worker. */
+    async worker(): Promise<ProjektErgebnis<ProjektWorkerDaten>> {
+        if (!this.vollSicht || this.ohneEingaenge) return { ok: false, fehler: 'keine_rechte', grund: 'editor' };
+        const [alle, stuecke] = await Promise.all([this.store.workerVon(this.kopf.pid), this.store.stueckeVon(this.kopf.pid)]);
+        return {
+            ok: true,
+            daten: {
+                ansicht: 'worker',
+                titel: this.kopf.titel,
+                worker: alle.map((w) => ({
+                    name: w.name,
+                    modell: w.modell,
+                    stufe: w.stufe,
+                    kann: w.kann,
+                    rollen: w.rollen,
+                    gesehenAm: w.gesehenAm,
+                    haelt: stuecke.filter((s) => s.wid === w.wid).map((s) => s.nr),
+                })),
+            },
+        };
+    }
+
     /**
      * Text des Knotens; bei einer gebauten Aufgabe darunter der ganze Befund des letzten Baus. Das Ereignis traegt nur die ersten 280
      * Zeichen: wer abnehmen soll, muss das Ergebnis lesen koennen. Ebenso bei einer beantworteten Frage die Antwort und bei einer
@@ -368,7 +466,7 @@ export class ProjektAnsichten {
         const lies = (knotenNrs: number[], art: string, grenze: number): Promise<ProjektEreignisZeile[]> =>
             this.store.ereignisse(pid, { knotenNrs, art, grenze, mitText: true });
         if (k.art === 'frage') return (await lies([k.nr], 'beantwortet', 1)).filter((e) => e.text).map((e) => zu(e, 'Antwort'));
-        const fragen = (await this.store.schlank(pid)).filter((f) => f.elternNr === k.nr && f.art === 'frage' && f.status !== 'verworfen');
+        const fragen = (await this.schlank()).filter((f) => f.elternNr === k.nr && f.art === 'frage' && f.status !== 'verworfen');
         const plan = await lies([k.nr], 'geprueft_bereit', 1);
         const recherche =
             fragen.length > 0
@@ -394,7 +492,7 @@ export class ProjektAnsichten {
         const grenze = Math.min(Math.max(1, n), VERLAUF_GRENZE);
         let knotenNrs: number[] | undefined;
         if (knoten !== null || !this.vollSicht || this.ohneEingaenge) {
-            const baum = new ProjektBaum(await this.store.schlank(this.kopf.pid));
+            const baum = new ProjektBaum(await this.schlank());
             if (knoten !== null && !this.vorhanden(baum, knoten)) return { ok: false, fehler: 'nicht_gefunden', grund: 'knoten' };
             const nrs = knoten !== null ? baum.zweig(knoten) : baum.knoten.map((k) => k.nr);
             // Eingaenge haengen immer oben (eltern_eingang ist verboten); gefiltert wird trotzdem je Knoten.

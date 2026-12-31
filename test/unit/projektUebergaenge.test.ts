@@ -408,6 +408,7 @@ test('Konflikt der Ablage selbst (bedingtes Update trifft nicht) → konflikt, a
         nimmtSeit: null,
         stufe: 3,
         braucht: null,
+        fuer: null,
         vonArt: 'agent',
         von: 'u-geheim',
         angelegtAm: 1,

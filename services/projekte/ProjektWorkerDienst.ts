@@ -293,9 +293,31 @@ export class ProjektWorkerDienst {
         if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
         if (!(await this.store.workerEntfernen(pid, wid, ereignis(nutzerId, 'Worker removed')))) return nichtGefunden();
         await this.gibFrei(pid);
+        await this.zuweisungLoesen(pid, wid, nutzerId);
         await this.forschungOhneWorker(pid);
         this.melde(pid);
         return { ok: true, daten: { entfernt: true } };
+    }
+
+    /** Der Zugewiesene ist weg: seine Aufgaben darf jeder nehmen, seine unfertige Variante faellt aus dem Vergleich. Gebautes bleibt. */
+    private async zuweisungLoesen(pid: string, wid: string, nutzerId: string): Promise<void> {
+        const schlank = await this.store.schlank(pid);
+        const status = new Map(schlank.map((k) => [k.nr, k.status]));
+        const seine = schlank.filter((k) => k.fuer === wid && !['abnahme', 'erledigt', 'verworfen'].includes(k.status));
+        for (const { nr, elternNr } of seine) {
+            const variante = elternNr !== null && status.get(elternNr) === 'vergleich';
+            await this.store.aendere<unknown>(pid, async (leser) => {
+                const [k] = await leser.knoten([nr]);
+                if (!k || k.fuer !== wid) return { wert: null };
+                if (!variante) return { wert: null, knoten: [{ nr, erwartet: { status: k.status, ver: k.ver }, setze: { fuer: null } }] };
+                const v = new ProjektUebergaenge({ nutzerId, vonArt: 'nutzer' }, this.uhr).vorbereite({
+                    op: 'verwerfen',
+                    knoten: nr,
+                    ver: k.ver,
+                });
+                return v.ok ? v.plane(leser) : { wert: null };
+            });
+        }
     }
 
     // ================================================================== Worker
@@ -535,7 +557,11 @@ export class ProjektWorkerDienst {
                 let daran = 0;
                 for (const s of fremde)
                     if (s.nr === k.nr && s.zweck === rolle && s.bis > jetzt && (await ProjektWorkerDienst.gilt(s, k, leser))) daran++;
-                if (rolle === 'pruefen' ? !ProjektWorkerDienst.darfPruefen(ich, k, daran, e, aktive) : daran > 0) continue;
+                // Wer selbst eine Variante baut, prueft keine andere, und plant sie nur, wenn es sonst keiner kann.
+                const gegner = rolle === 'pruefen' || rolle === 'planen' ? await ProjektWorkerDienst.gegner(k, leser) : new Set<string>();
+                const neutral = aktive.filter((w) => !gegner.has(w.wid));
+                if (gegner.has(ich.wid) && (rolle === 'pruefen' || neutral.some((w) => w.rollen.includes('planen')))) continue;
+                if (rolle === 'pruefen' ? !ProjektWorkerDienst.darfPruefen(ich, k, daran, e, neutral) : daran > 0) continue;
                 if (rolle === 'bauen' && !ProjektWorkerDienst.darfBauen(ich, k, e, aktive)) continue;
                 const s = setze(k.nr, rolle, k.ver);
                 if (rolle !== 'bauen') return { wert: s, stuecke: { setze: s, loese: tot } };
@@ -545,6 +571,15 @@ export class ProjektWorkerDienst {
             }
         }
         return nichts;
+    }
+
+    /** Wer in einem laufenden Vergleich eine andere Variante baut als `k`. */
+    private static async gegner(k: ProjektKnotenZeile, leser: ProjektTxLeser): Promise<Set<string>> {
+        if (!k.fuer || k.elternNr === null) return new Set();
+        const [aufgabe] = await leser.knoten([k.elternNr]);
+        if (aufgabe?.status !== 'vergleich') return new Set();
+        const andere = (await leser.kinder(k.elternNr)).filter((g) => g.nr !== k.nr && g.status !== 'verworfen');
+        return new Set(andere.flatMap((g) => (g.fuer ? [g.fuer] : [])));
     }
 
     /**
@@ -965,10 +1000,17 @@ export class ProjektWorkerDienst {
         const eltern = new Map(schlank.map((k) => [k.nr, k.elternNr]));
         const wegNrs: number[] = [];
         for (let nr = eltern.get(s.nr) ?? null; nr !== null && !wegNrs.includes(nr); nr = eltern.get(nr) ?? null) wegNrs.unshift(nr);
-        const fragen = schlank.filter((k) => k.elternNr === s.nr && k.art === 'frage' && k.status !== 'verworfen');
+        // Eine Variante bringt mit, was an der verglichenen Aufgabe geklaert und geplant wurde.
+        const je0 = new Map(schlank.map((k) => [k.nr, k]));
+        const selbst = je0.get(s.nr);
+        const oben = selbst?.fuer && selbst.elternNr !== null ? je0.get(selbst.elternNr) : undefined;
+        const basis = oben?.status === 'vergleich' ? oben.nr : null;
+        const fragen = schlank.filter(
+            (k) => k.elternNr !== null && (k.elternNr === s.nr || k.elternNr === basis) && k.art === 'frage' && k.status !== 'verworfen',
+        );
         const [knoten, ereignisse, antworten] = await Promise.all([
             this.store.knoten(pid, [s.nr, ...wegNrs, ...fragen.map((f) => f.nr)], true),
-            this.store.ereignisse(pid, { knotenNrs: [s.nr], grenze: 200, mitText: true }),
+            this.store.ereignisse(pid, { knotenNrs: [s.nr, ...(basis === null ? [] : [basis])], grenze: 200, mitText: true }),
             this.store.ereignisse(pid, { knotenNrs: fragen.map((f) => f.nr), art: 'beantwortet', grenze: 1000, mitText: true }),
         ]);
         const je = new Map(knoten.map((k) => [k.nr, k]));
@@ -980,7 +1022,7 @@ export class ProjektWorkerDienst {
         const frage = (nr: number): string => [je.get(nr)?.titel, je.get(nr)?.text || je.get(nr)?.kurz].filter(Boolean).join('\n');
         const geliefert = ereignisse.filter(
             (e) =>
-                e.knotenNr === s.nr &&
+                (e.knotenNr === s.nr || e.art === 'geprueft_bereit') &&
                 e.text &&
                 ['geprueft_bereit', 'geprueft_fragen', 'gebaut', 'gescheitert', 'begutachtet', 'zurueckgewiesen'].includes(e.art),
         );
@@ -1137,7 +1179,9 @@ function faehigkeiten(k: Pick<ProjektKnotenZeile, 'braucht'>): ProjektFaehigkeit
     return PROJEKT_FAEHIGKEITEN.filter((f) => k.braucht?.split(',').includes(f));
 }
 
-function reichtZumBauen(w: ProjektWorkerZeile, k: Pick<ProjektKnotenZeile, 'stufe' | 'braucht'>): boolean {
+function reichtZumBauen(w: ProjektWorkerZeile, k: Pick<ProjektKnotenZeile, 'stufe' | 'braucht' | 'fuer'>): boolean {
+    // Zugewiesen: der Mensch hat ausgesucht, Stufe und Faehigkeiten entscheiden nicht mehr.
+    if (k.fuer) return k.fuer === w.wid && w.rollen.includes('bauen');
     return w.rollen.includes('bauen') && w.stufe >= (k.stufe ?? 1) && faehigkeiten(k).every((f) => w.kann.includes(f));
 }
 

@@ -60,6 +60,8 @@ const GRENZE_TEXT = 20000;
 const GRENZE_KENNUNG = 100;
 const GRENZE_FRAGEN = 10;
 const GRENZE_VERSIONEN = 10;
+/** So viele Worker vergleicht eine Freigabe hoechstens. */
+export const MAX_VARIANTEN = 6;
 
 /** Hoechstens so viele Ebenen: ein Knoten der obersten Ebene hat Tiefe 1, unter Tiefe 50 wird nichts mehr angelegt. */
 export const MAX_TIEFE_KNOTEN = 50;
@@ -69,7 +71,7 @@ export const MAX_OFFENE_EINGAENGE_JE_PROJEKT = 200;
 /** Aufgaben in diesen Status fallen bei einer Aenderung im Zweig zurueck auf pruefung. */
 const RUECKFALL_STATUS: ReadonlySet<string> = new Set(['rueckfrage', 'bereit', 'freigegeben', 'abnahme']);
 /** Aufgabe wird gebaut oder abgenommen: ihr Inhalt ist gesperrt (gebaut wird die freigegebene Version). */
-const INHALT_GESPERRT: ReadonlySet<string> = new Set(['in_arbeit', 'abnahme']);
+const INHALT_GESPERRT: ReadonlySet<string> = new Set(['in_arbeit', 'abnahme', 'vergleich']);
 /** Abgeschlossen: Inhalt aendern geht nicht mehr. */
 const ABGESCHLOSSEN: ReadonlySet<string> = new Set(['erledigt', 'verworfen', 'uebernommen']);
 /** Von wo aus `verwerfen` je Art geht. */
@@ -124,6 +126,8 @@ interface Felder {
     readonly stufe?: number;
     /** Noetige Faehigkeiten, mit Komma; null = keine. */
     readonly braucht?: string | null;
+    /** Namen oder wids: einer = zugewiesen, mehrere = Vergleich. */
+    readonly worker?: readonly string[];
     readonly fragen: readonly NeueFrage[];
     readonly versionen: readonly { readonly lineageId: string; readonly versionId: string }[];
 }
@@ -273,6 +277,8 @@ export class ProjektUebergaenge {
                 return this.zuruecksetzen(p, f, leser);
             case 'zurueckweisen':
                 return this.zurueckweisen(p, f, leser);
+            case 'freigeben':
+                return f.worker ? this.zuweisen(p, f, f.worker, leser) : this.wechsel(op, p, f, leser);
             default:
                 return this.wechsel(op, p, f, leser);
         }
@@ -554,6 +560,8 @@ export class ProjektUebergaenge {
     }
 
     private async zuruecksetzen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
+        const [v] = await leser.knoten([f.knoten!]);
+        if (v?.status === 'vergleich') return this.vergleichAbbrechen(p, v, leser);
         const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, undefined, 'in_arbeit');
         const status = k.freigabeVer === k.ver ? 'freigegeben' : 'pruefung';
         p.aendere(k, {
@@ -590,8 +598,177 @@ export class ProjektUebergaenge {
             text: w.text ?? null,
             wartetAuf: w.wartetAuf,
         });
+        if (op === 'abnehmen' || op === 'verwerfen') await ProjektUebergaenge.vergleichWeiter(p, leser, k, op);
         if (w.rueckfall) await ProjektUebergaenge.rueckfall(p, leser, k, false);
         return p.fertig({ ansicht: 'schreiben', op, knoten: k.nr, ver: k.ver, status: w.nach, wartetAuf: w.wartetAuf, ereignis });
+    }
+
+    // ------------------------------------------------------------------ Zuweisen und Vergleichen
+
+    /**
+     * Freigabe fuer bestimmte Worker. Einer: die Aufgabe selbst gehoert ihm. Mehrere: die Aufgabe steht in `vergleich`, und je
+     * Worker entsteht darunter eine Variante mit demselben Text, schon freigegeben. Stufe und Faehigkeiten gelten dann nicht:
+     * der Mensch hat ausgesucht.
+     */
+    private async zuweisen(
+        p: Planung,
+        f: Felder,
+        namen: readonly string[],
+        leser: ProjektTxLeser,
+    ): Promise<ProjektAenderung<ProjektSchreibDaten>> {
+        const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, f.ver, 'bereit');
+        if (k.geprueftVer !== k.ver) throw new Abgelehnt(abbruch('konflikt', 'nicht_geprueft', k));
+        const alle = await leser.alleWorker();
+        const worker = namen.map((name) => {
+            const treffer = alle.filter((w) => w.wid === name || w.name.toLowerCase() === name.toLowerCase());
+            if (treffer.length !== 1) throw new Abgelehnt(abbruch('ungueltig', treffer.length ? 'worker_mehrdeutig' : 'worker_unbekannt'));
+            if (!treffer[0].rollen.includes('bauen')) throw new Abgelehnt(abbruch('ungueltig', 'worker_baut_nicht'));
+            return treffer[0];
+        });
+        if (new Set(worker.map((w) => w.wid)).size !== worker.length) throw new Abgelehnt(abbruch('ungueltig', 'worker_doppelt'));
+        const freigabe = { freigabeVer: k.ver, freigabeVon: this.aufrufer.nutzerId ?? '', ...ProjektUebergaenge.bedarf(f) };
+        const einer = worker.length === 1;
+        const status = einer ? 'freigegeben' : 'vergleich';
+        const wartetAuf: ProjektWartetAuf = einer ? 'worker' : '';
+        p.aendere(k, { status, wartetAuf, ...freigabe, fuer: einer ? worker[0].wid : null });
+        const ereignis = p.ereignis({
+            knotenNr: k.nr,
+            art: 'freigegeben',
+            statusVon: k.status,
+            statusNach: status,
+            knotenVer: k.ver,
+            kurz: kappe(`fuer ${worker.map((w) => w.name).join(', ')}`, GRENZE_KURZ),
+            wartetAuf,
+        });
+        const daten = { ansicht: 'schreiben', op: 'freigeben', knoten: k.nr, ver: k.ver, status, wartetAuf, ereignis } as const;
+        if (einer) return p.fertig(daten);
+
+        const { vorfahren } = await ProjektUebergaenge.eltern(leser, k.nr);
+        // Ein Vergleich im Vergleich haette zwei Entscheidungen fuer ein Ergebnis.
+        if (vorfahren[0]?.status === 'vergleich') throw new Abgelehnt(abbruch('ungueltig', 'vergleich_im_vergleich'));
+        const [voll] = await leser.knoten([k.nr], true);
+        const angelegt = worker.map((w, i) => {
+            const neu = p.knoten({
+                elternNr: k.nr,
+                art: 'aufgabe',
+                titel: zeile(`${String.fromCharCode(65 + i)}: ${k.titel}`, GRENZE_TITEL),
+                kurz: k.kurz,
+                text: voll.text ?? '',
+                status: 'freigegeben',
+                wartetAuf: 'worker',
+                geprueftVer: 1,
+                freigabeVer: 1,
+                freigabeVon: this.aufrufer.nutzerId ?? '',
+                stufe: f.stufe ?? k.stufe,
+                braucht: f.braucht === undefined ? k.braucht : f.braucht,
+                fuer: w.wid,
+            });
+            p.ereignis({
+                knotenNr: neu.verweis,
+                art: 'freigegeben',
+                statusNach: 'freigegeben',
+                knotenVer: 1,
+                kurz: kappe(`fuer ${w.name}`, GRENZE_KURZ),
+                wartetAuf: 'worker',
+            });
+            return neu.nr;
+        });
+        return p.fertig({ ...daten, angelegt });
+    }
+
+    /** `zuruecksetzen` an einem Vergleich: alle Varianten weg, die Aufgabe wartet wieder auf die Freigabe. */
+    private async vergleichAbbrechen(
+        p: Planung,
+        k: ProjektKnotenZeile,
+        leser: ProjektTxLeser,
+    ): Promise<ProjektAenderung<ProjektSchreibDaten>> {
+        await ProjektUebergaenge.verwirfVarianten(p, leser, await ProjektUebergaenge.varianten(leser, k.nr), 'Vergleich abgebrochen');
+        const ereignis = ProjektUebergaenge.vergleichZurueck(p, k, 'Vergleich abgebrochen');
+        return p.fertig({
+            ansicht: 'schreiben',
+            op: 'zuruecksetzen',
+            knoten: k.nr,
+            ver: k.ver,
+            status: 'bereit',
+            wartetAuf: 'mensch',
+            ereignis,
+        });
+    }
+
+    private static vergleichZurueck(p: Planung, k: ProjektKnotenZeile, kurz: string): number {
+        p.aendere(k, { status: 'bereit', wartetAuf: 'mensch', freigabeVer: null, freigabeVon: null });
+        return p.ereignis({
+            knotenNr: k.nr,
+            art: 'rueckfall',
+            statusVon: k.status,
+            statusNach: 'bereit',
+            knotenVer: k.ver,
+            kurz,
+            wartetAuf: 'mensch',
+        });
+    }
+
+    /**
+     * Folgen fuer den Vergleich: eine abgenommene Variante erledigt die Aufgabe und verwirft die anderen; ist die letzte
+     * verworfen, wartet die Aufgabe wieder auf die Freigabe; ein verworfener Vergleich nimmt seine Varianten mit.
+     */
+    private static async vergleichWeiter(
+        p: Planung,
+        leser: ProjektTxLeser,
+        k: ProjektKnotenZeile,
+        op: 'abnehmen' | 'verwerfen',
+    ): Promise<void> {
+        if (k.status === 'vergleich')
+            return ProjektUebergaenge.verwirfVarianten(p, leser, await ProjektUebergaenge.varianten(leser, k.nr), 'Vergleich verworfen');
+        const [aufgabe] = k.fuer !== null && k.elternNr !== null ? await leser.knoten([k.elternNr]) : [];
+        if (aufgabe?.status !== 'vergleich') return;
+        const andere = (await ProjektUebergaenge.varianten(leser, aufgabe.nr)).filter((v) => v.nr !== k.nr);
+        if (op === 'verwerfen') {
+            ProjektUebergaenge.verwirf(p, await leser.offeneKindFragen(k.nr), 'Variante verworfen');
+            if (andere.length === 0) ProjektUebergaenge.vergleichZurueck(p, aufgabe, 'keine Variante uebrig');
+            return;
+        }
+        await ProjektUebergaenge.verwirfVarianten(p, leser, andere, `K${k.nr} gewaehlt`);
+        p.aendere(aufgabe, { status: 'erledigt', wartetAuf: '' });
+        p.ereignis({
+            knotenNr: aufgabe.nr,
+            art: 'abgenommen',
+            statusVon: aufgabe.status,
+            statusNach: 'erledigt',
+            knotenVer: aufgabe.ver,
+            kurz: `K${k.nr} gewaehlt`,
+            wartetAuf: '',
+        });
+    }
+
+    /** Die noch lebenden Varianten eines Vergleichs. */
+    private static async varianten(leser: ProjektTxLeser, nr: number): Promise<ProjektKnotenZeile[]> {
+        return (await leser.kinder(nr)).filter((v) => v.art === 'aufgabe' && v.fuer !== null && !ABGESCHLOSSEN.has(v.status));
+    }
+
+    /** Auch mitten im Bauen: der Halter verliert sein Stueck. Offene Fragen einer Variante gehen mit. */
+    private static async verwirfVarianten(
+        p: Planung,
+        leser: ProjektTxLeser,
+        varianten: readonly ProjektKnotenZeile[],
+        kurz: string,
+    ): Promise<void> {
+        for (const v of varianten) ProjektUebergaenge.verwirf(p, [v, ...(await leser.offeneKindFragen(v.nr))], kurz);
+    }
+
+    private static verwirf(p: Planung, knoten: readonly ProjektKnotenZeile[], kurz: string): void {
+        for (const x of knoten) {
+            p.aendere(x, { status: 'verworfen', wartetAuf: '', nimmtVon: null, nimmtSeit: null });
+            p.ereignis({
+                knotenNr: x.nr,
+                art: 'verworfen',
+                statusVon: x.status,
+                statusNach: 'verworfen',
+                knotenVer: x.ver,
+                kurz,
+                wartetAuf: '',
+            });
+        }
     }
 
     /** Der Uebergang einer einfachen Op fuer diesen Knoten — oder Ablehnung. */
@@ -789,12 +966,14 @@ export class ProjektUebergaenge {
         const stufe = bedarf ? zahl('stufe') : undefined;
         const braucht = bedarf ? ProjektUebergaenge.braucht(a.braucht) : undefined;
         const versionen = op === 'fertig' ? ProjektUebergaenge.versionen(a.versionen) : [];
+        const worker = op === 'freigeben' ? ProjektUebergaenge.worker(a.worker) : undefined;
 
         const werte = { knoten, ver, eltern, titel, kurz, text: langtext, befund, art, als, ergebnis };
         for (const [name, wert] of Object.entries(werte)) if (wert === null) return name;
         if (fragen === null) return 'fragen';
         if (stufe === null || (stufe !== undefined && !PROJEKT_STUFEN.includes(stufe))) return 'stufe';
         if (braucht === false) return 'braucht';
+        if (worker === null) return 'worker';
         if (versionen === null) return 'versionen';
         for (const name of pflicht) if (werte[name] === undefined) return name;
         // Ein Titel ist nie leer; ein angelegter Text (Antwort) auch nicht.
@@ -803,6 +982,7 @@ export class ProjektUebergaenge {
         if (op === 'aendern' && titel === undefined && kurz === undefined && langtext === undefined) return 'inhalt';
 
         return {
+            ...(worker ? { worker } : {}),
             knoten: knoten ?? undefined,
             ver: ver ?? undefined,
             eltern: eltern ?? undefined,
@@ -838,6 +1018,14 @@ export class ProjektUebergaenge {
             });
         }
         return fragen;
+    }
+
+    /** Fuer wen: fehlt → undefined; ein bis MAX_VARIANTEN Namen, sonst null. */
+    private static worker(wert: unknown): string[] | undefined | null {
+        if (wert === undefined || wert === null) return undefined;
+        if (!Array.isArray(wert) || wert.length < 1 || wert.length > MAX_VARIANTEN) return null;
+        const namen = wert.map((n) => (typeof n === 'string' ? n.trim() : ''));
+        return namen.every((n) => n !== '' && n.length <= GRENZE_KENNUNG) ? namen : null;
     }
 
     /** Noetige Faehigkeiten: fehlt → undefined, leer → null (keine), Unbekanntes → false. */
