@@ -28,7 +28,15 @@ import type { ProjektAendernErgebnis } from '../config/projekte/IProjektStore';
 
 const ROOT = path.resolve(__dirname, '..');
 const BASIS_COMMIT = '30478d3';
-const NEUE_TABELLEN = ['KennelGeburt', 'ProjektEreignis', 'ProjektKnoten', 'ProjektKopf', 'ProjektWorker', 'ProjektWorkerStueck', 'ProjektZugang'];
+const NEUE_TABELLEN = [
+    'KennelGeburt',
+    'ProjektEreignis',
+    'ProjektKnoten',
+    'ProjektKopf',
+    'ProjektWorker',
+    'ProjektWorkerStueck',
+    'ProjektZugang',
+];
 const CLIENT_DIR = path.join(ROOT, 'store', 'generated', 'prisma-projekte-pg-test');
 const JE_CLIENT = 20;
 
