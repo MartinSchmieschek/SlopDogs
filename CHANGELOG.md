@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Added
-- Workers for projects: the owner enters a worker (name, roles `planen`, `bauen`, `pruefen`, briefing) on the account page and hands over a one-time code. `worker/slopdogs-worker.mjs` (served at `/api/projekt-worker/programm.mjs`) trades it for a key that opens only this project, fetches work, lets Claude Code do it and hands in the result. Work is held for 30 minutes and renewed; three times without a result asks the owner. Approving and accepting stay with people. Two new tables, `ProjektWorker` and `ProjektWorkerStueck`.
+- Workers for projects (needs dogs-projekt 0.4.0): the owner enters a worker (name, roles plan, build, review, briefing) on the account page and gets a key that works until the worker is removed or the key replaced. Any MCP program with any model fetches and hands in work with it at `/api/projekt/worker`; the plugin `projekt` brings that endpoint and the routes. The server keeps only the rules that need its lock (`host.projekte.worker`) and two new tables, `ProjektWorker` and `ProjektWorkerStueck`. Work is held for two hours and can be extended; three times without a result asks the owner. Approving and accepting stay with people.
 
 ## 0.17.0 (2026-12-27)
 

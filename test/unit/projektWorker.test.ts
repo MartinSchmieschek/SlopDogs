@@ -1,6 +1,6 @@
 /**
- * Unit-Test Worker eines Projekts: ProjektWorkerDienst und ProjektWorkerRouteHandler ueber echtes HTTP gegen eine echte
- * SQLite-Ablage. Ersetzt ist nur die Anmeldung (req.ctx aus Test-Kopfzeilen) und die Uhr.
+ * Unit-Test Worker eines Projekts: ProjektWorkerDienst gegen eine echte SQLite-Ablage; ersetzt ist nur die Uhr.
+ * Der Weg darueber (Routen, MCP) gehoert dem Plugin `projekt` und wird in slopdogs-base-dogs geprueft.
  *
  *   node -r ts-node/register --test test/unit/projektWorker.test.ts
  */
@@ -8,17 +8,10 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import type { AddressInfo } from 'net';
-import type { Server } from 'http';
 import { execSync } from 'child_process';
-import express from 'express';
 import { PrismaClient } from '@prisma/client';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
-import { ProjektWorkerRouteHandler } from '../../api/routes/ProjektWorkerRouteHandler';
-import '../../mcp/auth/sessions'; // SessionData
-import '../../mcp/auth/middleware'; // Express.Request.ctx
-import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
-import { MAX_WORKER_JE_PROJEKT, ProjektWorkerDienst, WORKER_CODE_MS, WORKER_FRIST_MS } from '../../services/projekte/ProjektWorkerDienst';
+import { MAX_WORKER_JE_PROJEKT, ProjektWorkerDienst, WORKER_FRIST_MS } from '../../services/projekte/ProjektWorkerDienst';
 import { ProjektUebergaenge } from '../../services/projekte/ProjektUebergaenge';
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -29,10 +22,8 @@ let uhr = 1_800_000_000_000;
 let prisma: PrismaClient;
 let store: PrismaProjektStore;
 let dienst: ProjektWorkerDienst;
-let server: Server;
-let basis = '';
 
-/* eslint-disable @typescript-eslint/no-explicit-any -- Antworten der HTTP-Wege */
+/* eslint-disable @typescript-eslint/no-explicit-any -- Antworten je Aufruf */
 before(async () => {
     for (const f of [DB_DATEI, `${DB_DATEI}-journal`, `${DB_DATEI}-wal`, `${DB_DATEI}-shm`]) fs.rmSync(f, { force: true });
     execSync('npx prisma db push --schema store/prisma/schema.prisma --skip-generate', {
@@ -43,25 +34,9 @@ before(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
     store = new PrismaProjektStore(prisma, () => uhr);
     dienst = new ProjektWorkerDienst(store, () => uhr);
-    const app = express();
-    app.use(express.json());
-    app.use((req, _res, next) => {
-        const id = req.header('x-test-nutzer');
-        req.ctx = {
-            user: id ? { id, email: '', name: null } : null,
-            isSuperUser: false,
-            via: (req.header('x-test-via') ?? 'session') as 'session',
-        };
-        next();
-    });
-    new ProjektWorkerRouteHandler(dienst, new SameOriginGuard(() => undefined), ROOT).registerRoutes(app);
-    server = app.listen(0, '127.0.0.1');
-    await new Promise((r) => server.once('listening', r));
-    basis = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projekt-worker`;
 });
 
 after(async () => {
-    server?.close();
     await prisma?.$disconnect();
 });
 
@@ -93,67 +68,92 @@ async function aufgabe(pid: string, titel: string, frei = false, eltern?: number
 async function worker(pid: string, name: string, rollen: string[], einweisung = ''): Promise<{ wid: string; schluessel: string }> {
     const e = await dienst.eintragen('u1', pid, { name, rollen, einweisung });
     assert.ok(e.ok);
-    const a = await dienst.anmelden(e.daten.code);
-    assert.ok(a.ok);
-    return { wid: a.daten.wid, schluessel: a.daten.schluessel };
+    return e.daten;
 }
 
-/** Ein Aufruf als Worker ueber HTTP: Status und Koerper. */
+/** Ein Aufruf als Worker: `s` = 200 oder der Fehler. */
 async function ruf(
-    weg: string,
+    weg: 'naechste' | 'verlaengern' | 'zurueckgeben' | 'liefern' | 'lesen',
     schluessel?: string,
     body: unknown = {},
-    kopf: Record<string, string> = {},
-): Promise<{ s: number; b: any }> {
-    const r = await fetch(`${basis}/${weg}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(schluessel ? { 'x-slopdogs-worker': schluessel } : {}), ...kopf },
-        body: JSON.stringify(body),
-    });
-    return { s: r.status, b: await r.json() };
+): Promise<{ s: number | string; b: any }> {
+    const r = await dienst[weg](schluessel, body);
+    return r.ok ? { s: 200, b: { daten: r.daten } } : { s: r.fehler, b: r };
 }
 
 async function stand(pid: string, nr: number): Promise<string> {
     return (await store.knoten(pid, [nr], false))[0].status;
 }
 
-test('Code: einmal, 24 h, nur der Hash liegt in der Datenbank; Tippweise egal; neuer Code macht den Schluessel tot', async () => {
+test('Schluessel: gilt unbefristet, nur der Hash liegt in der Datenbank; ein neuer macht den alten sofort tot', async () => {
     const pid = await projekt();
     const e = await dienst.eintragen('u1', pid, { name: ' Laptop  eins ', rollen: ['bauen', 'planen', 'bauen'] });
     assert.ok(e.ok);
-    assert.match(e.daten.code, /^([0-9A-Z]{4}-){3}[0-9A-Z]{4}$/);
-    const getippt = e.daten.code.toLowerCase().replace(/-/g, ' ');
-    const zugleich = await Promise.all([ruf('anmelden', undefined, { code: getippt }), ruf('anmelden', undefined, { code: getippt })]);
-    assert.deepEqual(zugleich.map((r) => r.s).sort(), [200, 401], 'von zwei Einloesungen gelingt genau eine');
-    const a = zugleich.find((r) => r.s === 200)!.b.daten;
-    assert.deepEqual([a.name, a.rollen, a.pid], ['Laptop eins', ['planen', 'bauen'], pid]);
+    const { wid, schluessel } = e.daten;
+    assert.match(schluessel, /^sdworker_[\w-]{43}$/);
+    const vorher = await dienst.liste('u1', pid);
+    assert.ok(vorher.ok);
+    assert.deepEqual(vorher.daten, [
+        { wid, name: 'Laptop eins', rollen: ['planen', 'bauen'], einweisung: '', gesehenAm: null, stueck: null },
+    ]);
     const zeilen = JSON.stringify(await prisma.projektWorker.findMany({ where: { pid } }), (_k, v) =>
         typeof v === 'bigint' ? Number(v) : v,
     );
-    assert.ok(!zeilen.includes(a.schluessel) && !zeilen.includes(e.daten.code.replace(/-/g, '')), 'kein Klartext gespeichert');
-    const liste = JSON.stringify(await dienst.liste('u1', pid));
-    assert.ok(!/hash/i.test(liste) && !liste.includes(a.schluessel));
+    assert.ok(!zeilen.includes(schluessel), 'kein Klartext gespeichert');
 
-    assert.equal((await ruf('naechste', a.schluessel)).s, 200);
-    const neu = await dienst.neuerCode('u1', pid, a.wid);
+    assert.equal((await ruf('naechste', schluessel)).s, 200);
+    uhr += 3 * 365 * 24 * 3_600_000;
+    assert.equal((await ruf('naechste', schluessel)).s, 200, 'nach drei Jahren noch gueltig');
+    const neu = await dienst.neuerSchluessel('u1', pid, wid);
     assert.ok(neu.ok);
-    assert.equal((await ruf('naechste', a.schluessel)).s, 401, 'alter Schluessel sofort tot');
-    uhr += WORKER_CODE_MS;
-    assert.equal((await dienst.anmelden(neu.daten.code)).ok, false, 'abgelaufener Code');
+    assert.equal((await ruf('naechste', schluessel)).s, 'schluessel_ungueltig');
+    assert.equal((await ruf('naechste', neu.daten.schluessel)).s, 200);
 });
 
-test('Verwaltung: nur der Besitzer, nur mit Browser-Sitzung einer eigenen Seite', async () => {
+test('Rauswurf oder neuer Schluessel mitten im Aufruf: es wird nichts mehr geschrieben', async () => {
     const pid = await projekt();
-    const hin = (kopf: Record<string, string>) => ruf(`verwaltung/${pid}`, undefined, { name: 'A', rollen: ['bauen'] }, kopf);
-    assert.equal((await hin({})).s, 401);
-    assert.equal((await hin({ 'x-test-nutzer': 'u2' })).s, 404, 'fremdes Projekt sieht aus wie keins');
-    assert.equal((await hin({ 'x-test-nutzer': 'u1', 'x-test-via': 'bearer' })).s, 403, 'kein Token');
-    assert.equal((await hin({ 'x-test-nutzer': 'u1', origin: 'null' })).s, 403, 'keine Sandbox-Seite');
-    assert.equal((await hin({ 'x-test-nutzer': 'u1', origin: 'https://fremd.example' })).s, 403);
-    const da = await hin({ 'x-test-nutzer': 'u1' });
-    assert.equal(da.s, 200);
-    const { schluessel } = (await ruf('anmelden', undefined, { code: da.b.daten.code })).b.daten;
-    assert.equal((await ruf(`verwaltung/${pid}`, schluessel, { name: 'B', rollen: ['bauen'] })).s, 401, 'der Schluessel verwaltet nichts');
+    const nr = await aufgabe(pid, 'x', true);
+    const a = await worker(pid, 'A', ['bauen']);
+    await ruf('naechste', a.schluessel);
+    // Der Schluessel ist schon geprueft, die Kopfsperre noch nicht genommen: genau dann ersetzt bzw. entfernt der Besitzer.
+    const dazwischen = (tun: () => Promise<unknown>): ProjektWorkerDienst => {
+        let offen = true;
+        const luecke = Object.create(store) as PrismaProjektStore;
+        luecke.aendere = (async (...args: Parameters<PrismaProjektStore['aendere']>) => {
+            if (offen) {
+                offen = false;
+                await tun();
+            }
+            return store.aendere(...args);
+        }) as PrismaProjektStore['aendere'];
+        return new ProjektWorkerDienst(luecke, () => uhr);
+    };
+    const lieferung = { knoten: nr, ergebnis: 'erledigt', befund: 'x' };
+    let neu = '';
+    const ersetzt = dazwischen(async () => {
+        const r = await dienst.neuerSchluessel('u1', pid, a.wid);
+        assert.ok(r.ok);
+        neu = r.daten.schluessel;
+    });
+    const r1 = await ersetzt.liefern(a.schluessel, lieferung);
+    assert.ok(!r1.ok && r1.fehler === 'schluessel_ungueltig');
+    const r2 = await dazwischen(() => dienst.entfernen('u1', pid, a.wid)).liefern(neu, lieferung);
+    assert.ok(!r2.ok && r2.fehler === 'schluessel_ungueltig');
+    assert.equal(await stand(pid, nr), 'freigegeben');
+});
+
+test('Verwaltung: nur der Besitzer; Name und Rollen werden geprueft; hoechstens MAX_WORKER_JE_PROJEKT', async () => {
+    const pid = await projekt();
+    const da = await worker(pid, 'A', ['bauen']);
+    const fremde = [
+        dienst.liste('u2', pid),
+        dienst.eintragen('u2', pid, { name: 'A', rollen: ['bauen'] }),
+        dienst.aendern('u2', pid, da.wid, { name: 'B' }),
+        dienst.neuerSchluessel('u2', pid, da.wid),
+        dienst.entfernen('u2', pid, da.wid),
+        dienst.entfernen('u1', await projekt(), da.wid),
+    ];
+    for (const r of await Promise.all(fremde)) assert.ok(!r.ok && r.fehler === 'nicht_gefunden', 'ein fremdes Projekt sieht aus wie keins');
     for (const kaputt of [{ name: '', rollen: ['bauen'] }, { name: 'x', rollen: [] }, { name: 'x', rollen: ['besitzer'] }, { name: 'x' }])
         assert.equal((await dienst.eintragen('u1', pid, kaputt)).ok, false);
     for (let i = 1; i < MAX_WORKER_JE_PROJEKT; i++) assert.ok((await dienst.eintragen('u1', pid, { name: `w${i}`, rollen: ['bauen'] })).ok);
@@ -202,12 +202,12 @@ test('ein Durchgang mit zwei Workern, zeitversetzt: der zweite arbeitet nur mit 
     assert.equal(pruefung.zweck, 'pruefen');
     assert.equal(pruefung.vorher.at(-1).text, 'Plan liegt in plan.md');
     const ohne = await ruf('liefern', b.schluessel, { knoten: nr, ergebnis: 'passt' });
-    assert.equal(ohne.s, 400, 'ohne Befund zaehlt eine Pruefung nicht');
+    assert.equal(ohne.s, 'ungueltig', 'ohne Befund zaehlt eine Pruefung nicht');
     const geprueft = await ruf('liefern', b.schluessel, { knoten: nr, ergebnis: 'einwand', befund: 'Nasen brauchen einen Hobel' });
     assert.deepEqual([geprueft.s, geprueft.b.daten.status], [200, 'abnahme'], 'abnehmen tut der Mensch');
     assert.equal((await ruf('naechste', b.schluessel)).b.daten, null, 'nicht zweimal denselben Stand');
     const [e] = await store.ereignisse(pid, { knotenNrs: [nr], grenze: 1, mitText: true });
-    assert.deepEqual([e.art, e.kurz, e.wartetAuf], ['begutachtet', 'Einwand (Laptop): Nasen brauchen einen Hobel', 'mensch']);
+    assert.deepEqual([e.art, e.kurz, e.wartetAuf], ['begutachtet', 'Objection (Laptop): Nasen brauchen einen Hobel', 'mensch']);
     await mensch(pid, { op: 'abnehmen', knoten: nr, ver: 1 });
 });
 
@@ -219,7 +219,7 @@ test('zwei Worker zugleich bekommen nie dieselbe Aufgabe, und keiner liefert fue
     const r = (await Promise.all(w.map((x) => ruf('naechste', x.schluessel)))).map((x) => x.b.daten?.knoten ?? null);
     assert.deepEqual([...r].sort(), [eins, zwei, null].sort());
     const [i, j] = [r.indexOf(eins), r.indexOf(zwei)];
-    assert.equal((await ruf('liefern', w[j].schluessel, { knoten: eins, ergebnis: 'erledigt', befund: 'x' })).s, 409);
+    assert.equal((await ruf('liefern', w[j].schluessel, { knoten: eins, ergebnis: 'erledigt', befund: 'x' })).s, 'konflikt');
     assert.equal(await stand(pid, eins), 'in_arbeit');
     assert.equal((await ruf('naechste', w[i].schluessel)).b.daten.knoten, eins, 'nach einem Abbruch wieder dasselbe Stueck');
 });
@@ -236,8 +236,8 @@ test('Frist: abgelaufen geht an den naechsten, der Spaete bekommt konflikt; verl
     assert.equal((await ruf('naechste', b.schluessel)).b.daten, null, 'verlaengert');
     uhr += 2;
     assert.equal((await ruf('naechste', b.schluessel)).b.daten.knoten, nr);
-    for (const weg of ['liefern', 'verlaengern', 'zurueckgeben'])
-        assert.equal((await ruf(weg, a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'zu spaet' })).s, 409, weg);
+    for (const weg of ['liefern', 'verlaengern', 'zurueckgeben'] as const)
+        assert.equal((await ruf(weg, a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'zu spaet' })).s, 'konflikt', weg);
     uhr += WORKER_FRIST_MS;
     assert.equal((await ruf('naechste', a.schluessel)).b.daten.knoten, nr, 'zweites Mal abgelaufen');
     uhr += WORKER_FRIST_MS;
@@ -255,7 +255,7 @@ test('zurueckgeben und entfernen geben die Aufgabe sofort frei; ein entfernter W
     await ruf('naechste', a.schluessel);
     assert.ok((await dienst.entfernen('u1', pid, a.wid)).ok);
     assert.equal(await stand(pid, nr), 'freigegeben');
-    assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'x' })).s, 401);
+    assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'x' })).s, 'schluessel_ungueltig');
 });
 
 test('Grenze des Schluessels: nur sein Projekt, keine Eingaenge, keine Menschen-Schritte, keine fremde Op', async () => {
@@ -281,10 +281,10 @@ test('Grenze des Schluessels: nur sein Projekt, keine Eingaenge, keine Menschen-
     }
     await ruf('naechste', a.schluessel);
     for (const op of ['freigeben', 'abnehmen', 'zurueckweisen', 'anlegen', 'verwerfen'])
-        assert.equal((await ruf('lesen', a.schluessel, { op, knoten: nr, ver: 1, art: 'aufgabe', titel: 'x' })).s, 400, op);
+        assert.equal((await ruf('lesen', a.schluessel, { op, knoten: nr, ver: 1, art: 'aufgabe', titel: 'x' })).s, 'ungueltig', op);
     await ruf('liefern', a.schluessel, { op: 'freigeben', knoten: nr, ergebnis: 'bereit', befund: 'x', status: 'freigegeben' });
     assert.equal(await stand(pid, nr), 'bereit', 'die Op waehlt der Server');
-    for (const s of [undefined, '', 'sdworker_x', `${a.schluessel}x`]) assert.equal((await ruf('naechste', s)).s, 401);
+    for (const s of [undefined, '', 'sdworker_x', `${a.schluessel}x`]) assert.equal((await ruf('naechste', s)).s, 'schluessel_ungueltig');
 });
 
 test('geaendert waehrend der Arbeit: das Ergebnis zum alten Stand zaehlt nicht', async () => {
@@ -293,21 +293,18 @@ test('geaendert waehrend der Arbeit: das Ergebnis zum alten Stand zaehlt nicht',
     const a = await worker(pid, 'A', ['planen']);
     await ruf('naechste', a.schluessel);
     await mensch(pid, { op: 'aendern', knoten: nr, ver: 1, text: 'anders' });
-    assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'bereit', befund: 'x' })).s, 409);
+    assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'bereit', befund: 'x' })).s, 'konflikt');
     assert.equal((await ruf('naechste', a.schluessel)).b.daten.text, 'anders');
 });
 
-test('Projekt geloescht: Worker und Stuecke sind weg; das Programm wird ausgeliefert', async () => {
+test('Projekt geloescht: Worker und Stuecke sind weg', async () => {
     const pid = await projekt();
     await aufgabe(pid, 'x', true);
     const a = await worker(pid, 'A', ['bauen']);
     await ruf('naechste', a.schluessel);
     await store.loesche(pid);
-    assert.equal((await ruf('naechste', a.schluessel)).s, 401);
+    assert.equal((await ruf('naechste', a.schluessel)).s, 'schluessel_ungueltig');
     assert.equal((await store.workerVon(pid)).length + (await store.stueckeVon(pid)).length, 0);
-    const r = await fetch(`${basis}/programm.mjs`);
-    assert.equal(r.status, 200);
-    assert.match(await r.text(), /SlopDogs-Worker/);
 });
 
 test('ein einzelner Worker: dreimal ohne Ergebnis (Frist oder zurueckgegeben) → Frage an den Menschen', async () => {
@@ -330,12 +327,6 @@ test('Rolle entzogen waehrend der Arbeit: die Aufgabe ist sofort wieder frei, ge
     await ruf('naechste', a.schluessel);
     assert.ok((await dienst.aendern('u1', pid, a.wid, { rollen: ['planen'] })).ok);
     assert.equal(await stand(pid, nr), 'freigegeben');
-    assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'x' })).s, 409);
+    assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'x' })).s, 'konflikt');
     assert.equal((await ruf('naechste', a.schluessel)).b.daten, null);
-});
-
-test('Drossel: zu viele Anmeldeversuche einer Minute werden abgewiesen', async () => {
-    let letzter = 0;
-    for (let i = 0; i < 31; i++) letzter = (await ruf('anmelden', undefined, { code: '0000-0000-0000-0000' })).s;
-    assert.equal(letzter, 429);
 });

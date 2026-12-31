@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable } from 'rxjs';
 
 export type WorkerRolle = 'planen' | 'bauen' | 'pruefen';
 
@@ -9,8 +9,6 @@ export interface IWorker {
   name: string;
   rollen: WorkerRolle[];
   einweisung: string;
-  angemeldet: boolean;
-  codeBis: number | null;
   gesehenAm: number | null;
   stueck: { knoten: number; zweck: WorkerRolle; bis: number } | null;
 }
@@ -21,25 +19,31 @@ export interface IWorkerEingabe {
   einweisung: string;
 }
 
-/** Workers of a project (`/api/projekt-worker/verwaltung`, browser session, owner only). A code is shown once, in the answer that made it. */
+/** A new key and how to connect with it, per program: shown once, in the answer that made it. */
+export interface IWorkerKey {
+  schluessel: string;
+  einrichtung: { programm: string; hinweis: string; text: string }[];
+}
+
+/** Workers of a project (plugin `projekt`, `/api/projekt/:pid/worker`, browser session, owner only). */
 @Injectable({ providedIn: 'root' })
 export class ProjektWorkerService {
   private http = inject(HttpClient);
 
   list(pid: string): Observable<IWorker[]> {
-    return this.http.get<{ daten: IWorker[] }>(this.url(pid), { withCredentials: true }).pipe(map((r) => r.daten));
+    return this.http.get<IWorker[]>(this.url(pid), { withCredentials: true });
   }
 
-  add(pid: string, e: IWorkerEingabe): Observable<{ wid: string; code: string }> {
-    return this.http.post<{ daten: { wid: string; code: string } }>(this.url(pid), e, { withCredentials: true }).pipe(map((r) => r.daten));
+  add(pid: string, e: IWorkerEingabe): Observable<IWorkerKey> {
+    return this.http.post<IWorkerKey>(this.url(pid), e, { withCredentials: true });
   }
 
   change(pid: string, wid: string, e: IWorkerEingabe): Observable<unknown> {
     return this.http.put(this.url(pid, wid), e, { withCredentials: true });
   }
 
-  newCode(pid: string, wid: string): Observable<{ code: string }> {
-    return this.http.post<{ daten: { code: string } }>(this.url(pid, wid) + '/code', {}, { withCredentials: true }).pipe(map((r) => r.daten));
+  newKey(pid: string, wid: string): Observable<IWorkerKey> {
+    return this.http.post<IWorkerKey>(this.url(pid, wid) + '/schluessel', {}, { withCredentials: true });
   }
 
   remove(pid: string, wid: string): Observable<unknown> {
@@ -47,6 +51,6 @@ export class ProjektWorkerService {
   }
 
   private url(pid: string, wid?: string): string {
-    return '/api/projekt-worker/verwaltung/' + encodeURIComponent(pid) + (wid ? '/' + encodeURIComponent(wid) : '');
+    return '/api/projekt/' + encodeURIComponent(pid) + '/worker' + (wid ? '/' + encodeURIComponent(wid) : '');
   }
 }

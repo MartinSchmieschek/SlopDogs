@@ -62,6 +62,7 @@ import { ProjektRegeln, type ProjektTorKontext } from './ProjektRegeln';
 import type { ProjektMelderPruefung } from './ProjektMelder';
 import { ProjektRollen, type ProjektKennelAcl, type ProjektKennelAuskunft, type ProjektNutzerRolle } from './ProjektRollen';
 import { ProjektUebergaenge } from './ProjektUebergaenge';
+import { ProjektWorkerDienst } from './ProjektWorkerDienst';
 import { ProjektRang } from './projektTypen';
 
 /** Das Paket, dessen Dog-Klassen im Lauf ein Projekt bekommen (ProjektDog) und das das Plugin `projekt` stellt. */
@@ -228,6 +229,8 @@ interface Zugriff {
 }
 
 export class ProjektDienst implements IPluginProjekte {
+    /** Worker eines Projekts: das Plugin `projekt` ruft sie als `host.projekte.worker` (dogs-projekt ab 0.4.0). */
+    readonly worker: ProjektWorkerDienst;
     private readonly store: IProjektStore;
     private readonly kennels: ProjektKennelVerzeichnis;
     private readonly uhr: () => number;
@@ -242,6 +245,7 @@ export class ProjektDienst implements IPluginProjekte {
         this.beiAenderung = optionen.beiAenderung;
         this.vergiss = optionen.vergiss;
         this.lauscherPruefe = optionen.lauscherPruefe;
+        this.worker = new ProjektWorkerDienst(this.store, this.uhr, (pid) => void this.beiAenderung?.(pid));
     }
 
     // ================================================================== Lauf (Andockstelle `projekt`)

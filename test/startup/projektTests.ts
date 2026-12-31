@@ -15,11 +15,14 @@
  *     Neuanlage; das Ereignis dort nennt den Ausloesenden nicht); neu binden nur fuer tote Bindungen (lebend: konflikt, REST
  *     409); Bindungs-Ereignisse ohne Kennel-ID; Loesen und Neu-Binden vergessen die Kopien des Kennels.
  *   - Routen (Plugin `projekt` aus dem Paket): 401, 403 mit Token, Origin null, Liste bis Delete project.
+ *   - Worker (Plugin `projekt`): eintragen, holen und liefern ueber den offiziellen MCP-Client, kein anderer Zugang, Rauswurf.
  *
  * Kennels, Dogs und die Projekte der Test-Nutzer raeumt die Suite wieder ab. Die Geburtsstempel (KennelGeburt) ihrer Kennels
  * bleiben stehen: sie ueberleben ein Loeschen absichtlich, und die Ablage hat kein Loeschen dafuer.
  */
 import { randomBytes } from 'crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import express from 'express';
 import type { ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
 import { ProjektDog } from '@martinschmieschek/slopdogs-dogs-projekt';
@@ -170,6 +173,9 @@ export class ProjektTests {
             await this.fall(
                 'Projekte Bindungen: Lauscher nur mit Vorgabe des Melders, meldet ab Bindung; fremde Dog-Klassen bekommen nichts',
                 () => this.lauscherFall(),
+            );
+            await this.fall('Projekte Worker: eintragen, ueber MCP holen und liefern, nur mit eigenem Schluessel, Rauswurf', () =>
+                this.workerFall(),
             );
             await this.fall('Projekte Routen: 401, 403 mit Token, Origin null, Liste bis Delete project (4 Tabellen leer)', () =>
                 this.routenFall(),
@@ -774,7 +780,81 @@ export class ProjektTests {
         ProjektTests.erwarte((await this.dienst.loeschen(this.O, pid, 'Neuer Titel')).ok, 'aufraeumen');
     }
 
-    private async routenFall(): Promise<void> {
+    /** Worker: der Besitzer traegt ein, der Worker holt und liefert mit dem offiziellen MCP-Client. */
+    private async workerFall(): Promise<void> {
+        const http = await this.pluginHttp();
+        const pfad = '/api/projekt/worker';
+        const verbinde = async (schluessel: string): Promise<Client> => {
+            const client = new Client({ name: 'test', version: '1' });
+            const kopf = { headers: { authorization: `Bearer ${schluessel}` } };
+            await client.connect(new StreamableHTTPClientTransport(http.url(pfad), { requestInit: kopf }));
+            return client;
+        };
+        const rufe = async (c: Client, name: string, args: Record<string, unknown> = {}): Promise<string> => {
+            const r = await c.callTool({ name, arguments: args });
+            return (r.content as { text: string }[])[0].text;
+        };
+        const scheitert = (tun: Promise<unknown>): Promise<boolean> =>
+            tun.then(
+                () => false,
+                () => true,
+            );
+        try {
+            const O = ProjektTests.kopf(this.O, 'session');
+            const pid = await this.projekt(this.O, 'Worker');
+            const k = await this.kennel('wk', { ownerId: this.O });
+            await this.binde(this.O, pid, k.id, 'voll');
+            await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: 'Saegeplan', text: 'Zeichne ihn' });
+            const { nr } = await this.letzterKnoten(pid);
+            await this.ok(k.id, this.O, { op: 'vorlegen', knoten: nr, ver: 1 });
+
+            const weg = `/api/projekt/${pid}/worker`;
+            const eintrag = { name: 'PC', rollen: ['planen', 'bauen'] };
+            for (const [wer, status] of [
+                [{}, 401],
+                [ProjektTests.kopf(this.O, 'bearer'), 403],
+                [ProjektTests.kopf(this.F, 'session'), 404],
+                [{ ...O, origin: 'null' }, 403],
+            ] as const) {
+                const r = await http.request('POST', weg, wer, eintrag);
+                ProjektTests.erwarte(r.status === status, `eintragen: ${r.status} statt ${status}`);
+            }
+            const neu = await http.request('POST', weg, O, eintrag);
+            const { schluessel, wid } = JSON.parse(neu.body) as { schluessel: string; wid: string };
+            ProjektTests.erwarte(neu.status === 200 && schluessel.startsWith('sdworker_'), `eintragen: ${neu.status}`);
+
+            const c = await verbinde(schluessel);
+            ProjektTests.erwarte((await c.listTools()).tools.length === 5, 'Werkzeuge');
+            const auftrag = await rufe(c, 'fetch_work');
+            ProjektTests.erwarte(auftrag.includes(`# K${nr} (plan)`) && auftrag.includes('Zeichne ihn'), auftrag);
+            const plan = await rufe(c, 'deliver_work', { task: nr, result: 'ready', report: 'clear' });
+            ProjektTests.erwarte(plan.includes('approve'), plan);
+            ProjektTests.erwarte((await rufe(c, 'fetch_work')).startsWith('Nothing to do'), 'ohne Freigabe nichts zu bauen');
+            await this.ok(k.id, this.O, { op: 'freigeben', knoten: nr, ver: 1 });
+            ProjektTests.erwarte((await rufe(c, 'fetch_work')).includes(`# K${nr} (build)`), 'bauen');
+            const gebaut = await rufe(c, 'deliver_work', { task: nr, result: 'done', report: 'DER PLAN' });
+            ProjektTests.erwarte(gebaut.includes('review'), gebaut);
+            const gelesen = await rufe(c, 'read_project', { view: 'detail', task: nr });
+            ProjektTests.erwarte(gelesen.includes('DER PLAN'), gelesen);
+
+            // Nur der Schluessel zaehlt: weder die Sitzung des Besitzers noch sein Token noch der Dev-Super-User kommen hier hinein.
+            const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+            for (const kopf of [O, ProjektTests.kopf(this.O, 'bearer'), { ...O, [MiniHttp.VIA]: 'local' }, { [MiniHttp.SUPER]: '1' }])
+                ProjektTests.erwarte((await http.request('POST', pfad, kopf, ping)).status === 401, 'ohne Schluessel hinein');
+            for (const m of ['GET', 'DELETE'])
+                ProjektTests.erwarte((await http.request(m, pfad, { authorization: `Bearer ${schluessel}` })).status === 405, m);
+
+            ProjektTests.erwarte((await http.request('DELETE', `${weg}/${wid}`, O)).status === 200, 'entfernen');
+            ProjektTests.erwarte(await scheitert(rufe(c, 'fetch_work')), 'entfernt und noch drin');
+            ProjektTests.erwarte(await scheitert(verbinde(schluessel)), 'entfernt und wieder verbunden');
+            await c.close();
+        } finally {
+            await http.close();
+        }
+    }
+
+    /** Die Routen des echten Plugins aus dem Paket, ueber echtes HTTP. */
+    private async pluginHttp(): Promise<MiniHttp> {
         const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });
         const registry = PluginRegistry.ausBaseDogs([ProjektDog], () => ({ name: PROJEKT_PAKET }), host, {
             hostFuer: (p) => host.fuerPlugin(p),
@@ -784,7 +864,11 @@ export class ProjektTests {
         app.use(express.json());
         app.use(MiniHttp.identity());
         new PluginRouteHandler(registry, new SameOriginGuard(() => undefined)).registerRoutes(app);
-        const http = await MiniHttp.start(app);
+        return MiniHttp.start(app);
+    }
+
+    private async routenFall(): Promise<void> {
+        const http = await this.pluginHttp();
         try {
             const O = ProjektTests.kopf(this.O, 'session');
             const json = (r: { body: string }): Record<string, unknown> => JSON.parse(r.body) as Record<string, unknown>;

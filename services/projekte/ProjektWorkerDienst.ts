@@ -1,18 +1,20 @@
-// ProjektWorkerDienst — Worker eines Projekts: eintragen, anmelden, Arbeit abholen und abliefern.
+// ProjektWorkerDienst — Worker eines Projekts: eintragen, Arbeit abholen und abliefern.
 //
-// - Eintragen darf nur der Projekt-Besitzer. Er vergibt Name, Rollen und Einweisung und bekommt einen Code (einmal gueltig,
-//   24 h). Der Worker tauscht ihn gegen einen Schluessel. Gespeichert sind nur Hashes; ein neuer Code macht den alten
-//   Schluessel sofort ungueltig.
+// Hier stehen nur die Regeln, die unter der Kopfsperre der Ablage gelten muessen. Alles nach aussen (Routen, MCP-Zugang fuer die
+// Worker, Texte, Drossel) bringt das Plugin `projekt` aus dogs-projekt mit; es erreicht diesen Dienst als `host.projekte.worker`.
+//
+// - Eintragen darf nur der Projekt-Besitzer. Er vergibt Name, Rollen und Einweisung und bekommt einen Schluessel fuer den Worker.
+//   Der gilt, bis der Besitzer den Worker entfernt oder den Schluessel ersetzt; gespeichert ist nur der Hash.
 // - Der Schluessel ist KEINE Anmeldung des Besitzers: er wird nur hier geprueft und kennt nur das Projekt seiner Zeile und die
 //   Aufrufe unten. Freigeben, abnehmen, zurueckweisen, binden und einstellen gibt es fuer Worker nicht.
 // - Ein Worker handelt als `worker:<wid>`. Damit sind zwei Worker eines Besitzers verschiedene Halter (ProjektUebergaenge).
 // - Rollen: planen (Aufgabe in pruefung: bereit oder Fragen), bauen (freigegeben → in_arbeit → abnahme), pruefen (abnahme:
 //   Befund zum Ergebnis, nie zum eigenen; der Status bleibt, abnehmen tut der Mensch).
-// - Frist: ein Stueck gehoert dem Worker FRIST_MS, er verlaengert selbst. Danach gibt es der naechste Abruf eines Workers
+// - Frist: ein Stueck gehoert dem Worker WORKER_FRIST_MS, laenger mit `verlaengern`. Danach gibt es der naechste Abruf eines Workers
 //   frei (kein Zeitgeber). Liefert jemand spaeter, zaehlt es nur, solange ihm das Stueck noch gehoert. Laeuft dieselbe
 //   freigegebene Aufgabe MAX_ABGELAUFEN-mal ab, geht sie als Frage an den Menschen.
 // - Alles unter der Kopfsperre der Ablage (`aendere`): zwei Abrufe zugleich bekommen nie dasselbe exklusive Stueck, und ein
-//   entfernter Worker schreibt auch mitten in einem Aufruf nichts mehr.
+//   entfernter Worker oder ein ersetzter Schluessel schreibt auch mitten in einem Aufruf nichts mehr.
 
 import { createHash, randomBytes, randomInt } from 'crypto';
 import {
@@ -32,8 +34,8 @@ import { ProjektAnsichten } from './ProjektAnsichten';
 import { ProjektUebergaenge } from './ProjektUebergaenge';
 import type { ProjektDaten, ProjektSchreibDaten } from './projektTypen';
 
-export const WORKER_FRIST_MS = 30 * 60_000;
-export const WORKER_CODE_MS = 24 * 60 * 60_000;
+/** Lang genug, dass ein beliebiges Programm nicht staendig verlaengern muss; ein abgestuerztes haelt die Aufgabe nicht laenger auf. */
+export const WORKER_FRIST_MS = 2 * 60 * 60_000;
 export const MAX_WORKER_JE_PROJEKT = 20;
 /** So oft darf dieselbe Freigabe ohne Ergebnis zurueckkommen (Frist oder zurueckgegeben), dann fragt der Server den Menschen. */
 export const MAX_ABGELAUFEN = 3;
@@ -45,33 +47,17 @@ const GRENZE_EINWEISUNG = 4000;
 const GRENZE_BEFUND = 20000;
 const GRENZE_KURZ = 280;
 const GESEHEN_ALLE_MS = 30_000;
-/** Ohne I, L, O, U: der Code wird auch abgetippt. */
-const CODE_ZEICHEN = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const CODE_LAENGE = 16;
+/** Daran erkennt man einen Worker-Schluessel, auch wenn er irgendwo auftaucht, wo er nicht hingehoert. */
+const SCHLUESSEL_ANFANG = 'sdworker_';
 const WID_ZEICHEN = 'abcdefghijklmnopqrstuvwxyz0123456789';
-const ABGELAUFEN = 'Frist abgelaufen';
-const ZURUECK = 'Zurueckgegeben';
+const ABGELAUFEN = 'Deadline passed';
+const ZURUECK = 'Given back';
 /** Woraus eine Rolle schoepft. */
 const STATUS_JE_ROLLE: Readonly<Record<ProjektWorkerRolle, string>> = { planen: 'pruefung', bauen: 'freigegeben', pruefen: 'abnahme' };
 /** Erst Fertiges pruefen, dann klaeren, dann Neues bauen. */
 const REIHENFOLGE: readonly ProjektWorkerRolle[] = ['pruefen', 'planen', 'bauen'];
 
-const AUFTRAG: Readonly<Record<ProjektWorkerRolle, string>> = {
-    planen:
-        'Pruefe, ob diese Aufgabe klar genug ist, um sie ohne Rueckfrage zu bauen. Baue nichts. ' +
-        'Ergebnis "bereit", wenn alles Noetige dasteht. Sonst "fragen" mit den Fragen, die nur der Mensch beantworten kann.',
-    bauen:
-        'Baue genau diese freigegebene Aufgabe, nichts darueber hinaus. Ergebnis "erledigt", "fragen", wenn dir eine Entscheidung fehlt, ' +
-        'oder "gescheitert". Der Befund ist die Uebergabe: was entstanden ist, wo es liegt, wie geprueft wurde, was offen bleibt. ' +
-        'Andere Rechner sehen deine Dateien nicht: Text bis etwa 15000 Zeichen gehoert ganz in den Befund, Groesseres an einen Ort, den ' +
-        'andere erreichen, mit Adresse. Ein anderer Worker muss nur mit dem Befund weiterarbeiten koennen.',
-    pruefen:
-        'Pruefe das Ergebnis eines anderen Workers gegen die Aufgabe. Aendere nichts. Ergebnis "passt" oder "einwand". ' +
-        'Der Befund nennt, was du geprueft hast und was nicht stimmt. Abnehmen tut der Mensch.',
-};
-
-export type WorkerFehler =
-    'keine_rechte' | 'nicht_gefunden' | 'ungueltig' | 'zu_viele' | 'code_ungueltig' | 'schluessel_ungueltig' | 'konflikt';
+export type WorkerFehler = 'keine_rechte' | 'nicht_gefunden' | 'ungueltig' | 'zu_viele' | 'schluessel_ungueltig' | 'konflikt';
 export type WorkerErgebnis<T> =
     { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: WorkerFehler; readonly text: string };
 
@@ -81,8 +67,7 @@ export interface WorkerSicht {
     readonly name: string;
     readonly rollen: readonly ProjektWorkerRolle[];
     readonly einweisung: string;
-    readonly angemeldet: boolean;
-    readonly codeBis: number | null;
+    /** null = noch nie verbunden. */
     readonly gesehenAm: number | null;
     readonly stueck: { readonly knoten: number; readonly zweck: ProjektWorkerRolle; readonly bis: number } | null;
 }
@@ -94,7 +79,6 @@ export interface WorkerAuftrag {
     readonly bis: number;
     readonly projekt: string;
     readonly titel: string;
-    readonly auftrag: string;
     readonly einweisung: string;
     /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
     readonly weg: readonly { readonly nr: number; readonly titel: string; readonly kurz: string }[];
@@ -123,19 +107,14 @@ export class ProjektWorkerDienst {
         return { ok: true, daten: worker.map((w) => ProjektWorkerDienst.sicht(w, stuecke)) };
     }
 
-    /** Eintragen; der Code steht nur in dieser Antwort. */
-    async eintragen(
-        nutzerId: string,
-        pid: string,
-        eingabe: unknown,
-    ): Promise<WorkerErgebnis<{ wid: string; code: string; codeBis: number }>> {
+    /** Eintragen; der Schluessel steht nur in dieser Antwort. */
+    async eintragen(nutzerId: string, pid: string, eingabe: unknown): Promise<WorkerErgebnis<{ wid: string; schluessel: string }>> {
         const kopf = await this.eigenes(nutzerId, pid);
         if (!kopf) return nichtGefunden();
         const felder = ProjektWorkerDienst.felder(eingabe, true);
         if (typeof felder === 'string') return nein('ungueltig', felder);
         const wid = zufall(WID_ZEICHEN, 12);
-        const code = zufall(CODE_ZEICHEN, CODE_LAENGE);
-        const codeBis = this.uhr() + WORKER_CODE_MS;
+        const schluessel = neuerSchluessel();
         const angelegt = await this.store.workerAnlegen(
             {
                 wid,
@@ -144,8 +123,7 @@ export class ProjektWorkerDienst {
                 rollen: felder.rollen!,
                 einweisung: felder.einweisung ?? '',
                 angelegtVon: nutzerId,
-                codeHash: hash(code),
-                codeBis,
+                schluesselHash: hash(schluessel),
             },
             MAX_WORKER_JE_PROJEKT,
             ereignis(nutzerId, `Worker added: ${felder.name} (${felder.rollen!.join(', ')})`),
@@ -153,7 +131,7 @@ export class ProjektWorkerDienst {
         if (angelegt === 'nicht_gefunden') return nichtGefunden();
         if (angelegt === 'zu_viele') return nein('zu_viele', `A project can have at most ${MAX_WORKER_JE_PROJEKT} workers.`);
         this.melde(pid);
-        return { ok: true, daten: { wid, code: lesbar(code), codeBis } };
+        return { ok: true, daten: { wid, schluessel } };
     }
 
     async aendern(nutzerId: string, pid: string, wid: string, eingabe: unknown): Promise<WorkerErgebnis<{ geaendert: true }>> {
@@ -167,15 +145,14 @@ export class ProjektWorkerDienst {
         return { ok: true, daten: { geaendert: true } };
     }
 
-    /** Neuer Code: der bisherige Code und der bisherige Schluessel gelten sofort nicht mehr. */
-    async neuerCode(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ code: string; codeBis: number }>> {
+    /** Neuer Schluessel: der bisherige gilt sofort nicht mehr. */
+    async neuerSchluessel(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ schluessel: string }>> {
         if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
-        const code = zufall(CODE_ZEICHEN, CODE_LAENGE);
-        const bis = this.uhr() + WORKER_CODE_MS;
-        if (!(await this.store.workerAendern(pid, wid, { code: { hash: hash(code), bis } }, ereignis(nutzerId, 'Worker got a new code'))))
-            return nichtGefunden();
+        const schluessel = neuerSchluessel();
+        const felder = { schluesselHash: hash(schluessel) };
+        if (!(await this.store.workerAendern(pid, wid, felder, ereignis(nutzerId, 'Worker got a new key')))) return nichtGefunden();
         this.melde(pid);
-        return { ok: true, daten: { code: lesbar(code), codeBis: bis } };
+        return { ok: true, daten: { schluessel } };
     }
 
     /** Entfernen: erst den Eintrag (ab dann schreibt er nichts mehr), dann sein Stueck fuer andere frei. */
@@ -189,25 +166,6 @@ export class ProjektWorkerDienst {
 
     // ================================================================== Worker
 
-    /** Code gegen Schluessel tauschen. Der Schluessel steht nur in dieser Antwort. */
-    async anmelden(codeEingabe: unknown): Promise<
-        WorkerErgebnis<{
-            schluessel: string;
-            wid: string;
-            name: string;
-            rollen: readonly ProjektWorkerRolle[];
-            pid: string;
-            projekt: string;
-        }>
-    > {
-        const code = typeof codeEingabe === 'string' && codeEingabe.length <= 60 ? codeEingabe.toUpperCase().replace(/[^0-9A-Z]/g, '') : '';
-        const schluessel = `sdworker_${randomBytes(32).toString('base64url')}`;
-        const w = code.length === CODE_LAENGE ? await this.store.workerAnmelden(hash(code), hash(schluessel), this.uhr()) : null;
-        const kopf = w ? await this.store.kopf(w.pid) : null;
-        if (!w || !kopf) return nein('code_ungueltig', 'This code is wrong, already used or expired. Ask for a new one.');
-        return { ok: true, daten: { schluessel, wid: w.wid, name: w.name, rollen: w.rollen, pid: w.pid, projekt: kopf.titel } };
-    }
-
     /**
      * Das naechste Stueck: zuerst das eigene angefangene (nach einem Abbruch), sonst das laengste wartende der eigenen Rollen.
      * null = gerade nichts da.
@@ -215,11 +173,11 @@ export class ProjektWorkerDienst {
     async naechste(schluessel: unknown): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
         const wer = await this.wer(schluessel);
         if (!wer) return schluesselUngueltig();
-        const { worker, kopf } = wer;
+        const { worker, kopf, schluesselHash } = wer;
         await this.gibFrei(worker.pid);
         const r = await this.store.aendere<ProjektStueckZeile | null>(worker.pid, async (leser) => {
-            const ich = await leser.worker(worker.wid);
-            if (!ich?.angemeldet) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
+            const ich = await leser.worker(worker.wid, schluesselHash);
+            if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
             return this.nimm(ich, leser);
         });
         if (!r.ok) return 'grund' in r && r.grund === 'worker' ? schluesselUngueltig() : konflikt(r.fehler);
@@ -251,7 +209,7 @@ export class ProjektWorkerDienst {
     async liefern(schluessel: unknown, eingabe: unknown): Promise<WorkerErgebnis<{ knoten: number; status: string }>> {
         const e = objekt(eingabe) ? eingabe : {};
         return this.amStueck(schluessel, async (stueck, leser, worker) => {
-            if (e.knoten !== stueck.nr) return { abbruch: true, fehler: 'konflikt', grund: `dein Stueck ist K${stueck.nr}` };
+            if (e.knoten !== stueck.nr) return { abbruch: true, fehler: 'konflikt', grund: `your piece is K${stueck.nr}` };
             const stuecke = { loese: [worker.wid] };
             if (stueck.zweck === 'pruefen') return this.befund(stueck, e, leser, worker);
             const plan = await this.uebergang(
@@ -346,7 +304,7 @@ export class ProjektWorkerDienst {
         if (e.ergebnis !== 'passt' && e.ergebnis !== 'einwand') return { abbruch: true, fehler: 'ungueltig', grund: 'ergebnis' };
         if (!text) return { abbruch: true, fehler: 'ungueltig', grund: 'befund' };
         const [k] = await leser.knoten([stueck.nr]);
-        const wort = e.ergebnis === 'passt' ? 'Passt' : 'Einwand';
+        const wort = e.ergebnis === 'passt' ? 'OK' : 'Objection';
         return {
             wert: { knoten: stueck.nr, status: k.status },
             stuecke: { loese: [worker.wid] },
@@ -405,7 +363,7 @@ export class ProjektWorkerDienst {
         leser: ProjektTxLeser,
     ): Promise<Plan<ProjektSchreibDaten>> {
         if (grund && (await ProjektWorkerDienst.rueckfaelle(s.nr, leser)) + 1 >= MAX_ABGELAUFEN) {
-            const befund = `Diese Aufgabe kam ${MAX_ABGELAUFEN} Mal ohne Ergebnis von den Workern zurueck. Ist sie zu gross?`;
+            const befund = `This task came back from the workers ${MAX_ABGELAUFEN} times without a result. Is it too big?`;
             return this.uebergang(wid, { op: 'fertig', knoten: s.nr, ver: s.ver, ergebnis: 'gescheitert', befund }, leser);
         }
         const plan = await this.uebergang(wid, { op: 'zuruecksetzen', knoten: s.nr }, leser);
@@ -434,8 +392,8 @@ export class ProjektWorkerDienst {
         if (!wer) return schluesselUngueltig();
         const { pid, wid } = wer.worker;
         const r = await this.store.aendere<T>(pid, async (leser) => {
-            const ich = await leser.worker(wid);
-            if (!ich?.angemeldet) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
+            const ich = await leser.worker(wid, wer.schluesselHash);
+            if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
             const stueck = (await leser.stuecke()).find((s) => s.wid === wid);
             const [k] = stueck ? await leser.knoten([stueck.nr]) : [];
             if (!stueck || !k || !ich.rollen.includes(stueck.zweck) || !ProjektWorkerDienst.passt(stueck, k))
@@ -469,14 +427,15 @@ export class ProjektWorkerDienst {
     }
 
     /** Der Worker zu einem Schluessel. Sein Projekt gibt es noch, und wer ihn eingetragen hat, besitzt es noch. */
-    private async wer(schluessel: unknown): Promise<{ worker: ProjektWorkerZeile; kopf: ProjektKopfZeile } | null> {
-        if (typeof schluessel !== 'string' || !schluessel.startsWith('sdworker_') || schluessel.length > 100) return null;
-        const worker = await this.store.workerZuSchluessel(hash(schluessel));
+    private async wer(schluessel: unknown): Promise<{ worker: ProjektWorkerZeile; kopf: ProjektKopfZeile; schluesselHash: string } | null> {
+        if (typeof schluessel !== 'string' || !schluessel.startsWith(SCHLUESSEL_ANFANG) || schluessel.length > 100) return null;
+        const schluesselHash = hash(schluessel);
+        const worker = await this.store.workerZuSchluessel(schluesselHash);
         const kopf = worker ? await this.store.kopf(worker.pid) : null;
         if (!worker || !kopf || kopf.besitzerId !== worker.angelegtVon) return null;
         const jetzt = this.uhr();
         if (jetzt - (worker.gesehenAm ?? 0) >= GESEHEN_ALLE_MS) await this.store.workerGesehen(worker.wid, jetzt);
-        return { worker, kopf };
+        return { worker, kopf, schluesselHash };
     }
 
     private async auftrag(kopf: ProjektKopfZeile, worker: ProjektWorkerZeile, s: ProjektStueckZeile): Promise<WorkerAuftrag> {
@@ -505,7 +464,6 @@ export class ProjektWorkerDienst {
             bis: s.bis,
             projekt: kopf.titel,
             titel: je.get(s.nr)?.titel ?? '',
-            auftrag: AUFTRAG[s.zweck],
             einweisung: worker.einweisung,
             weg: wegNrs.map((nr) => ({ nr, titel: je.get(nr)?.titel ?? '', kurz: je.get(nr)?.kurz ?? '' })),
             text: je.get(s.nr)?.text || je.get(s.nr)?.kurz || '',
@@ -530,8 +488,6 @@ export class ProjektWorkerDienst {
             name: w.name,
             rollen: w.rollen,
             einweisung: w.einweisung,
-            angemeldet: w.angemeldet,
-            codeBis: w.codeBis,
             gesehenAm: w.gesehenAm,
             stueck: s ? { knoten: s.nr, zweck: s.zweck, bis: s.bis } : null,
         };
@@ -584,8 +540,8 @@ function zufall(zeichen: string, laenge: number): string {
     return Array.from({ length: laenge }, () => zeichen[randomInt(zeichen.length)]).join('');
 }
 
-function lesbar(code: string): string {
-    return code.match(/.{4}/g)!.join('-');
+function neuerSchluessel(): string {
+    return SCHLUESSEL_ANFANG + randomBytes(32).toString('base64url');
 }
 
 function objekt(wert: unknown): wert is Record<string, unknown> {
@@ -607,7 +563,7 @@ function nichtGefunden(): Nein {
 }
 
 function schluesselUngueltig(): Nein {
-    return nein('schluessel_ungueltig', 'This worker is not registered any more. Ask for a new code.');
+    return nein('schluessel_ungueltig', 'This key is not valid (any more). The project owner can make a new one.');
 }
 
 function konflikt(grund: string): Nein {

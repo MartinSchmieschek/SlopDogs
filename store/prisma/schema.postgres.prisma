@@ -296,8 +296,8 @@ model ProjektZugang {
   @@index([kennelId])
 }
 
-// Ein Worker eines Projekts: vom Besitzer eingetragen, mit Rollen und Einweisung. Er meldet sich mit einem einmaligen Code
-// an und bekommt dafuer einen Schluessel; gespeichert sind nur die SHA-256-Hashes. Der Schluessel oeffnet nur dieses Projekt.
+// Ein Worker eines Projekts: vom Besitzer eingetragen, mit Rollen und Einweisung. Sein Schluessel gilt, bis der Besitzer ihn
+// entfernt oder ersetzt; gespeichert ist nur der SHA-256-Hash. Der Schluessel oeffnet nur dieses Projekt.
 model ProjektWorker {
   wid          String  @id                // zufaellig (12 Zeichen)
   pid          String
@@ -305,9 +305,7 @@ model ProjektWorker {
   rollen       String                   // JSON-Liste aus planen | bauen | pruefen
   einweisung   String                   // <= 4000, geht mit jedem Stueck mit
   angelegtVon  String                   // User.id des Besitzers
-  codeHash     String? @unique          // einmaliger Code, null = eingeloest
-  codeBis      BigInt?                  // ms, danach gilt der Code nicht mehr
-  schluesselHash String? @unique        // Schluessel des angemeldeten Workers, null = nicht angemeldet
+  schluesselHash String @unique         // SHA-256 des Schluessels
   gesehenAm    BigInt?                  // ms des letzten Aufrufs
   angelegtAm   BigInt
   @@index([pid])

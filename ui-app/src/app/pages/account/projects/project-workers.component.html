@@ -1,15 +1,21 @@
 <h4 class="sd-label">Workers</h4>
-<p class="sd-small sd-muted">A worker is Claude Code on one of your computers. It fetches work from this project and hands in results. It can never approve or accept, and its code opens nothing but this project.</p>
+<p class="sd-small sd-muted">A worker is an AI program on any computer: Claude Code, OpenCode or anything else that speaks MCP, with any model. It fetches work from this project and hands in results. It can never approve or accept, and its key opens nothing but this project. It stays until you remove it.</p>
 @if (error()) { <p class="sd-small dead" role="alert">{{ error() }}</p> }
 
-@if (code(); as c) {
+@if (key(); as k) {
   <div class="bind" role="status">
-    <p class="sd-small"><strong>Code for {{ c.name }}: <span class="sd-data">{{ c.code }}</span></strong><br />Shown only now. It works once, within 24 hours. On that computer, in a folder of its own without secrets:</p>
-    <pre class="cmd sd-data">{{ command() }}</pre>
-    <div class="line">
-      <button type="button" class="sd-btn sd-btn--sm" (click)="copy()">{{ copied() ? 'Copied' : 'Copy commands' }}</button>
-      <button type="button" class="sd-btn sd-btn--sm" (click)="code.set(null)">Done</button>
-    </div>
+    <p class="sd-small"><strong>Connect {{ k.name }}</strong><br />The key is shown only now and works until you remove the worker or make a new key. Give the worker a folder of its own without secrets: texts from the project steer it.</p>
+    @for (e of k.einrichtung; track e.programm) {
+      <section class="setup">
+        <div class="setup__head">
+          <strong>{{ e.programm }}</strong>
+          <button type="button" class="sd-btn sd-btn--sm" [attr.aria-label]="'Copy: ' + e.programm" (click)="copy(e.programm, e.text)">{{ copied() === e.programm ? 'Copied' : 'Copy' }}</button>
+        </div>
+        <p class="sd-small sd-muted">{{ e.hinweis }}</p>
+        <pre class="cmd sd-data">{{ e.text }}</pre>
+      </section>
+    }
+    <div class="line"><button type="button" class="sd-btn" (click)="key.set(null)">Done</button></div>
   </div>
 }
 
@@ -22,8 +28,8 @@
     </div>
     <div class="line">
       <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="edit(w)">Role and briefing</button>
-      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="newCode(w)" title="The computer registered now is signed out">New code</button>
-      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="remove(w)">Remove</button>
+      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="newKey(w)" title="The key in use now stops working at once">New key</button>
+      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="remove(w)" title="Its key stops working at once, its work goes back">Remove</button>
     </div>
   </div>
 } @empty {
@@ -48,7 +54,7 @@
     <textarea class="sd-field" maxlength="4000" placeholder="What this worker should always know or keep to" [value]="briefing()" (input)="briefing.set($any($event.target).value)"></textarea>
   </label>
   <div class="line">
-    <button type="button" class="sd-btn sd-btn--primary" [disabled]="!ready()" (click)="save()">{{ editing() ? 'Save' : 'Create code' }}</button>
+    <button type="button" class="sd-btn sd-btn--primary" [disabled]="!ready()" (click)="save()">{{ editing() ? 'Save' : 'Add worker' }}</button>
     <button type="button" class="sd-btn" (click)="editing.set(null)">Cancel</button>
   </div>
 }

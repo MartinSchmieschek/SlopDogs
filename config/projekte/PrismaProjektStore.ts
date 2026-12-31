@@ -119,11 +119,9 @@ type KnotenRoh = Omit<ProjektKnotenZeile, 'text' | 'nimmtSeit' | 'angelegtAm' | 
     angelegtAm: bigint;
     geaendertAm: bigint;
 };
-type WorkerRoh = Omit<ProjektWorkerZeile, 'rollen' | 'codeBis' | 'angemeldet' | 'gesehenAm' | 'angelegtAm'> & {
+type WorkerRoh = Omit<ProjektWorkerZeile, 'rollen' | 'gesehenAm' | 'angelegtAm'> & {
     rollen: string;
-    codeHash: string | null;
-    codeBis: bigint | null;
-    schluesselHash: string | null;
+    schluesselHash: string;
     gesehenAm: bigint | null;
     angelegtAm: bigint;
 };
@@ -593,7 +591,7 @@ export class PrismaProjektStore implements IProjektStore {
             if (!(await PrismaProjektStore.sperreKopf(tx, neu.pid, jetzt))) return 'nicht_gefunden';
             if ((await tx.projektWorker.count({ where: { pid: neu.pid } })) >= hoechstens) return 'zu_viele';
             await tx.projektWorker.create({
-                data: { ...neu, rollen: JSON.stringify(neu.rollen), codeBis: BigInt(neu.codeBis), angelegtAm: BigInt(jetzt) },
+                data: { ...neu, rollen: JSON.stringify(neu.rollen), angelegtAm: BigInt(jetzt) },
             });
             await PrismaProjektStore.kopfEreignis(tx, neu.pid, ereignis, jetzt);
             return 'angelegt';
@@ -613,7 +611,7 @@ export class PrismaProjektStore implements IProjektStore {
                     ...(felder.name !== undefined ? { name: felder.name } : {}),
                     ...(felder.rollen !== undefined ? { rollen: JSON.stringify(felder.rollen) } : {}),
                     ...(felder.einweisung !== undefined ? { einweisung: felder.einweisung } : {}),
-                    ...(felder.code ? { codeHash: felder.code.hash, codeBis: BigInt(felder.code.bis), schluesselHash: null } : {}),
+                    ...(felder.schluesselHash !== undefined ? { schluesselHash: felder.schluesselHash } : {}),
                 },
             }),
         );
@@ -621,15 +619,6 @@ export class PrismaProjektStore implements IProjektStore {
 
     async workerEntfernen(pid: string, wid: string, ereignis: KopfEreignis): Promise<boolean> {
         return this.zugangSchreiben(pid, ereignis, (tx) => tx.projektWorker.deleteMany({ where: { pid, wid } }));
-    }
-
-    async workerAnmelden(codeHash: string, schluesselHash: string, jetzt: number): Promise<ProjektWorkerZeile | null> {
-        // Ein bedingtes Schreiben: von zwei gleichzeitigen Einloesungen trifft nur eine die Zeile.
-        const r = await this.prisma.projektWorker.updateMany({
-            where: { codeHash, codeBis: { gt: BigInt(jetzt) } },
-            data: { codeHash: null, codeBis: null, schluesselHash, gesehenAm: BigInt(jetzt) },
-        });
-        return r.count === 1 ? this.workerZuSchluessel(schluesselHash) : null;
     }
 
     async workerGesehen(wid: string, jetzt: number): Promise<void> {
@@ -712,8 +701,8 @@ export class PrismaProjektStore implements IProjektStore {
                     })
                 ).map(PrismaProjektStore.knotenZeile),
             stuecke: async () => (await tx.projektWorkerStueck.findMany({ where: { pid } })).map(PrismaProjektStore.stueckZeile),
-            worker: async (wid) => {
-                const w = await tx.projektWorker.findFirst({ where: { pid, wid } });
+            worker: async (wid, schluesselHash) => {
+                const w = await tx.projektWorker.findFirst({ where: { pid, wid, ...(schluesselHash ? { schluesselHash } : {}) } });
                 return w ? PrismaProjektStore.workerZeile(w) : null;
             },
             ereignisse: async (knotenNrs, grenze) =>
@@ -859,8 +848,6 @@ export class PrismaProjektStore implements IProjektStore {
             rollen: PrismaProjektStore.rollen(z.rollen),
             einweisung: z.einweisung,
             angelegtVon: z.angelegtVon,
-            codeBis: z.codeHash === null || z.codeBis === null ? null : Number(z.codeBis),
-            angemeldet: z.schluesselHash !== null,
             gesehenAm: z.gesehenAm === null ? null : Number(z.gesehenAm),
             angelegtAm: Number(z.angelegtAm),
         };

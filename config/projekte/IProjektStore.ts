@@ -32,7 +32,7 @@ export type ProjektWorkerRolle = 'planen' | 'bauen' | 'pruefen';
 
 export const PROJEKT_WORKER_ROLLEN: readonly ProjektWorkerRolle[] = ['planen', 'bauen', 'pruefen'];
 
-/** Ein eingetragener Worker, ohne die Hashes von Code und Schluessel. */
+/** Ein eingetragener Worker, ohne den Hash seines Schluessels. */
 export interface ProjektWorkerZeile {
     readonly wid: string;
     readonly pid: string;
@@ -40,9 +40,7 @@ export interface ProjektWorkerZeile {
     readonly rollen: readonly ProjektWorkerRolle[];
     readonly einweisung: string;
     readonly angelegtVon: string;
-    /** Ein noch nicht eingeloester Code gilt bis (ms); null = keiner offen. */
-    readonly codeBis: number | null;
-    readonly angemeldet: boolean;
+    /** Letzter Aufruf (ms); null = noch nie verbunden. */
     readonly gesehenAm: number | null;
     readonly angelegtAm: number;
 }
@@ -54,8 +52,7 @@ export interface ProjektWorkerNeu {
     readonly rollen: readonly ProjektWorkerRolle[];
     readonly einweisung: string;
     readonly angelegtVon: string;
-    readonly codeHash: string;
-    readonly codeBis: number;
+    readonly schluesselHash: string;
 }
 
 /** Was ein Worker in der Hand hat. */
@@ -310,8 +307,8 @@ export interface ProjektTxLeser {
     aufgabenIn(status: readonly string[]): Promise<ProjektKnotenZeile[]>;
     /** Die Stuecke der Worker dieses Projekts. */
     stuecke(): Promise<ProjektStueckZeile[]>;
-    /** Der Worker, wie er unter der Kopfsperre steht; null = entfernt. */
-    worker(wid: string): Promise<ProjektWorkerZeile | null>;
+    /** Der Worker, wie er unter der Kopfsperre steht; null = entfernt, oder `schluesselHash` gilt nicht mehr. */
+    worker(wid: string, schluesselHash?: string): Promise<ProjektWorkerZeile | null>;
     /** Die neuesten Ereignisse dieser Knoten, ohne Langtext, neueste zuerst. */
     ereignisse(knotenNrs: readonly number[], grenze: number): Promise<ProjektEreignisZeile[]>;
 }
@@ -401,7 +398,7 @@ export interface IProjektStore {
 
     // ---- Worker
     workerVon(pid: string): Promise<ProjektWorkerZeile[]>;
-    /** Der Worker zu einem Schluessel-Hash; null = unbekannt, entfernt oder durch einen neuen Code ersetzt. */
+    /** Der Worker zu einem Schluessel-Hash; null = unbekannt, entfernt oder ersetzt. */
     workerZuSchluessel(schluesselHash: string): Promise<ProjektWorkerZeile | null>;
     stueckeVon(pid: string): Promise<ProjektStueckZeile[]>;
     /** Eintragen, gezaehlt unter der Kopfsperre; Ereignis (knotenNr 0) in derselben Transaktion. */
@@ -410,7 +407,7 @@ export interface IProjektStore {
         hoechstens: number,
         ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
     ): Promise<'angelegt' | 'zu_viele' | 'nicht_gefunden'>;
-    /** Name, Rollen, Einweisung aendern; mit `code` ein neuer Code, der alte Code und der Schluessel gelten sofort nicht mehr. */
+    /** Name, Rollen, Einweisung aendern; mit `schluesselHash` gilt der bisherige Schluessel sofort nicht mehr. */
     workerAendern(
         pid: string,
         wid: string,
@@ -418,14 +415,12 @@ export interface IProjektStore {
             readonly name?: string;
             readonly rollen?: readonly ProjektWorkerRolle[];
             readonly einweisung?: string;
-            readonly code?: { readonly hash: string; readonly bis: number };
+            readonly schluesselHash?: string;
         },
         ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
     ): Promise<boolean>;
     /** Eintrag loeschen; seine Stuecke gibt vorher der Dienst frei. false = es gab ihn nicht. */
     workerEntfernen(pid: string, wid: string, ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<boolean>;
-    /** Code gegen Schluessel tauschen: gelingt genau einmal und nur bis `codeBis`. null = Code ungueltig, benutzt oder abgelaufen. */
-    workerAnmelden(codeHash: string, schluesselHash: string, jetzt: number): Promise<ProjektWorkerZeile | null>;
     workerGesehen(wid: string, jetzt: number): Promise<void>;
 
     // ---- Lauscher-Merker

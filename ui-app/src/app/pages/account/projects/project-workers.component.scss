@@ -5,11 +5,21 @@
 .line {
   margin-top: 12px;
 }
+.setup {
+  margin-top: 20px;
+}
+.setup__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .cmd {
-  overflow-x: auto;
+  margin: 8px 0 0;
   padding: 12px;
   border: 1px solid currentColor;
-  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: all;
 }
 textarea.sd-field {
