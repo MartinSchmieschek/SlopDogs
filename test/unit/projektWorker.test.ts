@@ -11,7 +11,8 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
-import { MAX_WORKER_JE_PROJEKT, ProjektWorkerDienst, WORKER_FRIST_MS } from '../../services/projekte/ProjektWorkerDienst';
+import { MAX_RECHERCHEN, MAX_WORKER_JE_PROJEKT, ProjektWorkerDienst, WORKER_FRIST_MS } from '../../services/projekte/ProjektWorkerDienst';
+import { ProjektAnsichten } from '../../services/projekte/ProjektAnsichten';
 import { ProjektUebergaenge } from '../../services/projekte/ProjektUebergaenge';
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -76,6 +77,8 @@ async function worker(
 ): Promise<{ wid: string; schluessel: string }> {
     const e = await dienst.eintragen('u1', pid, { ...PROFIL, name, rollen, einweisung, ...profil });
     assert.ok(e.ok);
+    // Einmal melden: nur wer sich kuerzlich gemeldet hat, zaehlt als Ersatz.
+    assert.ok((await dienst.haelt(e.daten.schluessel)).ok);
     return e.daten;
 }
 
@@ -702,4 +705,127 @@ test('warten: ein Abruf bleibt offen, bis etwas da ist, und endet mit dem Rauswu
     setTimeout(() => ende.abort(), 100);
     assert.equal(await nimmt(v, { warten: 20_000, signal: ende.signal }), null);
     assert.ok(Date.now() - kurz < 3000, 'wer auflegt, wartet nicht weiter');
+});
+
+const stumm = async (pid: string, name: string, rollen: string[], profil: Record<string, unknown>): Promise<void> => {
+    assert.ok((await dienst.eintragen('u1', pid, { ...PROFIL, name, rollen, ...profil })).ok);
+};
+
+test('Recherche: nach MAX_RECHERCHEN Rueckfragen ohne Menschen gehen die Fragen an den Menschen; seine Antwort zaehlt neu', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const w = await worker(pid, 'W', ['planen', 'recherchieren']);
+    const runde = async (): Promise<string> => {
+        assert.equal(await nimmt(w), nr);
+        assert.ok((await liefert(w, nr, 'fragen', { fragen: [{ titel: 'Noch was?', recherche: true }] })).ok);
+        const f = (await store.schlank(pid)).at(-1)!.nr;
+        const an = (await zeile(pid, f)).wartetAuf;
+        if (an === 'worker') {
+            assert.equal(await nimmt(w), f);
+            assert.ok((await liefert(w, f, 'gefunden')).ok);
+        } else {
+            assert.equal(await nimmt(w), null);
+            await mensch(pid, { op: 'antworten', knoten: f, ver: 1, text: 'Ja' });
+        }
+        return an;
+    };
+    const an: string[] = [];
+    for (let i = 0; i < MAX_RECHERCHEN + 2; i++) an.push(await runde());
+    assert.deepEqual(an, [...Array(MAX_RECHERCHEN).fill('worker'), 'mensch', 'worker']);
+});
+
+test('Auftrag: die Antwort des Menschen bleibt, auch wenn danach viel geschieht', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const w = await worker(pid, 'W', ['planen'], '', { gleichzeitig: 1 });
+    await nimmt(w);
+    await liefert(w, nr, 'fragen', { fragen: [{ titel: 'Farbe?' }] });
+    await mensch(pid, { op: 'antworten', knoten: nr + 1, ver: 1, text: 'ROT' });
+    const e = { knotenNr: nr, art: 'rueckfall', vonArt: 'agent', von: 'x', knotenVer: 1, kurz: 'x', wartetAuf: 'worker' };
+    await store.aendere(pid, async () => ({ wert: null, ereignisse: Array.from({ length: 300 }, () => e) }) as never);
+    const r = await dienst.naechste(w.schluessel);
+    assert.deepEqual(r.ok && r.daten?.fragen.map((f) => f.antwort), ['ROT']);
+});
+
+test('Ansicht: der Mensch liest vor der Freigabe Plan und Recherche ganz; ein Leser sieht, dass es ein Worker war', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const planer = await worker(pid, 'P', ['planen']);
+    const r = await worker(pid, 'R', ['recherchieren'], '', { modell: 'Sucher' });
+    await nimmt(planer);
+    await liefert(planer, nr, 'fragen', { fragen: [{ titel: 'Norm?', recherche: true }] });
+    await nimmt(r);
+    await liefert(r, nr + 1, 'gefunden', { befund: `${'x'.repeat(400)} ENDE-RECHERCHE` });
+    await nimmt(planer);
+    await liefert(planer, nr, 'bereit', { befund: `${'y'.repeat(400)} ENDE-PLAN` });
+    const kopf = (await store.kopf(pid))!;
+    const text = async (rolle: 'editor' | 'leser', knoten: number): Promise<any> => {
+        const e = await new ProjektAnsichten(store, kopf, 'u1', rolle).zeige({ ansicht: 'detail', knoten });
+        assert.ok(e.ok);
+        return e.daten;
+    };
+    const aufgabeText = (await text('editor', nr)).text;
+    assert.match(aufgabeText, /Planung \(Worker, Modell M\):\n[^]*ENDE-PLAN/);
+    assert.match(aufgabeText, new RegExp(`Antwort zu K${nr + 1} \\(Worker, Sucher\\):\\n[^]*ENDE-RECHERCHE`));
+    assert.match((await text('editor', nr + 1)).text, /ENDE-RECHERCHE/);
+    const fremd = await text('leser', nr + 1);
+    assert.doesNotMatch(JSON.stringify(fremd), /ENDE-RECHERCHE|Sucher/);
+    assert.ok(fremd.ereignisse.some((x: any) => x.art === 'beantwortet' && x.worker === true));
+});
+
+test('Ersatz zaehlt nur, wenn er sich in den letzten 24 h gemeldet hat: sonst entscheidet der Mensch', async () => {
+    const pid = await projekt();
+    const nr = await frei(pid, 'A');
+    const bauer = await worker(pid, 'B', ['bauen']);
+    const p1 = await worker(pid, 'P1', ['pruefen'], '', { modell: 'P', stufe: 3 });
+    const p2 = await worker(pid, 'P2', ['pruefen'], '', { modell: 'P', stufe: 3 });
+    await stumm(pid, 'Nie da', ['bauen', 'recherchieren'], { stufe: 3 });
+    await nimmt(bauer);
+    await liefert(bauer, nr, 'erledigt');
+    for (const p of [p1, p2]) {
+        await nimmt(p);
+        await liefert(p, nr, 'einwand');
+    }
+    assert.equal(await stand(pid, nr), 'abnahme');
+    const zwei = await frei(pid, 'B');
+    await nimmt(bauer);
+    await liefert(bauer, zwei, 'gescheitert');
+    assert.equal(await stand(pid, zwei), 'rueckfrage');
+    const drei = await aufgabe(pid, 'C');
+    const planer = await worker(pid, 'P', ['planen']);
+    await nimmt(planer);
+    assert.equal((await liefert(planer, drei, 'fragen', { fragen: [{ titel: 'x', recherche: true }] })).ok, false);
+});
+
+test('gescheitert: kam nach der Freigabe eine Frage dazu, geht es an den Menschen, nicht an den naechsten Bauer', async () => {
+    const pid = await projekt();
+    const nr = await frei(pid, 'A');
+    const a = await worker(pid, 'A', ['bauen']);
+    await worker(pid, 'B', ['bauen']);
+    await nimmt(a);
+    const f = await mensch(pid, { op: 'anlegen', art: 'frage', titel: 'Doch blau?', eltern: nr });
+    if (f) await mensch(pid, { op: 'antworten', knoten: (await store.schlank(pid)).at(-1)!.nr, ver: 1, text: 'blau' });
+    await liefert(a, nr, 'gescheitert');
+    assert.equal(await stand(pid, nr), 'rueckfrage');
+});
+
+test('Recherche unter einer verworfenen Aufgabe ruht; Namen verlieren Steuerzeichen; wer aufgelegt hat, bekommt nichts', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const planer = await worker(pid, 'P', ['planen']);
+    const r = await worker(pid, 'R\u202e\nx', ['recherchieren', 'bauen']);
+    const l = await dienst.liste('u1', pid);
+    assert.ok(l.ok && l.daten.worker.some((w) => w.name === 'R x'));
+    await nimmt(planer);
+    await liefert(planer, nr, 'fragen', { fragen: [{ titel: 'x', recherche: true }] });
+    await mensch(pid, { op: 'verwerfen', knoten: nr, ver: 1 });
+    assert.equal(await nimmt(r), null);
+    const weg = new AbortController();
+    const wartet = dienst.naechste(r.schluessel, { warten: 20_000, signal: weg.signal });
+    await new Promise((los) => setTimeout(los, 100));
+    const b = await frei(pid, 'B');
+    weg.abort();
+    const e = await wartet;
+    assert.ok(e.ok && e.daten === null);
+    assert.equal(await stand(pid, b), 'freigegeben');
 });

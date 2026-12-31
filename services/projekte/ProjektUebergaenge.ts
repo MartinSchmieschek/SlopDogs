@@ -494,7 +494,8 @@ export class ProjektUebergaenge {
         fragen: readonly NeueFrage[],
         zusatz: ProjektKnotenFelder = {},
     ): Promise<ProjektAenderung<ProjektSchreibDaten>> {
-        p.nutztReserve();
+        // Die Reserve ist fuer Fragen an den Menschen; Recherche darf sie nicht aufbrauchen.
+        if (fragen.length === 0 || fragen.some((x) => !x.recherche)) p.nutztReserve();
         // Nur Recherche offen: dann wartet die Aufgabe auf einen Worker, nicht auf den Menschen.
         const anMensch = fragen.some((x) => !x.recherche) || (await leser.offeneKindFragen(k.nr)).some((x) => x.wartetAuf === 'mensch');
         const wartetAuf: ProjektWartetAuf = anMensch ? 'mensch' : 'worker';

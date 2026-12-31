@@ -242,6 +242,10 @@ export class PrismaProjektStore implements IProjektStore {
         return zeilen.map(PrismaProjektStore.knotenZeile);
     }
 
+    lesend(kopf: ProjektKopfZeile): ProjektTxLeser {
+        return PrismaProjektStore.leser(this.prisma, kopf);
+    }
+
     async ereignisse(pid: string, abfrage: ProjektEreignisAbfrage): Promise<ProjektEreignisZeile[]> {
         const take = PrismaProjektStore.grenze(abfrage.grenze);
         const lies = async (knotenNrs?: readonly number[]) =>

@@ -108,6 +108,8 @@ export interface ProjektEreignisDaten {
     readonly am: number;
     readonly statusNach: string | null;
     readonly kurz: string;
+    /** Von einem Worker, nicht von einem Menschen (auch nicht von dessen KI). */
+    readonly worker?: true;
     /** Nur Worker: mit welchem Modell. */
     readonly modell?: string;
 }

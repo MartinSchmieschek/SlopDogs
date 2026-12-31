@@ -343,14 +343,42 @@ export class ProjektAnsichten {
 
     /**
      * Text des Knotens; bei einer gebauten Aufgabe darunter der ganze Befund des letzten Baus. Das Ereignis traegt nur die ersten 280
-     * Zeichen: wer abnehmen soll, muss das Ergebnis lesen koennen. Wie `versionen` nur ab editor.
+     * Zeichen: wer abnehmen soll, muss das Ergebnis lesen koennen. Ebenso bei einer beantworteten Frage die Antwort und bei einer
+     * Aufgabe vor der Freigabe alles, was der Bauer mitliest: Plan und Recherche. Wie `versionen` nur ab editor.
      */
     private async textMitErgebnis(k: ProjektKnotenZeile): Promise<string> {
         const text = k.text ?? '';
-        if (!this.vollSicht || k.art !== 'aufgabe' || !MIT_ERGEBNIS.has(k.status)) return text;
+        if (!this.vollSicht) return text;
+        if (k.art === 'frage' || k.status === 'bereit') return [text, ...(await this.antworten(k))].filter(Boolean).join('\n\n');
+        if (k.art !== 'aufgabe' || !MIT_ERGEBNIS.has(k.status)) return text;
         const [gebaut] = await this.store.ereignisse(this.kopf.pid, { knotenNrs: [k.nr], art: 'gebaut', grenze: 1, mitText: true });
         const ergebnis = gebaut?.text;
         return ergebnis ? `${text}${text ? '\n\n' : ''}Ergebnis:\n${ergebnis}` : text;
+    }
+
+    private async antworten(k: ProjektKnotenZeile): Promise<string[]> {
+        const pid = this.kopf.pid;
+        const zu = (e: ProjektEreignisZeile, was: string): string =>
+            `${was}${e.von.startsWith('worker:') ? ` (Worker${e.modell ? `, ${e.modell}` : ''})` : ''}:\n${e.text}`;
+        const lies = (knotenNrs: number[], art: string, grenze: number): Promise<ProjektEreignisZeile[]> =>
+            this.store.ereignisse(pid, { knotenNrs, art, grenze, mitText: true });
+        if (k.art === 'frage') return (await lies([k.nr], 'beantwortet', 1)).filter((e) => e.text).map((e) => zu(e, 'Antwort'));
+        const fragen = (await this.store.schlank(pid)).filter((f) => f.elternNr === k.nr && f.art === 'frage' && f.status !== 'verworfen');
+        const plan = await lies([k.nr], 'geprueft_bereit', 1);
+        const recherche =
+            fragen.length > 0
+                ? await lies(
+                      fragen.map((f) => f.nr),
+                      'beantwortet',
+                      1000,
+                  )
+                : [];
+        return [
+            ...plan.filter((e) => e.text).map((e) => zu(e, 'Planung')),
+            ...recherche
+                .filter((e, i) => e.text && e.von.startsWith('worker:') && recherche.findIndex((x) => x.knotenNr === e.knotenNr) === i)
+                .map((e) => zu(e, `Antwort zu K${e.knotenNr}`)),
+        ];
     }
 
     /**
@@ -474,6 +502,7 @@ export class ProjektAnsichten {
             am: e.am,
             statusNach: e.statusNach,
             kurz,
+            ...(e.von.startsWith('worker:') ? { worker: true as const } : {}),
             ...(e.modell && this.vollSicht ? { modell: e.modell } : {}),
         };
     }

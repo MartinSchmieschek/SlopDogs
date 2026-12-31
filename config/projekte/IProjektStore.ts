@@ -362,6 +362,9 @@ export interface IProjektStore {
     ): Promise<boolean>;
     zaehleVonBesitzer(besitzerId: string): Promise<number>;
 
+    /** Derselbe Leser wie unter der Kopfsperre, aber ohne sie: zum Nachsehen, ob sich `aendere` lohnt. */
+    lesend(kopf: ProjektKopfZeile): ProjektTxLeser;
+
     // ---- Knoten und Ereignisse lesen
     schlank(pid: string): Promise<ProjektKnotenSchlank[]>;
     knoten(pid: string, nrs: readonly number[], mitText: boolean): Promise<ProjektKnotenZeile[]>;
