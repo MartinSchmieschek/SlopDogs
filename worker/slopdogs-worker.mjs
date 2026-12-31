@@ -2,7 +2,7 @@
 // SlopDogs-Worker: holt Arbeit aus einem Projekt, laesst sie von Claude Code auf diesem Rechner erledigen, liefert ab.
 // Braucht nur Node 18+ und (fuer `laufen`) ein angemeldetes `claude`. Der Schluessel liegt in ~/.slopdogs-worker und geht nie an claude.
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -246,7 +246,8 @@ async function erledige(ich, stueck, wahl) {
 
 async function laufen(ich, wahl) {
     if (!wahl.ordner) throw new Error('--ordner fehlt: der Ordner, in dem gearbeitet wird.');
-    wahl.ordner = path.resolve(wahl.ordner);
+    // Der echte lange Pfad: bei Kurzformen (MARTIN~1) oder Verknuepfungen verweigert claude sonst das Schreiben im eigenen Ordner.
+    wahl.ordner = realpathSync.native(path.resolve(wahl.ordner));
     sage(`„${ich.name}“ arbeitet am Projekt „${ich.projekt}“ in ${wahl.ordner}`);
     for (let fehler = 0; ;) {
         let nichts = false;

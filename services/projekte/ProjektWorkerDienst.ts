@@ -62,7 +62,8 @@ const AUFTRAG: Readonly<Record<ProjektWorkerRolle, string>> = {
     bauen:
         'Baue genau diese freigegebene Aufgabe, nichts darueber hinaus. Ergebnis "erledigt", "fragen", wenn dir eine Entscheidung fehlt, ' +
         'oder "gescheitert". Der Befund ist die Uebergabe: was entstanden ist, wo es liegt, wie geprueft wurde, was offen bleibt. ' +
-        'Ein anderer Worker muss nur damit weiterarbeiten koennen.',
+        'Andere Rechner sehen deine Dateien nicht: Text bis etwa 15000 Zeichen gehoert ganz in den Befund, Groesseres an einen Ort, den ' +
+        'andere erreichen, mit Adresse. Ein anderer Worker muss nur mit dem Befund weiterarbeiten koennen.',
     pruefen:
         'Pruefe das Ergebnis eines anderen Workers gegen die Aufgabe. Aendere nichts. Ergebnis "passt" oder "einwand". ' +
         'Der Befund nennt, was du geprueft hast und was nicht stimmt. Abnehmen tut der Mensch.',
@@ -187,9 +188,7 @@ export class ProjektWorkerDienst {
     // ================================================================== Worker
 
     /** Code gegen Schluessel tauschen. Der Schluessel steht nur in dieser Antwort. */
-    async anmelden(
-        codeEingabe: unknown,
-    ): Promise<
+    async anmelden(codeEingabe: unknown): Promise<
         WorkerErgebnis<{
             schluessel: string;
             wid: string;

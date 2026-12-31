@@ -99,7 +99,11 @@ export class ProjektWorkerRouteHandler {
             this.antworte((r) => this.dienst.lesen(schluessel(r), r.body)),
         );
 
-        const programm = path.join(this.wurzel, 'worker', 'slopdogs-worker.mjs');
+        // Gebaut liegt der Server unter dist/, das Programm daneben (wie bei expressPaths).
+        const programm =
+            [this.wurzel, path.join(this.wurzel, '..')]
+                .map((d) => path.join(d, 'worker', 'slopdogs-worker.mjs'))
+                .find((p) => fs.existsSync(p)) ?? '';
         app.get(`${BASIS}/programm.mjs`, arbeit, (_req, res) => {
             fs.readFile(programm, 'utf8', (err, text) => {
                 if (err)
