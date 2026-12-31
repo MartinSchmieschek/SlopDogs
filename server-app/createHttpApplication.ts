@@ -108,6 +108,8 @@ import type { PluginSpeicherAblage } from '../services/plugins/PluginSpeicher';
 import { PluginRegistry } from '../services/plugins/PluginRegistry';
 import { PluginFreigabenAnbieter } from '../services/plugins/PluginFreigabenAnbieter';
 import { KennelAblageTor } from '../services/schreiben/KennelAblageTor';
+import { ProjektWorkerRouteHandler } from '../api/routes/ProjektWorkerRouteHandler';
+import { ProjektWorkerDienst } from '../services/projekte/ProjektWorkerDienst';
 import { PROJEKT_PAKET, ProjektDienst, ProjektKennelWelt } from '../services/projekte/ProjektDienst';
 import { ProjektLauscherLauf } from '../services/projekte/ProjektLauscherLauf';
 import { ProjektMelder } from '../services/projekte/ProjektMelder';
@@ -671,6 +673,11 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
     // Plugins: /api/<name>… — ebenfalls VOR /api/:subpath.
     // Ohne Plugin nicht montiert: /api/dateien… antwortet dann der Controller-404.
     pluginRouten.registerRoutes(app);
+    // Worker eines Projekts: eigener Schluessel je Worker, nie die Anmeldung des Besitzers.
+    if (projekte) {
+        const worker = new ProjektWorkerDienst(projekte, undefined, (pid) => void projektMelder?.angestossen(pid));
+        new ProjektWorkerRouteHandler(worker, sameOriginGuard, serverRootDir).registerRoutes(app);
+    }
     // Eigene Seiten: /api/my-pages — ebenfalls VOR /api/:subpath.
     new MyPagesRouteHandler(myPages, sameOriginGuard).registerRoutes(app);
     // Beta (SLOPDOGS_STAGE=beta, Beta-Keys): /api/beta, /api/beta/keys, /api/beta/keys/:id — ebenfalls VOR /api/:subpath.

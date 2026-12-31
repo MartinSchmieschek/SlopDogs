@@ -27,6 +27,55 @@ export const MAX_KNOTEN_JE_PROJEKT = 2000;
  */
 export const KNOTEN_RESERVE_PFLICHT = 50;
 
+/** Rollen eines Workers: was er im Projekt tun darf. */
+export type ProjektWorkerRolle = 'planen' | 'bauen' | 'pruefen';
+
+export const PROJEKT_WORKER_ROLLEN: readonly ProjektWorkerRolle[] = ['planen', 'bauen', 'pruefen'];
+
+/** Ein eingetragener Worker, ohne die Hashes von Code und Schluessel. */
+export interface ProjektWorkerZeile {
+    readonly wid: string;
+    readonly pid: string;
+    readonly name: string;
+    readonly rollen: readonly ProjektWorkerRolle[];
+    readonly einweisung: string;
+    readonly angelegtVon: string;
+    /** Ein noch nicht eingeloester Code gilt bis (ms); null = keiner offen. */
+    readonly codeBis: number | null;
+    readonly angemeldet: boolean;
+    readonly gesehenAm: number | null;
+    readonly angelegtAm: number;
+}
+
+export interface ProjektWorkerNeu {
+    readonly wid: string;
+    readonly pid: string;
+    readonly name: string;
+    readonly rollen: readonly ProjektWorkerRolle[];
+    readonly einweisung: string;
+    readonly angelegtVon: string;
+    readonly codeHash: string;
+    readonly codeBis: number;
+}
+
+/** Was ein Worker in der Hand hat. */
+export interface ProjektStueckZeile {
+    readonly wid: string;
+    readonly pid: string;
+    readonly nr: number;
+    readonly zweck: ProjektWorkerRolle;
+    readonly ver: number;
+    readonly seit: number;
+    readonly bis: number;
+}
+
+/** Schreiben an den Stuecken in der Transaktion von `aendere`. */
+export interface ProjektStueckAenderung {
+    readonly setze?: ProjektStueckZeile;
+    /** Stuecke dieser Worker loeschen (vor `setze`). */
+    readonly loese?: readonly string[];
+}
+
 export interface ProjektKopfZeile {
     readonly pid: string;
     readonly titel: string;
@@ -217,6 +266,8 @@ export interface ProjektAenderung<T> {
     readonly knoten?: readonly ProjektKnotenUpdate[];
     readonly neu?: readonly ProjektKnotenNeu[];
     readonly ereignisse?: readonly ProjektEreignisNeu[];
+    /** Stuecke der Worker, in derselben Transaktion. */
+    readonly stuecke?: ProjektStueckAenderung;
     /** Pflicht-Op: darf die Reserve KNOTEN_RESERVE_PFLICHT ueber MAX_KNOTEN_JE_PROJEKT nutzen. */
     readonly reserve?: boolean;
 }
@@ -255,6 +306,14 @@ export interface ProjektTxLeser {
     offeneEingaenge(): Promise<number>;
     /** Die Vorfahren von `nr`, vom Elternknoten aufwaerts bis zur obersten Ebene, ohne Langtext. */
     vorfahren(nr: number): Promise<ProjektKnotenZeile[]>;
+    /** Aufgaben in einem dieser Status, ohne Langtext, am laengsten unveraendert zuerst. */
+    aufgabenIn(status: readonly string[]): Promise<ProjektKnotenZeile[]>;
+    /** Die Stuecke der Worker dieses Projekts. */
+    stuecke(): Promise<ProjektStueckZeile[]>;
+    /** Der Worker, wie er unter der Kopfsperre steht; null = entfernt. */
+    worker(wid: string): Promise<ProjektWorkerZeile | null>;
+    /** Die neuesten Ereignisse dieser Knoten, ohne Langtext, neueste zuerst. */
+    ereignisse(knotenNrs: readonly number[], grenze: number): Promise<ProjektEreignisZeile[]>;
 }
 
 export type ProjektBindeErgebnis = 'angelegt' | 'vergeben' | 'zu_viele' | 'vorhanden' | 'nicht_gefunden';
@@ -340,6 +399,35 @@ export interface IProjektStore {
         ereignis?: Omit<ProjektEreignisNeu, 'knotenNr'>,
     ): Promise<boolean>;
 
+    // ---- Worker
+    workerVon(pid: string): Promise<ProjektWorkerZeile[]>;
+    /** Der Worker zu einem Schluessel-Hash; null = unbekannt, entfernt oder durch einen neuen Code ersetzt. */
+    workerZuSchluessel(schluesselHash: string): Promise<ProjektWorkerZeile | null>;
+    stueckeVon(pid: string): Promise<ProjektStueckZeile[]>;
+    /** Eintragen, gezaehlt unter der Kopfsperre; Ereignis (knotenNr 0) in derselben Transaktion. */
+    workerAnlegen(
+        neu: ProjektWorkerNeu,
+        hoechstens: number,
+        ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
+    ): Promise<'angelegt' | 'zu_viele' | 'nicht_gefunden'>;
+    /** Name, Rollen, Einweisung aendern; mit `code` ein neuer Code, der alte Code und der Schluessel gelten sofort nicht mehr. */
+    workerAendern(
+        pid: string,
+        wid: string,
+        felder: {
+            readonly name?: string;
+            readonly rollen?: readonly ProjektWorkerRolle[];
+            readonly einweisung?: string;
+            readonly code?: { readonly hash: string; readonly bis: number };
+        },
+        ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
+    ): Promise<boolean>;
+    /** Eintrag loeschen; seine Stuecke gibt vorher der Dienst frei. false = es gab ihn nicht. */
+    workerEntfernen(pid: string, wid: string, ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<boolean>;
+    /** Code gegen Schluessel tauschen: gelingt genau einmal und nur bis `codeBis`. null = Code ungueltig, benutzt oder abgelaufen. */
+    workerAnmelden(codeHash: string, schluesselHash: string, jetzt: number): Promise<ProjektWorkerZeile | null>;
+    workerGesehen(wid: string, jetzt: number): Promise<void>;
+
     // ---- Lauscher-Merker
     /** Alle Lauscher-Zeilen mit gemeldetBis < ereignisNr ihres Projekts. */
     lauscherFaellig(): Promise<ProjektLauscherFaellig[]>;
@@ -357,7 +445,7 @@ export interface IProjektStore {
     fehlgeschlagen(pid: string, kennelId: string, sperreBis: number, ueberspringenBis?: number, laufAm?: number): Promise<void>;
 
     // ---- Loeschen
-    /** Alle Zeilen der vier Projekt-Tabellen dieser pid, in einer Transaktion. false = es gab keinen Kopf. */
+    /** Alle Zeilen der Projekt-Tabellen dieser pid, in einer Transaktion. false = es gab keinen Kopf. */
     loesche(pid: string): Promise<boolean>;
 
     // ---- Geburtsstempel der Kennels

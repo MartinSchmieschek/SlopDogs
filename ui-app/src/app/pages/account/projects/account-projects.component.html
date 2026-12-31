@@ -103,6 +103,8 @@
     <div class="line"><button type="button" class="sd-btn" [disabled]="busy() || !bindKennel().trim()" (click)="bind()">Bind kennel</button></div>
 
     @if (p.besitzer) {
+      <sd-project-workers [pid]="p.pid" />
+
       <h4 class="sd-label">Delete project</h4>
       <p class="sd-small sd-muted">Deletes the project data (nodes, events, bindings). Kennels and their versions stay.</p>
       @if (!deleteOpen()) {

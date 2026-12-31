@@ -1,0 +1,616 @@
+// ProjektWorkerDienst — Worker eines Projekts: eintragen, anmelden, Arbeit abholen und abliefern.
+//
+// - Eintragen darf nur der Projekt-Besitzer. Er vergibt Name, Rollen und Einweisung und bekommt einen Code (einmal gueltig,
+//   24 h). Der Worker tauscht ihn gegen einen Schluessel. Gespeichert sind nur Hashes; ein neuer Code macht den alten
+//   Schluessel sofort ungueltig.
+// - Der Schluessel ist KEINE Anmeldung des Besitzers: er wird nur hier geprueft und kennt nur das Projekt seiner Zeile und die
+//   Aufrufe unten. Freigeben, abnehmen, zurueckweisen, binden und einstellen gibt es fuer Worker nicht.
+// - Ein Worker handelt als `worker:<wid>`. Damit sind zwei Worker eines Besitzers verschiedene Halter (ProjektUebergaenge).
+// - Rollen: planen (Aufgabe in pruefung: bereit oder Fragen), bauen (freigegeben → in_arbeit → abnahme), pruefen (abnahme:
+//   Befund zum Ergebnis, nie zum eigenen; der Status bleibt, abnehmen tut der Mensch).
+// - Frist: ein Stueck gehoert dem Worker FRIST_MS, er verlaengert selbst. Danach gibt es der naechste Abruf eines Workers
+//   frei (kein Zeitgeber). Liefert jemand spaeter, zaehlt es nur, solange ihm das Stueck noch gehoert. Laeuft dieselbe
+//   freigegebene Aufgabe MAX_ABGELAUFEN-mal ab, geht sie als Frage an den Menschen.
+// - Alles unter der Kopfsperre der Ablage (`aendere`): zwei Abrufe zugleich bekommen nie dasselbe exklusive Stueck, und ein
+//   entfernter Worker schreibt auch mitten in einem Aufruf nichts mehr.
+
+import { createHash, randomBytes, randomInt } from 'crypto';
+import {
+    PROJEKT_WORKER_ROLLEN,
+    type IProjektStore,
+    type ProjektAbbruch,
+    type ProjektAenderung,
+    type ProjektEreignisZeile,
+    type ProjektKnotenZeile,
+    type ProjektKopfZeile,
+    type ProjektStueckZeile,
+    type ProjektTxLeser,
+    type ProjektWorkerRolle,
+    type ProjektWorkerZeile,
+} from '../../config/projekte/IProjektStore';
+import { ProjektAnsichten } from './ProjektAnsichten';
+import { ProjektUebergaenge } from './ProjektUebergaenge';
+import type { ProjektDaten, ProjektSchreibDaten } from './projektTypen';
+
+export const WORKER_FRIST_MS = 30 * 60_000;
+export const WORKER_CODE_MS = 24 * 60 * 60_000;
+export const MAX_WORKER_JE_PROJEKT = 20;
+/** So oft darf dieselbe Freigabe ablaufen, dann fragt der Server den Menschen. */
+export const MAX_ABGELAUFEN = 3;
+/** So viele Befunde anderer Worker je gebautem Stand. */
+export const BEFUNDE_JE_STAND = 2;
+
+const GRENZE_NAME = 40;
+const GRENZE_EINWEISUNG = 4000;
+const GRENZE_BEFUND = 20000;
+const GRENZE_KURZ = 280;
+const GESEHEN_ALLE_MS = 30_000;
+/** Ohne I, L, O, U: der Code wird auch abgetippt. */
+const CODE_ZEICHEN = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const CODE_LAENGE = 16;
+const WID_ZEICHEN = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const ABGELAUFEN = 'Frist abgelaufen';
+/** Woraus eine Rolle schoepft. */
+const STATUS_JE_ROLLE: Readonly<Record<ProjektWorkerRolle, string>> = { planen: 'pruefung', bauen: 'freigegeben', pruefen: 'abnahme' };
+/** Erst Fertiges pruefen, dann klaeren, dann Neues bauen. */
+const REIHENFOLGE: readonly ProjektWorkerRolle[] = ['pruefen', 'planen', 'bauen'];
+
+const AUFTRAG: Readonly<Record<ProjektWorkerRolle, string>> = {
+    planen:
+        'Pruefe, ob diese Aufgabe klar genug ist, um sie ohne Rueckfrage zu bauen. Baue nichts. ' +
+        'Ergebnis "bereit", wenn alles Noetige dasteht. Sonst "fragen" mit den Fragen, die nur der Mensch beantworten kann.',
+    bauen:
+        'Baue genau diese freigegebene Aufgabe, nichts darueber hinaus. Ergebnis "erledigt", "fragen", wenn dir eine Entscheidung fehlt, ' +
+        'oder "gescheitert". Der Befund ist die Uebergabe: was entstanden ist, wo es liegt, wie geprueft wurde, was offen bleibt. ' +
+        'Ein anderer Worker muss nur damit weiterarbeiten koennen.',
+    pruefen:
+        'Pruefe das Ergebnis eines anderen Workers gegen die Aufgabe. Aendere nichts. Ergebnis "passt" oder "einwand". ' +
+        'Der Befund nennt, was du geprueft hast und was nicht stimmt. Abnehmen tut der Mensch.',
+};
+
+export type WorkerFehler =
+    'keine_rechte' | 'nicht_gefunden' | 'ungueltig' | 'zu_viele' | 'code_ungueltig' | 'schluessel_ungueltig' | 'konflikt';
+export type WorkerErgebnis<T> =
+    { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: WorkerFehler; readonly text: string };
+
+/** Ein Worker, wie ihn der Besitzer sieht. */
+export interface WorkerSicht {
+    readonly wid: string;
+    readonly name: string;
+    readonly rollen: readonly ProjektWorkerRolle[];
+    readonly einweisung: string;
+    readonly angemeldet: boolean;
+    readonly codeBis: number | null;
+    readonly gesehenAm: number | null;
+    readonly stueck: { readonly knoten: number; readonly zweck: ProjektWorkerRolle; readonly bis: number } | null;
+}
+
+/** Ein Stueck Arbeit mit allem, was der Worker dazu wissen muss. */
+export interface WorkerAuftrag {
+    readonly knoten: number;
+    readonly zweck: ProjektWorkerRolle;
+    readonly bis: number;
+    readonly projekt: string;
+    readonly titel: string;
+    readonly auftrag: string;
+    readonly einweisung: string;
+    /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
+    readonly weg: readonly { readonly nr: number; readonly titel: string; readonly kurz: string }[];
+    readonly text: string;
+    readonly fragen: readonly { readonly nr: number; readonly frage: string; readonly antwort: string | null }[];
+    /** Was andere an dieser Aufgabe schon geliefert haben, aeltestes zuerst. */
+    readonly vorher: readonly { readonly art: string; readonly text: string }[];
+}
+
+type Plan<T> = ProjektAenderung<T> | ProjektAbbruch;
+
+export class ProjektWorkerDienst {
+    constructor(
+        private readonly store: IProjektStore,
+        private readonly uhr: () => number = () => Date.now(),
+        /** Nach jeder Aenderung am Projekt (Melder); nicht abgewartet. */
+        private readonly beiAenderung?: (pid: string) => void,
+    ) {}
+
+    // ================================================================== Verwaltung (nur der Projekt-Besitzer)
+
+    async liste(nutzerId: string, pid: string): Promise<WorkerErgebnis<readonly WorkerSicht[]>> {
+        const kopf = await this.eigenes(nutzerId, pid);
+        if (!kopf) return nichtGefunden();
+        const [worker, stuecke] = await Promise.all([this.store.workerVon(pid), this.store.stueckeVon(pid)]);
+        return { ok: true, daten: worker.map((w) => ProjektWorkerDienst.sicht(w, stuecke)) };
+    }
+
+    /** Eintragen; der Code steht nur in dieser Antwort. */
+    async eintragen(
+        nutzerId: string,
+        pid: string,
+        eingabe: unknown,
+    ): Promise<WorkerErgebnis<{ wid: string; code: string; codeBis: number }>> {
+        const kopf = await this.eigenes(nutzerId, pid);
+        if (!kopf) return nichtGefunden();
+        const felder = ProjektWorkerDienst.felder(eingabe, true);
+        if (typeof felder === 'string') return nein('ungueltig', felder);
+        const wid = zufall(WID_ZEICHEN, 12);
+        const code = zufall(CODE_ZEICHEN, CODE_LAENGE);
+        const codeBis = this.uhr() + WORKER_CODE_MS;
+        const angelegt = await this.store.workerAnlegen(
+            {
+                wid,
+                pid,
+                name: felder.name!,
+                rollen: felder.rollen!,
+                einweisung: felder.einweisung ?? '',
+                angelegtVon: nutzerId,
+                codeHash: hash(code),
+                codeBis,
+            },
+            MAX_WORKER_JE_PROJEKT,
+            ereignis(nutzerId, `Worker added: ${felder.name} (${felder.rollen!.join(', ')})`),
+        );
+        if (angelegt === 'nicht_gefunden') return nichtGefunden();
+        if (angelegt === 'zu_viele') return nein('zu_viele', `A project can have at most ${MAX_WORKER_JE_PROJEKT} workers.`);
+        this.melde(pid);
+        return { ok: true, daten: { wid, code: lesbar(code), codeBis } };
+    }
+
+    async aendern(nutzerId: string, pid: string, wid: string, eingabe: unknown): Promise<WorkerErgebnis<{ geaendert: true }>> {
+        if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
+        const felder = ProjektWorkerDienst.felder(eingabe, false);
+        if (typeof felder === 'string') return nein('ungueltig', felder);
+        const geaendert = await this.store.workerAendern(pid, wid, felder, ereignis(nutzerId, 'Worker changed'));
+        if (!geaendert) return nichtGefunden();
+        this.melde(pid);
+        return { ok: true, daten: { geaendert: true } };
+    }
+
+    /** Neuer Code: der bisherige Code und der bisherige Schluessel gelten sofort nicht mehr. */
+    async neuerCode(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ code: string; codeBis: number }>> {
+        if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
+        const code = zufall(CODE_ZEICHEN, CODE_LAENGE);
+        const bis = this.uhr() + WORKER_CODE_MS;
+        if (!(await this.store.workerAendern(pid, wid, { code: { hash: hash(code), bis } }, ereignis(nutzerId, 'Worker got a new code'))))
+            return nichtGefunden();
+        this.melde(pid);
+        return { ok: true, daten: { code: lesbar(code), codeBis: bis } };
+    }
+
+    /** Entfernen: erst den Eintrag (ab dann schreibt er nichts mehr), dann sein Stueck fuer andere frei. */
+    async entfernen(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ entfernt: true }>> {
+        if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
+        if (!(await this.store.workerEntfernen(pid, wid, ereignis(nutzerId, 'Worker removed')))) return nichtGefunden();
+        await this.gibFrei(pid);
+        this.melde(pid);
+        return { ok: true, daten: { entfernt: true } };
+    }
+
+    // ================================================================== Worker
+
+    /** Code gegen Schluessel tauschen. Der Schluessel steht nur in dieser Antwort. */
+    async anmelden(
+        codeEingabe: unknown,
+    ): Promise<
+        WorkerErgebnis<{
+            schluessel: string;
+            wid: string;
+            name: string;
+            rollen: readonly ProjektWorkerRolle[];
+            pid: string;
+            projekt: string;
+        }>
+    > {
+        const code = typeof codeEingabe === 'string' && codeEingabe.length <= 60 ? codeEingabe.toUpperCase().replace(/[^0-9A-Z]/g, '') : '';
+        const schluessel = `sdworker_${randomBytes(32).toString('base64url')}`;
+        const w = code.length === CODE_LAENGE ? await this.store.workerAnmelden(hash(code), hash(schluessel), this.uhr()) : null;
+        const kopf = w ? await this.store.kopf(w.pid) : null;
+        if (!w || !kopf) return nein('code_ungueltig', 'This code is wrong, already used or expired. Ask for a new one.');
+        return { ok: true, daten: { schluessel, wid: w.wid, name: w.name, rollen: w.rollen, pid: w.pid, projekt: kopf.titel } };
+    }
+
+    /**
+     * Das naechste Stueck: zuerst das eigene angefangene (nach einem Abbruch), sonst das laengste wartende der eigenen Rollen.
+     * null = gerade nichts da.
+     */
+    async naechste(schluessel: unknown): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
+        const wer = await this.wer(schluessel);
+        if (!wer) return schluesselUngueltig();
+        const { worker, kopf } = wer;
+        await this.gibFrei(worker.pid, worker.wid);
+        const r = await this.store.aendere<ProjektStueckZeile | null>(worker.pid, async (leser) => {
+            const ich = await leser.worker(worker.wid);
+            if (!ich?.angemeldet) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
+            return this.nimm(ich, leser);
+        });
+        if (!r.ok) return 'grund' in r && r.grund === 'worker' ? schluesselUngueltig() : konflikt(r.fehler);
+        if (!r.wert) return { ok: true, daten: null };
+        this.melde(worker.pid);
+        return { ok: true, daten: await this.auftrag(kopf, worker, r.wert) };
+    }
+
+    /** Die Frist des eigenen Stuecks neu setzen. */
+    async verlaengern(schluessel: unknown): Promise<WorkerErgebnis<{ bis: number }>> {
+        return this.amStueck(schluessel, async (stueck) => {
+            const bis = this.uhr() + WORKER_FRIST_MS;
+            return { wert: { bis }, stuecke: { setze: { ...stueck, bis } } };
+        });
+    }
+
+    /** Das eigene Stueck ohne Ergebnis zurueckgeben. */
+    async zurueckgeben(schluessel: unknown): Promise<WorkerErgebnis<{ zurueckgegeben: number }>> {
+        return this.amStueck(schluessel, async (stueck, leser, worker) => {
+            const wert = { zurueckgegeben: stueck.nr };
+            const stuecke = { loese: [worker.wid] };
+            if (stueck.zweck !== 'bauen') return { wert, stuecke };
+            const plan = await this.uebergang(worker.wid, { op: 'zuruecksetzen', knoten: stueck.nr }, leser);
+            return 'abbruch' in plan ? plan : { ...plan, wert, stuecke };
+        });
+    }
+
+    /** Das Ergebnis abliefern; das Stueck ist danach abgegeben. */
+    async liefern(schluessel: unknown, eingabe: unknown): Promise<WorkerErgebnis<{ knoten: number; status: string }>> {
+        const e = objekt(eingabe) ? eingabe : {};
+        return this.amStueck(schluessel, async (stueck, leser, worker) => {
+            if (e.knoten !== stueck.nr) return { abbruch: true, fehler: 'konflikt', grund: `dein Stueck ist K${stueck.nr}` };
+            const stuecke = { loese: [worker.wid] };
+            if (stueck.zweck === 'pruefen') return this.befund(stueck, e, leser, worker);
+            const plan = await this.uebergang(
+                worker.wid,
+                {
+                    op: stueck.zweck === 'planen' ? 'pruefen' : 'fertig',
+                    knoten: stueck.nr,
+                    ver: stueck.ver,
+                    ergebnis: e.ergebnis,
+                    befund: e.befund,
+                    fragen: e.fragen,
+                    ...(stueck.zweck === 'bauen' ? { versionen: e.versionen } : {}),
+                },
+                leser,
+            );
+            if ('abbruch' in plan) return plan;
+            return { ...plan, wert: { knoten: stueck.nr, status: plan.wert.status }, stuecke };
+        });
+    }
+
+    /** Das Projekt lesen (Ansichten wie der Projekt-Dog, ohne Eingaenge). */
+    async lesen(schluessel: unknown, anfrage: unknown): Promise<WorkerErgebnis<ProjektDaten>> {
+        const wer = await this.wer(schluessel);
+        if (!wer) return schluesselUngueltig();
+        const a = objekt(anfrage) ? anfrage : {};
+        if (a.op !== undefined) return nein('ungueltig', 'Reading only.');
+        const r = await new ProjektAnsichten(this.store, wer.kopf, halter(wer.worker.wid), 'editor', true).zeige(a);
+        if (r.ok) return { ok: true, daten: r.daten };
+        return nein(r.fehler === 'nicht_gefunden' ? 'nicht_gefunden' : 'ungueltig', r.grund ?? r.fehler);
+    }
+
+    // ------------------------------------------------------------------ Stueck nehmen
+
+    private async nimm(ich: ProjektWorkerZeile, leser: ProjektTxLeser): Promise<Plan<ProjektStueckZeile | null>> {
+        const jetzt = this.uhr();
+        const stuecke = await leser.stuecke();
+        const setze = (nr: number, zweck: ProjektWorkerRolle, ver: number, seit = jetzt): ProjektStueckZeile => ({
+            wid: ich.wid,
+            pid: ich.pid,
+            nr,
+            zweck,
+            ver,
+            seit,
+            bis: jetzt + WORKER_FRIST_MS,
+        });
+
+        const meins = stuecke.find((s) => s.wid === ich.wid);
+        if (meins) {
+            const [k] = await leser.knoten([meins.nr]);
+            if (k && ich.rollen.includes(meins.zweck) && ProjektWorkerDienst.passt(meins, k)) {
+                const s = setze(meins.nr, meins.zweck, meins.ver, meins.seit);
+                return { wert: s, stuecke: { setze: s } };
+            }
+        }
+
+        const fremde = stuecke.filter((s) => s.wid !== ich.wid);
+        const rollen = REIHENFOLGE.filter((r) => ich.rollen.includes(r));
+        const aufgaben = await leser.aufgabenIn(rollen.map((r) => STATUS_JE_ROLLE[r]));
+        for (const rolle of rollen) {
+            for (const k of aufgaben.filter((a) => a.status === STATUS_JE_ROLLE[rolle])) {
+                const daran = fremde.filter((s) => s.nr === k.nr && s.zweck === rolle && s.ver === k.ver && s.bis > jetzt).length;
+                if (rolle === 'pruefen' ? !(await this.darfPruefen(ich.wid, k, daran, leser)) : daran > 0) continue;
+                const s = setze(k.nr, rolle, k.ver);
+                if (rolle !== 'bauen') return { wert: s, stuecke: { setze: s } };
+                const plan = await this.uebergang(ich.wid, { op: 'uebernehmen', knoten: k.nr, ver: k.ver }, leser);
+                if ('abbruch' in plan) continue;
+                return { ...plan, wert: s, stuecke: { setze: s } };
+            }
+        }
+        return { wert: null, ...(meins ? { stuecke: { loese: [ich.wid] } } : {}) };
+    }
+
+    /** Nie das eigene Werk, nie zweimal denselben Stand, hoechstens BEFUNDE_JE_STAND je Stand. */
+    private async darfPruefen(wid: string, k: ProjektKnotenZeile, daran: number, leser: ProjektTxLeser): Promise<boolean> {
+        const seitBau: ProjektEreignisZeile[] = [];
+        for (const e of await leser.ereignisse([k.nr], 200)) {
+            if (e.art === 'gebaut') {
+                if (e.von === halter(wid)) return false;
+                break;
+            }
+            if (e.art === 'begutachtet') seitBau.push(e);
+        }
+        return seitBau.length + daran < BEFUNDE_JE_STAND && !seitBau.some((e) => e.von === halter(wid));
+    }
+
+    private async befund(
+        stueck: ProjektStueckZeile,
+        e: Readonly<Record<string, unknown>>,
+        leser: ProjektTxLeser,
+        worker: ProjektWorkerZeile,
+    ): Promise<Plan<{ knoten: number; status: string }>> {
+        const text = typeof e.befund === 'string' ? e.befund.trim().slice(0, GRENZE_BEFUND) : '';
+        if (e.ergebnis !== 'passt' && e.ergebnis !== 'einwand') return { abbruch: true, fehler: 'ungueltig', grund: 'ergebnis' };
+        if (!text) return { abbruch: true, fehler: 'ungueltig', grund: 'befund' };
+        const [k] = await leser.knoten([stueck.nr]);
+        const wort = e.ergebnis === 'passt' ? 'Passt' : 'Einwand';
+        return {
+            wert: { knoten: stueck.nr, status: k.status },
+            stuecke: { loese: [worker.wid] },
+            ereignisse: [
+                {
+                    knotenNr: stueck.nr,
+                    art: 'begutachtet',
+                    vonArt: 'agent',
+                    von: halter(worker.wid),
+                    statusVon: k.status,
+                    statusNach: k.status,
+                    knotenVer: k.ver,
+                    kurz: `${wort} (${worker.name}): ${text}`.slice(0, GRENZE_KURZ),
+                    text,
+                    wartetAuf: k.wartetAuf,
+                },
+            ],
+        };
+    }
+
+    // ------------------------------------------------------------------ Freigeben
+
+    /** Abgelaufene Stuecke und Stuecke entfernter Worker freigeben. `ausser` = der Aufrufer, sein Stueck nimmt er selbst wieder auf. */
+    private async gibFrei(pid: string, ausser?: string): Promise<void> {
+        const faellig = async (
+            stuecke: readonly ProjektStueckZeile[],
+            da: (wid: string) => Promise<boolean>,
+        ): Promise<ProjektStueckZeile[]> => {
+            const liste: ProjektStueckZeile[] = [];
+            for (const s of stuecke) if (s.wid !== ausser && (s.bis <= this.uhr() || !(await da(s.wid)))) liste.push(s);
+            return liste;
+        };
+        const [alle, worker] = await Promise.all([this.store.stueckeVon(pid), this.store.workerVon(pid)]);
+        const eingetragen = new Set(worker.map((w) => w.wid));
+        for (const { wid } of await faellig(alle, async (w) => eingetragen.has(w))) {
+            // Je Stueck eine Transaktion; unter der Sperre noch einmal pruefen (es kann eben verlaengert oder geliefert sein).
+            await this.store.aendere<null>(pid, async (leser) => {
+                const jetzt = (await leser.stuecke()).filter((s) => s.wid === wid);
+                const [s] = await faellig(jetzt, async (w) => (await leser.worker(w)) !== null);
+                if (!s) return { wert: null };
+                const stuecke = { loese: [wid] };
+                const [k] = await leser.knoten([s.nr]);
+                if (s.zweck !== 'bauen' || !k || !ProjektWorkerDienst.passt(s, k)) return { wert: null, stuecke };
+                const zuOft = s.bis <= this.uhr() && (await ProjektWorkerDienst.abgelaufen(k.nr, leser)) + 1 >= MAX_ABGELAUFEN;
+                const plan = await this.uebergang(
+                    wid,
+                    zuOft
+                        ? {
+                              op: 'fertig',
+                              knoten: k.nr,
+                              ver: k.ver,
+                              ergebnis: 'gescheitert',
+                              befund: `${MAX_ABGELAUFEN} Worker haben diese Aufgabe genommen und nicht rechtzeitig geliefert. Ist sie zu gross?`,
+                          }
+                        : { op: 'zuruecksetzen', knoten: k.nr },
+                    leser,
+                );
+                if ('abbruch' in plan) return plan;
+                const ereignisse = zuOft ? plan.ereignisse : plan.ereignisse?.map((e) => ({ ...e, kurz: ABGELAUFEN }));
+                return { ...plan, wert: null, ereignisse, stuecke };
+            });
+            this.melde(pid);
+        }
+    }
+
+    /** Wie oft die Frist seit der letzten Freigabe schon abgelaufen ist. */
+    private static async abgelaufen(nr: number, leser: ProjektTxLeser): Promise<number> {
+        let n = 0;
+        for (const e of await leser.ereignisse([nr], 200)) {
+            if (e.art === 'freigegeben') break;
+            if (e.art === 'rueckfall' && e.kurz === ABGELAUFEN) n++;
+        }
+        return n;
+    }
+
+    // ------------------------------------------------------------------ gemeinsam
+
+    /** Schreiben am eigenen Stueck, unter der Kopfsperre: Worker noch da, Stueck noch seins, Knoten noch im Stand dazu. */
+    private async amStueck<T>(
+        schluessel: unknown,
+        plane: (stueck: ProjektStueckZeile, leser: ProjektTxLeser, worker: ProjektWorkerZeile) => Promise<Plan<T>>,
+    ): Promise<WorkerErgebnis<T>> {
+        const wer = await this.wer(schluessel);
+        if (!wer) return schluesselUngueltig();
+        const { pid, wid } = wer.worker;
+        const r = await this.store.aendere<T>(pid, async (leser) => {
+            const ich = await leser.worker(wid);
+            if (!ich?.angemeldet) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
+            const stueck = (await leser.stuecke()).find((s) => s.wid === wid);
+            const [k] = stueck ? await leser.knoten([stueck.nr]) : [];
+            if (!stueck || !k || !ProjektWorkerDienst.passt(stueck, k)) return { abbruch: true, fehler: 'konflikt', grund: 'kein_stueck' };
+            return plane(stueck, leser, ich);
+        });
+        if (r.ok) {
+            this.melde(pid);
+            return { ok: true, daten: r.wert };
+        }
+        const grund = 'grund' in r ? r.grund : undefined;
+        if (grund === 'worker') return schluesselUngueltig();
+        if (r.fehler === 'ungueltig') return nein('ungueltig', `Invalid or missing: ${grund ?? 'input'}.`);
+        return konflikt(grund ?? r.fehler);
+    }
+
+    /** Passt das Stueck noch zum Knoten (nicht geaendert, nicht weitergewandert, bei bauen noch der Halter)? */
+    private static passt(s: ProjektStueckZeile, k: ProjektKnotenZeile): boolean {
+        if (k.ver !== s.ver) return false;
+        return s.zweck === 'bauen' ? k.status === 'in_arbeit' && k.nimmtVon === halter(s.wid) : k.status === STATUS_JE_ROLLE[s.zweck];
+    }
+
+    /** Ein Uebergang als dieser Worker. Die Op waehlt immer dieser Dienst, nie der Worker. */
+    private async uebergang(
+        wid: string,
+        anfrage: Readonly<Record<string, unknown>>,
+        leser: ProjektTxLeser,
+    ): Promise<Plan<ProjektSchreibDaten>> {
+        const v = new ProjektUebergaenge({ nutzerId: halter(wid), vonArt: 'agent' }, this.uhr).vorbereite(anfrage);
+        return v.ok ? v.plane(leser) : { abbruch: true, fehler: v.fehler, grund: v.grund };
+    }
+
+    /** Der Worker zu einem Schluessel. Sein Projekt gibt es noch, und wer ihn eingetragen hat, besitzt es noch. */
+    private async wer(schluessel: unknown): Promise<{ worker: ProjektWorkerZeile; kopf: ProjektKopfZeile } | null> {
+        if (typeof schluessel !== 'string' || !schluessel.startsWith('sdworker_') || schluessel.length > 100) return null;
+        const worker = await this.store.workerZuSchluessel(hash(schluessel));
+        const kopf = worker ? await this.store.kopf(worker.pid) : null;
+        if (!worker || !kopf || kopf.besitzerId !== worker.angelegtVon) return null;
+        const jetzt = this.uhr();
+        if (jetzt - (worker.gesehenAm ?? 0) >= GESEHEN_ALLE_MS) await this.store.workerGesehen(worker.wid, jetzt);
+        return { worker, kopf };
+    }
+
+    private async auftrag(kopf: ProjektKopfZeile, worker: ProjektWorkerZeile, s: ProjektStueckZeile): Promise<WorkerAuftrag> {
+        const pid = kopf.pid;
+        const schlank = await this.store.schlank(pid);
+        const eltern = new Map(schlank.map((k) => [k.nr, k.elternNr]));
+        const wegNrs: number[] = [];
+        for (let nr = eltern.get(s.nr) ?? null; nr !== null && !wegNrs.includes(nr); nr = eltern.get(nr) ?? null) wegNrs.unshift(nr);
+        const fragen = schlank.filter((k) => k.elternNr === s.nr && k.art === 'frage' && k.status !== 'verworfen');
+        const [knoten, ereignisse] = await Promise.all([
+            this.store.knoten(pid, [s.nr, ...wegNrs, ...fragen.map((f) => f.nr)], true),
+            this.store.ereignisse(pid, { knotenNrs: [s.nr, ...fragen.map((f) => f.nr)], grenze: 200, mitText: true }),
+        ]);
+        const je = new Map(knoten.map((k) => [k.nr, k]));
+        const antwort = (nr: number): string | null => ereignisse.find((e) => e.knotenNr === nr && e.art === 'beantwortet')?.text ?? null;
+        const frage = (nr: number): string => [je.get(nr)?.titel, je.get(nr)?.text || je.get(nr)?.kurz].filter(Boolean).join('\n');
+        const geliefert = ereignisse.filter(
+            (e) =>
+                e.knotenNr === s.nr &&
+                e.text &&
+                ['geprueft_bereit', 'geprueft_fragen', 'gebaut', 'gescheitert', 'begutachtet', 'zurueckgewiesen'].includes(e.art),
+        );
+        return {
+            knoten: s.nr,
+            zweck: s.zweck,
+            bis: s.bis,
+            projekt: kopf.titel,
+            titel: je.get(s.nr)?.titel ?? '',
+            auftrag: AUFTRAG[s.zweck],
+            einweisung: worker.einweisung,
+            weg: wegNrs.map((nr) => ({ nr, titel: je.get(nr)?.titel ?? '', kurz: je.get(nr)?.kurz ?? '' })),
+            text: je.get(s.nr)?.text || je.get(s.nr)?.kurz || '',
+            fragen: fragen.map((f) => ({ nr: f.nr, frage: frage(f.nr), antwort: antwort(f.nr) })),
+            vorher: geliefert
+                .slice(0, 6)
+                .reverse()
+                .map((e) => ({ art: e.art, text: e.text! })),
+        };
+    }
+
+    /** Das Projekt, wenn es diesem Nutzer gehoert; sonst null (ein fremdes sieht aus wie keins). */
+    private async eigenes(nutzerId: string, pid: string): Promise<ProjektKopfZeile | null> {
+        const kopf = typeof nutzerId === 'string' && nutzerId && typeof pid === 'string' ? await this.store.kopf(pid) : null;
+        return kopf?.besitzerId === nutzerId ? kopf : null;
+    }
+
+    private static sicht(w: ProjektWorkerZeile, stuecke: readonly ProjektStueckZeile[]): WorkerSicht {
+        const s = stuecke.find((x) => x.wid === w.wid);
+        return {
+            wid: w.wid,
+            name: w.name,
+            rollen: w.rollen,
+            einweisung: w.einweisung,
+            angemeldet: w.angemeldet,
+            codeBis: w.codeBis,
+            gesehenAm: w.gesehenAm,
+            stueck: s ? { knoten: s.nr, zweck: s.zweck, bis: s.bis } : null,
+        };
+    }
+
+    private static felder(
+        eingabe: unknown,
+        alles: boolean,
+    ): { name?: string; rollen?: readonly ProjektWorkerRolle[]; einweisung?: string } | string {
+        if (!objekt(eingabe)) return 'An object is required.';
+        const { name, rollen, einweisung } = eingabe;
+        const aus: { name?: string; rollen?: readonly ProjektWorkerRolle[]; einweisung?: string } = {};
+        if (name !== undefined || alles) {
+            const n = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+            if (!n || n.length > GRENZE_NAME) return `A name of 1 to ${GRENZE_NAME} characters is required.`;
+            aus.name = n;
+        }
+        if (rollen !== undefined || alles) {
+            if (!Array.isArray(rollen) || rollen.length === 0 || !rollen.every((r) => PROJEKT_WORKER_ROLLEN.includes(r)))
+                return `At least one role is required: ${PROJEKT_WORKER_ROLLEN.join(', ')}.`;
+            aus.rollen = PROJEKT_WORKER_ROLLEN.filter((r) => rollen.includes(r));
+        }
+        if (einweisung !== undefined) {
+            if (typeof einweisung !== 'string' || einweisung.length > GRENZE_EINWEISUNG)
+                return `The briefing can have at most ${GRENZE_EINWEISUNG} characters.`;
+            aus.einweisung = einweisung.trim();
+        }
+        return Object.keys(aus).length > 0 ? aus : 'Nothing to change.';
+    }
+
+    private melde(pid: string): void {
+        try {
+            this.beiAenderung?.(pid);
+        } catch {
+            // Der Melder scheitert fuer sich, die Aenderung steht.
+        }
+    }
+}
+
+/** Wer ein Knoten haelt oder ein Ereignis schrieb: nie eine Nutzer-ID (UUID), also nie mit dem Besitzer verwechselbar. */
+function halter(wid: string): string {
+    return `worker:${wid}`;
+}
+
+function hash(wert: string): string {
+    return createHash('sha256').update(wert).digest('hex');
+}
+
+function zufall(zeichen: string, laenge: number): string {
+    return Array.from({ length: laenge }, () => zeichen[randomInt(zeichen.length)]).join('');
+}
+
+function lesbar(code: string): string {
+    return code.match(/.{4}/g)!.join('-');
+}
+
+function objekt(wert: unknown): wert is Record<string, unknown> {
+    return typeof wert === 'object' && wert !== null && !Array.isArray(wert);
+}
+
+function ereignis(nutzerId: string, kurz: string): { art: string; vonArt: string; von: string; kurz: string } {
+    return { art: 'einstellung', vonArt: 'nutzer', von: nutzerId, kurz };
+}
+
+type Nein = Extract<WorkerErgebnis<never>, { ok: false }>;
+
+function nein(fehler: WorkerFehler, text: string): Nein {
+    return { ok: false, fehler, text };
+}
+
+function nichtGefunden(): Nein {
+    return nein('nicht_gefunden', 'No such project or worker, or it is not yours.');
+}
+
+function schluesselUngueltig(): Nein {
+    return nein('schluessel_ungueltig', 'This worker is not registered any more. Ask for a new code.');
+}
+
+function konflikt(grund: string): Nein {
+    return nein(
+        'konflikt',
+        grund === 'kein_stueck' ? 'You hold no piece of work: it was delivered, changed, or its deadline passed.' : `Conflict: ${grund}.`,
+    );
+}

@@ -1,0 +1,54 @@
+<h4 class="sd-label">Workers</h4>
+<p class="sd-small sd-muted">A worker is Claude Code on one of your computers. It fetches work from this project and hands in results. It can never approve or accept, and its code opens nothing but this project.</p>
+@if (error()) { <p class="sd-small dead" role="alert">{{ error() }}</p> }
+
+@if (code(); as c) {
+  <div class="bind" role="status">
+    <p class="sd-small"><strong>Code for {{ c.name }}: <span class="sd-data">{{ c.code }}</span></strong><br />Shown only now. It works once, within 24 hours. On that computer:</p>
+    <pre class="cmd sd-data">{{ command() }}</pre>
+    <div class="line">
+      <button type="button" class="sd-btn sd-btn--sm" (click)="copy()">{{ copied() ? 'Copied' : 'Copy commands' }}</button>
+      <button type="button" class="sd-btn sd-btn--sm" (click)="code.set(null)">Done</button>
+    </div>
+  </div>
+}
+
+@for (w of list(); track w.wid) {
+  <div class="bind">
+    <div class="bind__head">
+      <strong>{{ w.name }}</strong>
+      <span class="sd-small">{{ rolesText(w) }}</span>
+      <span class="sd-small sd-muted">{{ stateText(w) }}</span>
+    </div>
+    <div class="line">
+      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="edit(w)">Role and briefing</button>
+      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="newCode(w)" title="The computer registered now is signed out">New code</button>
+      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="remove(w)">Remove</button>
+    </div>
+  </div>
+} @empty {
+  <p class="sd-small sd-muted">No workers yet.</p>
+}
+
+@if (editing() === null) {
+  <div class="line"><button type="button" class="sd-btn" [disabled]="busy()" (click)="edit(null)">Add worker</button></div>
+} @else {
+  <label class="fld">
+    <span class="sd-label">Name</span>
+    <input class="sd-field" type="text" maxlength="40" autocomplete="off" placeholder="e.g. Laptop" [value]="name()" (input)="name.set($any($event.target).value)" />
+  </label>
+  @for (r of roles; track r.value) {
+    <label class="fld">
+      <span class="chk"><input type="checkbox" [checked]="picked().includes(r.value)" (change)="pick(r.value, $any($event.target).checked)" /> {{ r.label }}</span>
+      <span class="sd-small sd-muted">{{ r.help }}</span>
+    </label>
+  }
+  <label class="fld">
+    <span class="sd-label">Briefing (optional)</span>
+    <textarea class="sd-field" maxlength="4000" placeholder="What this worker should always know or keep to" [value]="briefing()" (input)="briefing.set($any($event.target).value)"></textarea>
+  </label>
+  <div class="line">
+    <button type="button" class="sd-btn sd-btn--primary" [disabled]="!ready()" (click)="save()">{{ editing() ? 'Save' : 'Create code' }}</button>
+    <button type="button" class="sd-btn" (click)="editing.set(null)">Cancel</button>
+  </div>
+}

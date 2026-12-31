@@ -21,6 +21,7 @@ import {
     MAX_BINDUNGEN_JE_PROJEKT,
     MAX_KNOTEN_JE_PROJEKT,
     MAX_LAUSCHER_JE_PROJEKT,
+    PROJEKT_WORKER_ROLLEN,
     type IProjektStore,
     type ProjektAbbruch,
     type ProjektAenderung,
@@ -37,7 +38,11 @@ import {
     type ProjektKopfZeile,
     type ProjektLauscherFaellig,
     type ProjektNrVerweis,
+    type ProjektStueckZeile,
     type ProjektTxLeser,
+    type ProjektWorkerNeu,
+    type ProjektWorkerRolle,
+    type ProjektWorkerZeile,
     type ProjektZugangArt,
     type ProjektZugangNeu,
     type ProjektZugangZeile,
@@ -114,6 +119,15 @@ type KnotenRoh = Omit<ProjektKnotenZeile, 'text' | 'nimmtSeit' | 'angelegtAm' | 
     angelegtAm: bigint;
     geaendertAm: bigint;
 };
+type WorkerRoh = Omit<ProjektWorkerZeile, 'rollen' | 'codeBis' | 'angemeldet' | 'gesehenAm' | 'angelegtAm'> & {
+    rollen: string;
+    codeHash: string | null;
+    codeBis: bigint | null;
+    schluesselHash: string | null;
+    gesehenAm: bigint | null;
+    angelegtAm: bigint;
+};
+type StueckRoh = Omit<ProjektStueckZeile, 'zweck' | 'seit' | 'bis'> & { zweck: string; seit: bigint; bis: bigint };
 type EreignisRoh = Omit<ProjektEreignisZeile, 'am'> & { am: bigint };
 type ZugangRoh = Omit<ProjektZugangZeile, 'art' | 'sperreBis' | 'angelegtAm' | 'letzterLaufAm'> & {
     art: string;
@@ -305,6 +319,14 @@ export class PrismaProjektStore implements IProjektStore {
                         throw new Rueckroll({ ok: false, fehler: 'ungueltig', abbruch: true, grund: 'zu_viele_knoten' } as const);
                     }
                 }
+                if (plan.stuecke?.loese?.length) {
+                    await tx.projektWorkerStueck.deleteMany({ where: { pid, wid: { in: [...plan.stuecke.loese] } } });
+                }
+                if (plan.stuecke?.setze) {
+                    const s = { ...plan.stuecke.setze, seit: BigInt(plan.stuecke.setze.seit), bis: BigInt(plan.stuecke.setze.bis) };
+                    await tx.projektWorkerStueck.upsert({ where: { wid: s.wid }, create: s, update: s });
+                }
+
                 const knotenNrs = neu.map((_, i) => kopf.knotenNr + 1 + i);
                 const nr = (v: ProjektNrVerweis): number => PrismaProjektStore.aufloesen(v, knotenNrs);
                 if (neu.length > 0) {
@@ -492,6 +514,8 @@ export class PrismaProjektStore implements IProjektStore {
             await tx.projektKnoten.deleteMany({ where: { pid } });
             await tx.projektEreignis.deleteMany({ where: { pid } });
             await tx.projektZugang.deleteMany({ where: { pid } });
+            await tx.projektWorkerStueck.deleteMany({ where: { pid } });
+            await tx.projektWorker.deleteMany({ where: { pid } });
             return kopf.count > 0;
         }, TX_OPTIONEN);
     }
@@ -541,6 +565,75 @@ export class PrismaProjektStore implements IProjektStore {
         const stempel = await this.geburtVon(lineageId);
         if (stempel === null) throw new Error(`KennelGeburt ${lineageId} fehlt nach dem Anlegen`);
         return stempel;
+    }
+
+    // ------------------------------------------------------------------ Worker
+
+    async workerVon(pid: string): Promise<ProjektWorkerZeile[]> {
+        const zeilen = await this.prisma.projektWorker.findMany({ where: { pid }, orderBy: [{ angelegtAm: 'asc' }, { wid: 'asc' }] });
+        return zeilen.map(PrismaProjektStore.workerZeile);
+    }
+
+    async workerZuSchluessel(schluesselHash: string): Promise<ProjektWorkerZeile | null> {
+        const w = await this.prisma.projektWorker.findUnique({ where: { schluesselHash } });
+        return w ? PrismaProjektStore.workerZeile(w) : null;
+    }
+
+    async stueckeVon(pid: string): Promise<ProjektStueckZeile[]> {
+        return (await this.prisma.projektWorkerStueck.findMany({ where: { pid } })).map(PrismaProjektStore.stueckZeile);
+    }
+
+    async workerAnlegen(
+        neu: ProjektWorkerNeu,
+        hoechstens: number,
+        ereignis: KopfEreignis,
+    ): Promise<'angelegt' | 'zu_viele' | 'nicht_gefunden'> {
+        const jetzt = this.uhr();
+        return this.prisma.$transaction(async (tx) => {
+            if (!(await PrismaProjektStore.sperreKopf(tx, neu.pid, jetzt))) return 'nicht_gefunden';
+            if ((await tx.projektWorker.count({ where: { pid: neu.pid } })) >= hoechstens) return 'zu_viele';
+            await tx.projektWorker.create({
+                data: { ...neu, rollen: JSON.stringify(neu.rollen), codeBis: BigInt(neu.codeBis), angelegtAm: BigInt(jetzt) },
+            });
+            await PrismaProjektStore.kopfEreignis(tx, neu.pid, ereignis, jetzt);
+            return 'angelegt';
+        }, TX_OPTIONEN);
+    }
+
+    async workerAendern(
+        pid: string,
+        wid: string,
+        felder: Parameters<IProjektStore['workerAendern']>[2],
+        ereignis: KopfEreignis,
+    ): Promise<boolean> {
+        return this.zugangSchreiben(pid, ereignis, (tx) =>
+            tx.projektWorker.updateMany({
+                where: { pid, wid },
+                data: {
+                    ...(felder.name !== undefined ? { name: felder.name } : {}),
+                    ...(felder.rollen !== undefined ? { rollen: JSON.stringify(felder.rollen) } : {}),
+                    ...(felder.einweisung !== undefined ? { einweisung: felder.einweisung } : {}),
+                    ...(felder.code ? { codeHash: felder.code.hash, codeBis: BigInt(felder.code.bis), schluesselHash: null } : {}),
+                },
+            }),
+        );
+    }
+
+    async workerEntfernen(pid: string, wid: string, ereignis: KopfEreignis): Promise<boolean> {
+        return this.zugangSchreiben(pid, ereignis, (tx) => tx.projektWorker.deleteMany({ where: { pid, wid } }));
+    }
+
+    async workerAnmelden(codeHash: string, schluesselHash: string, jetzt: number): Promise<ProjektWorkerZeile | null> {
+        // Ein bedingtes Schreiben: von zwei gleichzeitigen Einloesungen trifft nur eine die Zeile.
+        const r = await this.prisma.projektWorker.updateMany({
+            where: { codeHash, codeBis: { gt: BigInt(jetzt) } },
+            data: { codeHash: null, codeBis: null, schluesselHash, gesehenAm: BigInt(jetzt) },
+        });
+        return r.count === 1 ? this.workerZuSchluessel(schluesselHash) : null;
+    }
+
+    async workerGesehen(wid: string, jetzt: number): Promise<void> {
+        await this.prisma.projektWorker.updateMany({ where: { wid }, data: { gesehenAm: BigInt(jetzt) } });
     }
 
     // ------------------------------------------------------------------ intern
@@ -610,6 +703,28 @@ export class PrismaProjektStore implements IProjektStore {
                 }
                 return kette;
             },
+            aufgabenIn: async (status) =>
+                (
+                    await tx.projektKnoten.findMany({
+                        where: { pid, art: 'aufgabe', status: { in: [...status] } },
+                        select: KNOTEN_OHNE_TEXT,
+                        orderBy: [{ geaendertAm: 'asc' }, { nr: 'asc' }],
+                    })
+                ).map(PrismaProjektStore.knotenZeile),
+            stuecke: async () => (await tx.projektWorkerStueck.findMany({ where: { pid } })).map(PrismaProjektStore.stueckZeile),
+            worker: async (wid) => {
+                const w = await tx.projektWorker.findFirst({ where: { pid, wid } });
+                return w ? PrismaProjektStore.workerZeile(w) : null;
+            },
+            ereignisse: async (knotenNrs, grenze) =>
+                (
+                    await tx.projektEreignis.findMany({
+                        where: { pid, knotenNr: { in: [...knotenNrs] } },
+                        select: EREIGNIS_OHNE_TEXT,
+                        orderBy: { nr: 'desc' },
+                        take: PrismaProjektStore.grenze(grenze),
+                    })
+                ).map(PrismaProjektStore.ereignisZeile),
         };
     }
 
@@ -734,6 +849,35 @@ export class PrismaProjektStore implements IProjektStore {
             letzterLaufAm: z.letzterLaufAm === null || z.letzterLaufAm === undefined ? null : Number(z.letzterLaufAm),
             angelegtAm: Number(z.angelegtAm),
         };
+    }
+
+    private static workerZeile(z: WorkerRoh): ProjektWorkerZeile {
+        return {
+            wid: z.wid,
+            pid: z.pid,
+            name: z.name,
+            rollen: PrismaProjektStore.rollen(z.rollen),
+            einweisung: z.einweisung,
+            angelegtVon: z.angelegtVon,
+            codeBis: z.codeHash === null || z.codeBis === null ? null : Number(z.codeBis),
+            angemeldet: z.schluesselHash !== null,
+            gesehenAm: z.gesehenAm === null ? null : Number(z.gesehenAm),
+            angelegtAm: Number(z.angelegtAm),
+        };
+    }
+
+    /** Kaputtes JSON oder Unbekanntes gibt keine Rolle. */
+    private static rollen(json: string): ProjektWorkerRolle[] {
+        try {
+            const roh: unknown = JSON.parse(json);
+            return PROJEKT_WORKER_ROLLEN.filter((r) => Array.isArray(roh) && roh.includes(r));
+        } catch {
+            return [];
+        }
+    }
+
+    private static stueckZeile(z: StueckRoh): ProjektStueckZeile {
+        return { ...z, zweck: z.zweck as ProjektWorkerRolle, seit: Number(z.seit), bis: Number(z.bis) };
     }
 
     private static grenze(n: number): number {

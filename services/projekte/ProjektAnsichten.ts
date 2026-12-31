@@ -170,6 +170,8 @@ export class ProjektAnsichten {
         private readonly kopf: Pick<ProjektKopfZeile, 'pid' | 'titel'>,
         private readonly betrachter: string | null = null,
         private readonly rolle: ProjektRolleOderKeine = 'editor',
+        /** Worker: alles wie ein Editor, aber nie Eingaenge (ungepruefte Texte Fremder). */
+        private readonly ohneEingaenge = false,
     ) {}
 
     /** Sieht die Rolle alles (Eingaenge, Versionen, Projekt-Ereignisse)? Erst ab editor. */
@@ -179,7 +181,7 @@ export class ProjektAnsichten {
 
     /** Darf die Rolle diesen Knoten sehen? Eingaenge nur ab editor. */
     private sieht(k: Pick<ProjektKnotenSchlank, 'art'>): boolean {
-        return this.vollSicht || k.art !== 'eingang';
+        return (this.vollSicht && !this.ohneEingaenge) || k.art !== 'eingang';
     }
 
     /** Die Ansicht zu einer (bereinigten) Anfrage ohne `op`. */
@@ -358,7 +360,7 @@ export class ProjektAnsichten {
     async verlauf(knoten: number | null, vor?: number, n = VERLAUF_STANDARD): Promise<ProjektErgebnis<ProjektVerlaufDaten>> {
         const grenze = Math.min(Math.max(1, n), VERLAUF_GRENZE);
         let knotenNrs: number[] | undefined;
-        if (knoten !== null || !this.vollSicht) {
+        if (knoten !== null || !this.vollSicht || this.ohneEingaenge) {
             const baum = new ProjektBaum(await this.store.schlank(this.kopf.pid));
             if (knoten !== null && !this.vorhanden(baum, knoten)) return { ok: false, fehler: 'nicht_gefunden', grund: 'knoten' };
             const nrs = knoten !== null ? baum.zweig(knoten) : baum.knoten.map((k) => k.nr);
