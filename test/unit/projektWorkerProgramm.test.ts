@@ -163,7 +163,7 @@ test('eine claude-Datei im Arbeitsordner laeuft nie statt der installierten', as
     lege(bin, `node "${path.join(ordner, 'claude.cjs')}"`);
     lege(arbeit, `echo untergeschoben > "${path.join(ordner, 'untergeschoben.txt')}"`);
     rufe = [];
-    const { NoDefaultCurrentDirectoryInExePath: _aus, ...rein } = process.env;
+    const rein = process.env;
     const pfad = Object.keys(rein).find((n) => n.toUpperCase() === 'PATH')!;
     const r = await lauf(['laufen', '--einmal', '--ordner', arbeit], 0, {
         SLOPDOGS_WORKER_CLAUDE: '',
