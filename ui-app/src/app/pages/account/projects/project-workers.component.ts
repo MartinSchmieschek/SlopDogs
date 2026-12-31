@@ -40,7 +40,8 @@ export class ProjectWorkersComponent {
     const server = location.origin;
     const code = this.code()?.code ?? '';
     return [
-      `curl -o slopdogs-worker.mjs ${server}/api/projekt-worker/programm.mjs`,
+      // node, not curl: the same line works in PowerShell, cmd and any Linux or Mac shell, and node is needed anyway.
+      `node -e "fetch('${server}/api/projekt-worker/programm.mjs').then(r=>r.text()).then(t=>require('fs').writeFileSync('slopdogs-worker.mjs',t))"`,
       `node slopdogs-worker.mjs eintragen ${code} --server ${server}`,
       'node slopdogs-worker.mjs laufen --ordner .',
     ].join('\n');

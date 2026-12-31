@@ -9,7 +9,7 @@
  *    Haupt-Client in node_modules bleibt SQLite; am Ende geprueft). Datenbank muss leer sein.
  * 2. Schema von 0.12.0 (git show 30478d3) pushen (--skip-generate), Tabellen und Spalten merken.
  * 3. Neues Schema pushen OHNE --accept-data-loss: Exit 0, keine Datenverlust-Warnung.
- * 4. Differenz: genau die 5 neuen Tabellen und Dog.shellLaufZiele.
+ * 4. Differenz: genau die 7 neuen Tabellen (mit den Workern) und Dog.shellLaufZiele.
  * 5. Zwei Clients, je 20 `aendere` parallel auf einen Knoten (ver wie vorher gelesen, also bedingt): Ereignis-Nummern
  *    lueckenlos, erfolgreich + Konflikt = 40, ver = 1 + erfolgreich.
  * 6. `beanspruche` parallel von zwei Clients → genau einer; `binde` desselben Kennels (voll) parallel an zwei Projekte →
@@ -28,7 +28,7 @@ import type { ProjektAendernErgebnis } from '../config/projekte/IProjektStore';
 
 const ROOT = path.resolve(__dirname, '..');
 const BASIS_COMMIT = '30478d3';
-const NEUE_TABELLEN = ['KennelGeburt', 'ProjektEreignis', 'ProjektKnoten', 'ProjektKopf', 'ProjektZugang'];
+const NEUE_TABELLEN = ['KennelGeburt', 'ProjektEreignis', 'ProjektKnoten', 'ProjektKopf', 'ProjektWorker', 'ProjektWorkerStueck', 'ProjektZugang'];
 const CLIENT_DIR = path.join(ROOT, 'store', 'generated', 'prisma-projekte-pg-test');
 const JE_CLIENT = 20;
 

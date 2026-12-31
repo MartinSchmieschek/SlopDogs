@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Workers for projects: the owner enters a worker (name, roles `planen`, `bauen`, `pruefen`, briefing) on the account page and hands over a one-time code. `worker/slopdogs-worker.mjs` (served at `/api/projekt-worker/programm.mjs`) trades it for a key that opens only this project, fetches work, lets Claude Code do it and hands in the result. Work is held for 30 minutes and renewed; three times without a result asks the owner. Approving and accepting stay with people. Two new tables, `ProjektWorker` and `ProjektWorkerStueck`.
+
 ## 0.17.0 (2026-12-27)
 
 ### Added
