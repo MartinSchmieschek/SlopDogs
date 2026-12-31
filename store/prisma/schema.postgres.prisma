@@ -311,15 +311,16 @@ model ProjektWorker {
   @@index([pid])
 }
 
-// Was ein Worker gerade in der Hand hat, mit Frist. Hoechstens eins je Worker; planen und bauen hoechstens einmal je Knoten.
+// Was ein Worker gerade in der Hand hat, mit Frist. Je Knoten hoechstens eins je Worker; planen und bauen hoechstens einmal je Knoten.
 model ProjektWorkerStueck {
-  wid          String  @id
+  wid          String
   pid          String
   nr           Int                      // Knoten
   zweck        String                   // planen | bauen | pruefen
   ver          Int                      // Knoten-Version beim Nehmen
   seit         BigInt
   bis          BigInt                   // ms, danach darf es der naechste nehmen
+  @@id([wid, nr])
   @@index([pid, nr])
 }
 

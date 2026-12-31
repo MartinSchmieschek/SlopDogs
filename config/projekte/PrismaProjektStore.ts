@@ -318,11 +318,13 @@ export class PrismaProjektStore implements IProjektStore {
                     }
                 }
                 if (plan.stuecke?.loese?.length) {
-                    await tx.projektWorkerStueck.deleteMany({ where: { pid, wid: { in: [...plan.stuecke.loese] } } });
+                    await tx.projektWorkerStueck.deleteMany({
+                        where: { pid, OR: plan.stuecke.loese.map(({ wid, nr }) => ({ wid, nr })) },
+                    });
                 }
                 if (plan.stuecke?.setze) {
                     const s = { ...plan.stuecke.setze, seit: BigInt(plan.stuecke.setze.seit), bis: BigInt(plan.stuecke.setze.bis) };
-                    await tx.projektWorkerStueck.upsert({ where: { wid: s.wid }, create: s, update: s });
+                    await tx.projektWorkerStueck.upsert({ where: { wid_nr: { wid: s.wid, nr: s.nr } }, create: s, update: s });
                 }
 
                 const knotenNrs = neu.map((_, i) => kopf.knotenNr + 1 + i);

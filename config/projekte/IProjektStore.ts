@@ -69,8 +69,8 @@ export interface ProjektStueckZeile {
 /** Schreiben an den Stuecken in der Transaktion von `aendere`. */
 export interface ProjektStueckAenderung {
     readonly setze?: ProjektStueckZeile;
-    /** Stuecke dieser Worker loeschen (vor `setze`). */
-    readonly loese?: readonly string[];
+    /** Diese Stuecke loeschen (vor `setze`). */
+    readonly loese?: readonly { readonly wid: string; readonly nr: number }[];
 }
 
 export interface ProjektKopfZeile {
