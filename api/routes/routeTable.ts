@@ -50,7 +50,12 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/projekt/:pid/bindungen',
     '/api/projekt/:pid/bindungen/:kennel',
     '/api/projekt/:pid/bindungen/:kennel/neu',
-    // Worker eines Projekts (ProjektWorkerRouteHandler): Verwaltung nur Browser-Sitzung, Rest mit X-SlopDogs-Worker.
+    // dogs-shell 0.3.0 (Plugin `shell`): Faehigkeit `kennel_lauf`, nur Browser-Sitzung (services/shell/ShellKennelLauf.ts).
+    '/api/shell/lauf',
+] as const;
+
+/** Worker eines Projekts (ProjektWorkerRouteHandler): Verwaltung nur Browser-Sitzung, der Rest mit X-SlopDogs-Worker. */
+export const PROJEKT_WORKER_ROUTES = [
     '/api/projekt-worker/verwaltung/:pid',
     '/api/projekt-worker/verwaltung/:pid/:wid',
     '/api/projekt-worker/verwaltung/:pid/:wid/code',
@@ -61,8 +66,6 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/projekt-worker/liefern',
     '/api/projekt-worker/lesen',
     '/api/projekt-worker/programm.mjs',
-    // dogs-shell 0.3.0 (Plugin `shell`): Faehigkeit `kennel_lauf`, nur Browser-Sitzung (services/shell/ShellKennelLauf.ts).
-    '/api/shell/lauf',
 ] as const;
 
 /** Buehne: Angular-Routen (`/dogs` seit P6 U5; `/account`, `/login` seit U7; kein `/dogs/:id`, 8.21). */
@@ -254,6 +257,7 @@ export const EXPRESS_APP_ROUTES = [
     API_ROUTE.beta,
     API_ROUTE.betaKeys,
     API_ROUTE.betaKeyById,
+    ...PROJEKT_WORKER_ROUTES,
     ...LEGACY_308,
     ROOT_ROUTE.legacySave,
 ] as const;
@@ -265,6 +269,7 @@ export const FRONTEND_ROUTES = [ROOT_ROUTE.landing, ROOT_ROUTE.robots, ROOT_ROUT
 export const DOCUMENTED_ROUTES = [
     ...PUBLIC_ROUTES,
     ...PLUGIN_DOKU_ROUTES,
+    ...PROJEKT_WORKER_ROUTES,
     ...SPA_ROUTES,
     ...API_ROUTES,
     ...MOUNTED_ROUTES,
