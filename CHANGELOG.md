@@ -3,7 +3,8 @@
 ## Unreleased
 
 ### Added
-- Workers for projects (needs dogs-projekt 0.4.0): the owner enters a worker (name, roles plan, build, review, briefing) on the account page and gets a key that works until the worker is removed or the key replaced. Any MCP program with any model fetches and hands in work with it at `/api/projekt/worker`; the plugin `projekt` brings that endpoint and the routes. The server keeps only the rules that need its lock (`host.projekte.worker`) and two new tables, `ProjektWorker` and `ProjektWorkerStueck`. Work is held for two hours and can be extended; three times without a result asks the owner. Approving and accepting stay with people.
+- Workers for projects (needs dogs-projekt 0.4.0): the owner enters a worker (name, roles plan, build, review, briefing) on the account page and gets a key that works until the worker is removed or the key replaced. Any MCP program with any model fetches and hands in work with it at `/api/projekt/worker`; the plugin `projekt` brings that endpoint and the routes. The server keeps only the rules that need its lock (`host.projekte.worker`) and two new tables, `ProjektWorker` and `ProjektWorkerStueck`. Work is held for two hours and can be extended; three times without a result asks the owner. Approving and accepting stay with people. A worker can leave at most ten open questions on a task (2,000 characters each), and a review of an earlier build does not count for a new one.
+- Project titles and summaries are stored on one line (line breaks and control characters become spaces), for people as well as workers.
 
 ## 0.17.0 (2026-12-27)
 
