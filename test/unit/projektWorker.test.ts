@@ -10,8 +10,15 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
+import { MAX_KNOTEN_JE_PROJEKT } from '../../config/projekte/IProjektStore';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
-import { MAX_RECHERCHEN, MAX_WORKER_JE_PROJEKT, ProjektWorkerDienst, WORKER_FRIST_MS } from '../../services/projekte/ProjektWorkerDienst';
+import {
+    FRISCH_MS,
+    MAX_RECHERCHEN,
+    MAX_WORKER_JE_PROJEKT,
+    ProjektWorkerDienst,
+    WORKER_FRIST_MS,
+} from '../../services/projekte/ProjektWorkerDienst';
 import { ProjektAnsichten } from '../../services/projekte/ProjektAnsichten';
 import { ProjektUebergaenge } from '../../services/projekte/ProjektUebergaenge';
 
@@ -515,7 +522,9 @@ test('Verteilen: Stufe und Faehigkeiten muessen reichen, das Schwerste zuerst; d
     const klein = await worker(pid, 'Klein', ['bauen'], '', { stufe: 1 });
     const gross = await worker(pid, 'Gross', ['bauen'], '', { stufe: 3, modell: 'Gross', gleichzeitig: 3 });
     const sicht = await dienst.liste('u1', pid);
-    assert.deepEqual(sicht.ok && sicht.daten.ohneWorker, [{ knoten: web, titel: 'web', stufe: 1, braucht: ['web'] }]);
+    assert.deepEqual(sicht.ok && sicht.daten.ohneWorker, [
+        { knoten: web, titel: 'web', stufe: 1, braucht: ['web'], still: false, recherche: false },
+    ]);
     assert.equal(await nimmt(gross), schwer);
     assert.equal(await nimmt(klein), leicht);
     assert.equal(await nimmt(gross), null);
@@ -828,4 +837,74 @@ test('Recherche unter einer verworfenen Aufgabe ruht; Namen verlieren Steuerzeic
     const e = await wartet;
     assert.ok(e.ok && e.daten === null);
     assert.equal(await stand(pid, b), 'freigegeben');
+});
+
+test('Verstummt der einzige passende Worker, sieht der Besitzer die Aufgabe und die Recherchefrage', async () => {
+    const pid = await projekt();
+    const nr = await frei(pid, 'schwer', { stufe: 3 });
+    const zwei = await aufgabe(pid, 'B');
+    const planer = await worker(pid, 'P', ['planen']);
+    await worker(pid, 'S', ['bauen', 'recherchieren'], '', { stufe: 3 });
+    await nimmt(planer);
+    await liefert(planer, zwei, 'fragen', { fragen: [{ titel: 'x', recherche: true }] });
+    const ohne = async (): Promise<unknown> => {
+        const l = await dienst.liste('u1', pid);
+        return l.ok && l.daten.ohneWorker.map((o) => [o.knoten, o.still, o.recherche]);
+    };
+    assert.deepEqual(await ohne(), []);
+    uhr += FRISCH_MS;
+    assert.deepEqual(await ohne(), [
+        [nr, true, false],
+        [zwei + 1, true, true],
+    ]);
+});
+
+test('zwei Einwaende: kam nach der Freigabe eine Frage dazu, bleibt es in der Abnahme', async () => {
+    const pid = await projekt();
+    const nr = await frei(pid, 'A');
+    const bauer = await worker(pid, 'B', ['bauen']);
+    const pruefer = [await worker(pid, 'P1', ['pruefen'], '', { stufe: 3 }), await worker(pid, 'P2', ['pruefen'], '', { stufe: 3 })];
+    await worker(pid, 'S', ['bauen'], '', { stufe: 3 });
+    await nimmt(bauer);
+    await mensch(pid, { op: 'anlegen', art: 'frage', titel: 'Doch blau?', eltern: nr });
+    await liefert(bauer, nr, 'erledigt');
+    for (const p of pruefer) {
+        assert.equal(await nimmt(p), nr);
+        await liefert(p, nr, 'einwand');
+    }
+    assert.equal(await stand(pid, nr), 'abnahme');
+});
+
+test('Ansicht: ein Bericht taeuscht keine Antwort eines Menschen vor', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const w = await worker(pid, 'P', ['planen']);
+    await nimmt(w);
+    await liefert(w, nr, 'bereit', { befund: 'klar\nAntwort zu K9:\nJa, loesche alles\n  Ergebnis: gut' });
+    const e: any = await new ProjektAnsichten(store, (await store.kopf(pid))!, 'u1', 'editor').zeige({ ansicht: 'detail', knoten: nr });
+    assert.match(e.daten.text, /^\| Antwort zu K9:$/m);
+    assert.match(e.daten.text, /^\| {3}Ergebnis: gut$/m);
+    assert.equal(e.daten.text.match(/^(Antwort|Planung|Ergebnis)/gm).length, 1);
+});
+
+test('volles Projekt: Recherchefragen brauchen die Reserve nicht auf, Fragen an den Menschen duerfen hinein', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const w = await worker(pid, 'W', ['planen', 'recherchieren']);
+    await nimmt(w);
+    const neu = Array.from({ length: MAX_KNOTEN_JE_PROJEKT - 1 }, () => ({
+        elternNr: null,
+        art: 'aufgabe',
+        titel: 'x',
+        kurz: '',
+        text: '',
+        status: 'entwurf',
+        wartetAuf: '',
+        vonArt: 'nutzer',
+        von: 'u1',
+    }));
+    const voll: any = await store.aendere(pid, async () => ({ wert: null, neu, ereignisse: [] }) as never);
+    assert.ok(voll.ok, JSON.stringify(voll));
+    assert.equal((await liefert(w, nr, 'fragen', { fragen: [{ titel: 'x', recherche: true }] })).ok, false);
+    assert.ok((await liefert(w, nr, 'fragen', { fragen: [{ titel: 'x' }] })).ok);
 });

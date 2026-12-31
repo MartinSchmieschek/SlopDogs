@@ -158,6 +158,11 @@ class ProjektBaum {
     }
 }
 
+/** Zeilen eines Berichts, die wie eine Ueberschrift dieser Ansicht aussehen, mit `| ` davor: niemand taeuscht eine Antwort des Menschen vor. */
+function ohneUeberschrift(text: string): string {
+    return text.replace(/^(?=[ \t]*(?:Ergebnis|Planung|Antwort)\b[^\n]*:)/gm, '| ');
+}
+
 export class ProjektAnsichten {
     /**
      * @param betrachter Nutzer-ID des Lesenden (null/fehlt = anonym) — nur fuer `vonDir` im Detail, nie ausgegeben.
@@ -353,13 +358,13 @@ export class ProjektAnsichten {
         if (k.art !== 'aufgabe' || !MIT_ERGEBNIS.has(k.status)) return text;
         const [gebaut] = await this.store.ereignisse(this.kopf.pid, { knotenNrs: [k.nr], art: 'gebaut', grenze: 1, mitText: true });
         const ergebnis = gebaut?.text;
-        return ergebnis ? `${text}${text ? '\n\n' : ''}Ergebnis:\n${ergebnis}` : text;
+        return ergebnis ? `${text}${text ? '\n\n' : ''}Ergebnis:\n${ohneUeberschrift(ergebnis)}` : text;
     }
 
     private async antworten(k: ProjektKnotenZeile): Promise<string[]> {
         const pid = this.kopf.pid;
         const zu = (e: ProjektEreignisZeile, was: string): string =>
-            `${was}${e.von.startsWith('worker:') ? ` (Worker${e.modell ? `, ${e.modell}` : ''})` : ''}:\n${e.text}`;
+            `${was}${e.von.startsWith('worker:') ? ` (Worker${e.modell ? `, ${e.modell}` : ''})` : ''}:\n${ohneUeberschrift(e.text ?? '')}`;
         const lies = (knotenNrs: number[], art: string, grenze: number): Promise<ProjektEreignisZeile[]> =>
             this.store.ereignisse(pid, { knotenNrs, art, grenze, mitText: true });
         if (k.art === 'frage') return (await lies([k.nr], 'beantwortet', 1)).filter((e) => e.text).map((e) => zu(e, 'Antwort'));

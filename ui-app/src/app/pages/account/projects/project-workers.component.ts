@@ -151,7 +151,9 @@ export class ProjectWorkersComponent {
   }
 
   needsText(t: IWorkerListe['ohneWorker'][number]): string {
-    return [this.levelText(t.stufe ?? 1), ...ABILITIES.filter((a) => t.braucht.includes(a.value)).map((a) => a.label.toLowerCase())].join(', ');
+    if (t.recherche) return 'research; the research worker has not called for 24 hours';
+    const needs = [this.levelText(t.stufe ?? 1), ...ABILITIES.filter((a) => t.braucht.includes(a.value)).map((a) => a.label.toLowerCase())].join(', ');
+    return t.still ? `needs ${needs}; the workers for it have not called for 24 hours` : `needs ${needs}`;
   }
 
   private levelText(level: number): string {

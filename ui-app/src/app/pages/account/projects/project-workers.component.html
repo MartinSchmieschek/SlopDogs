@@ -1,5 +1,5 @@
 <h4 class="sd-label">Workers</h4>
-<p class="sd-small sd-muted">A worker is an AI program on any computer: Claude Code, OpenCode or anything else that speaks MCP, with any model. It fetches work from this project and hands in results. It can never approve or accept, and its key opens nothing but this project. It stays until you remove it. Work goes to whoever is able to do it: by model level, abilities and role.</p>
+<p class="sd-small sd-muted">A worker is an AI program on any computer: Claude Code, OpenCode or anything else that speaks MCP, with any model. It fetches work from this project and hands in results. It can never approve or accept, and its key opens nothing but this project. It stays until you remove it. Work goes to whoever is able to do it: by model level, abilities and role. A worker that has not called for 24 hours is not counted on: what only it could do then waits for you.</p>
 @if (error()) { <p class="sd-small dead" role="alert">{{ error() }}</p> }
 
 @if (key(); as k) {
@@ -21,8 +21,8 @@
 
 @if (list().length && stuck().length) {
   <div class="sd-small dead" role="status">
-    <strong>No worker here can build these approved tasks:</strong>
-    @for (t of stuck(); track t.knoten) { <div>K{{ t.knoten }} {{ t.titel }} (needs {{ needsText(t) }})</div> }
+    <strong>Nobody here can take these right now:</strong>
+    @for (t of stuck(); track t.knoten) { <div>K{{ t.knoten }} {{ t.titel }} ({{ needsText(t) }})</div> }
   </div>
 }
 

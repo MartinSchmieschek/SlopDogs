@@ -15,7 +15,7 @@ export interface IWorker extends IWorkerEingabe {
 /** The workers, approved tasks none of them can build, and model names to pick from with their usual level. */
 export interface IWorkerListe {
   worker: IWorker[];
-  ohneWorker: { knoten: number; titel: string; stufe: number | null; braucht: WorkerKann[] }[];
+  ohneWorker: { knoten: number; titel: string; stufe: number | null; braucht: WorkerKann[]; still: boolean; recherche: boolean }[];
   modelle: { name: string; stufe: number }[];
 }
 

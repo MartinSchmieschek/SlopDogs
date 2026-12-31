@@ -129,6 +129,10 @@ export interface WorkerUebersicht {
         readonly titel: string;
         readonly stufe: number | null;
         readonly braucht: readonly string[];
+        /** Es gibt passende Worker, aber keiner hat sich in den letzten 24 h gemeldet. */
+        readonly still: boolean;
+        /** Eine Frage an die Recherche, keine Aufgabe. */
+        readonly recherche: boolean;
     }[];
 }
 
@@ -182,6 +186,7 @@ export class ProjektWorkerDienst {
     async liste(nutzerId: string, pid: string): Promise<WorkerErgebnis<WorkerUebersicht>> {
         const kopf = await this.eigenes(nutzerId, pid);
         if (!kopf) return nichtGefunden();
+        const jetzt = this.uhr();
         const [worker, stuecke] = await Promise.all([this.store.workerVon(pid), this.store.stueckeVon(pid)]);
         const frei =
             worker.length > 0 ? (await this.store.schlank(pid)).filter((k) => k.art === 'aufgabe' && k.status === 'freigegeben') : [];
@@ -194,8 +199,20 @@ export class ProjektWorkerDienst {
                   )
                 : [];
         const ohneWorker = knoten
-            .filter((k) => !worker.some((w) => reichtZumBauen(w, k)))
-            .map((k) => ({ knoten: k.nr, titel: k.titel, stufe: k.stufe, braucht: faehigkeiten(k) }));
+            .map((k) => ({ k, passende: worker.filter((w) => reichtZumBauen(w, k)) }))
+            .filter(({ passende }) => !passende.some((w) => frisch(w, jetzt)))
+            .map(({ k, passende }) => ({
+                knoten: k.nr,
+                titel: k.titel,
+                stufe: k.stufe,
+                braucht: faehigkeiten(k),
+                still: passende.length > 0,
+                recherche: false,
+            }));
+        // Ohne Rechercheur gehen die Fragen von selbst an den Menschen; hier fehlt nur einer, der sich meldet.
+        if (worker.length > 0 && !worker.some((w) => w.rollen.includes('recherchieren') && frisch(w, jetzt)))
+            for (const f of await this.store.lesend(kopf).forschungsfragen())
+                ohneWorker.push({ knoten: f.nr, titel: f.titel, stufe: null, braucht: [], still: true, recherche: true });
         return { ok: true, daten: { worker: worker.map((w) => ProjektWorkerDienst.sicht(w, stuecke)), ohneWorker } };
     }
 
@@ -302,7 +319,8 @@ export class ProjektWorkerDienst {
             // Vor dem Nachsehen anstellen: was dazwischen geschieht, weckt schon.
             const wecker = this.stelleAn(wer.worker);
             try {
-                const hole = (): Promise<WorkerErgebnis<WorkerAuftrag | null>> => this.hole(wer, wunsch?.knoten);
+                const hole = (): Promise<WorkerErgebnis<WorkerAuftrag | null>> =>
+                    gewartet && wunsch?.signal?.aborted ? Promise.resolve({ ok: true, daten: null }) : this.hole(wer, wunsch?.knoten);
                 const r = await (gewartet ? this.derReiheNach(hole) : hole());
                 const rest = ende - Date.now();
                 if (!r.ok || r.daten || rest <= 0 || !wecker || wunsch?.signal?.aborted) return r;
@@ -753,7 +771,7 @@ export class ProjektWorkerDienst {
         const zweiter = verlauf.slice(0, Math.max(0, bau)).some((x) => x.art === 'begutachtet' && x.kurz.startsWith(EINWAND));
         const bauer = new Set(seitFreigabe(verlauf).flatMap((x) => (x.art === 'gebaut' || x.art === 'gescheitert' ? [x.von] : [])));
         const stufe =
-            wort === EINWAND && zweiter && k.freigabeVer === k.ver
+            wort === EINWAND && zweiter && k.freigabeVer === k.ver && !(await ProjektWorkerDienst.neuGefragt(k.nr, leser))
                 ? ProjektWorkerDienst.stufeUeber(bauer, k, await leser.alleWorker(), this.uhr())
                 : null;
         return {
