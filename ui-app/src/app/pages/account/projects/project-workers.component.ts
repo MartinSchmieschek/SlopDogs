@@ -140,7 +140,9 @@ export class ProjectWorkersComponent {
   }
 
   copy(program: string, text: string): void {
-    navigator.clipboard?.writeText(text).then(() => this.copied.set(program), () => this.copied.set(''));
+    // Without https (a server in the home network) browsers have no clipboard: say so instead of doing nothing.
+    const done = navigator.clipboard?.writeText(text) ?? Promise.reject(new Error('no clipboard'));
+    done.then(() => this.copied.set(program), () => this.error.set('The browser does not allow copying here. Select the text and copy it by hand.'));
   }
 
   profileText(w: IWorker): string {
