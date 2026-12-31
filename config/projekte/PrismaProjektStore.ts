@@ -21,6 +21,7 @@ import {
     MAX_BINDUNGEN_JE_PROJEKT,
     MAX_KNOTEN_JE_PROJEKT,
     MAX_LAUSCHER_JE_PROJEKT,
+    PROJEKT_FAEHIGKEITEN,
     PROJEKT_WORKER_ROLLEN,
     type IProjektStore,
     type ProjektAbbruch,
@@ -76,6 +77,8 @@ const KNOTEN_OHNE_TEXT = {
     freigabeVon: true,
     nimmtVon: true,
     nimmtSeit: true,
+    stufe: true,
+    braucht: true,
     vonArt: true,
     von: true,
     angelegtAm: true,
@@ -95,6 +98,7 @@ const EREIGNIS_OHNE_TEXT = {
     knotenVer: true,
     kurz: true,
     versionen: true,
+    modell: true,
     wartetAuf: true,
 } as const;
 
@@ -119,8 +123,9 @@ type KnotenRoh = Omit<ProjektKnotenZeile, 'text' | 'nimmtSeit' | 'angelegtAm' | 
     angelegtAm: bigint;
     geaendertAm: bigint;
 };
-type WorkerRoh = Omit<ProjektWorkerZeile, 'rollen' | 'gesehenAm' | 'angelegtAm'> & {
+type WorkerRoh = Omit<ProjektWorkerZeile, 'rollen' | 'kann' | 'gesehenAm' | 'angelegtAm'> & {
     rollen: string;
+    kann: string;
     schluesselHash: string;
     gesehenAm: bigint | null;
     angelegtAm: bigint;
@@ -593,7 +598,7 @@ export class PrismaProjektStore implements IProjektStore {
             if (!(await PrismaProjektStore.sperreKopf(tx, neu.pid, jetzt))) return 'nicht_gefunden';
             if ((await tx.projektWorker.count({ where: { pid: neu.pid } })) >= hoechstens) return 'zu_viele';
             await tx.projektWorker.create({
-                data: { ...neu, rollen: JSON.stringify(neu.rollen), angelegtAm: BigInt(jetzt) },
+                data: { ...neu, rollen: JSON.stringify(neu.rollen), kann: neu.kann.join(','), angelegtAm: BigInt(jetzt) },
             });
             await PrismaProjektStore.kopfEreignis(tx, neu.pid, ereignis, jetzt);
             return 'angelegt';
@@ -613,6 +618,10 @@ export class PrismaProjektStore implements IProjektStore {
                     ...(felder.name !== undefined ? { name: felder.name } : {}),
                     ...(felder.rollen !== undefined ? { rollen: JSON.stringify(felder.rollen) } : {}),
                     ...(felder.einweisung !== undefined ? { einweisung: felder.einweisung } : {}),
+                    ...(felder.modell !== undefined ? { modell: felder.modell } : {}),
+                    ...(felder.stufe !== undefined ? { stufe: felder.stufe } : {}),
+                    ...(felder.kann !== undefined ? { kann: felder.kann.join(',') } : {}),
+                    ...(felder.gleichzeitig !== undefined ? { gleichzeitig: felder.gleichzeitig } : {}),
                     ...(felder.schluesselHash !== undefined ? { schluesselHash: felder.schluesselHash } : {}),
                 },
             }),
@@ -702,6 +711,31 @@ export class PrismaProjektStore implements IProjektStore {
                         orderBy: [{ geaendertAm: 'asc' }, { nr: 'asc' }],
                     })
                 ).map(PrismaProjektStore.knotenZeile),
+            forschungsfragen: async () =>
+                (
+                    await tx.projektKnoten.findMany({
+                        where: { pid, art: 'frage', status: 'offen', wartetAuf: 'worker' },
+                        select: KNOTEN_OHNE_TEXT,
+                        orderBy: [{ geaendertAm: 'asc' }, { nr: 'asc' }],
+                    })
+                ).map(PrismaProjektStore.knotenZeile),
+            alleWorker: async () => (await tx.projektWorker.findMany({ where: { pid } })).map(PrismaProjektStore.workerZeile),
+            ereignisseJe: async (knotenNrs, arten) => {
+                const je = new Map<number, ProjektEreignisZeile[]>();
+                for (const nrs of PrismaProjektStore.stuecke([...new Set(knotenNrs)])) {
+                    const zeilen = await tx.projektEreignis.findMany({
+                        where: { pid, knotenNr: { in: nrs }, art: { in: [...arten] } },
+                        select: EREIGNIS_OHNE_TEXT,
+                        orderBy: { nr: 'desc' },
+                    });
+                    for (const z of zeilen) {
+                        const liste = je.get(z.knotenNr) ?? [];
+                        liste.push(PrismaProjektStore.ereignisZeile(z));
+                        je.set(z.knotenNr, liste);
+                    }
+                }
+                return je;
+            },
             stuecke: async () => (await tx.projektWorkerStueck.findMany({ where: { pid } })).map(PrismaProjektStore.stueckZeile),
             worker: async (wid, schluesselHash) => {
                 const w = await tx.projektWorker.findFirst({ where: { pid, wid, ...(schluesselHash ? { schluesselHash } : {}) } });
@@ -757,6 +791,8 @@ export class PrismaProjektStore implements IProjektStore {
         if (f.freigabeVer !== undefined) daten.freigabeVer = f.freigabeVer;
         if (f.freigabeVon !== undefined) daten.freigabeVon = f.freigabeVon;
         if (f.nimmtVon !== undefined) daten.nimmtVon = f.nimmtVon;
+        if (f.stufe !== undefined) daten.stufe = f.stufe;
+        if (f.braucht !== undefined) daten.braucht = f.braucht;
         if (f.nimmtSeit !== undefined) daten.nimmtSeit = f.nimmtSeit === null ? null : BigInt(f.nimmtSeit);
         return daten;
     }
@@ -811,6 +847,7 @@ export class PrismaProjektStore implements IProjektStore {
             kurz: e.kurz,
             text: e.text ?? null,
             versionen: e.versionen ?? null,
+            modell: e.modell ?? null,
             wartetAuf: e.wartetAuf ?? '',
         };
     }
@@ -849,6 +886,10 @@ export class PrismaProjektStore implements IProjektStore {
             name: z.name,
             rollen: PrismaProjektStore.rollen(z.rollen),
             einweisung: z.einweisung,
+            modell: z.modell,
+            stufe: z.stufe,
+            kann: PROJEKT_FAEHIGKEITEN.filter((f) => z.kann.split(',').includes(f)),
+            gleichzeitig: z.gleichzeitig,
             angelegtVon: z.angelegtVon,
             gesehenAm: z.gesehenAm === null ? null : Number(z.gesehenAm),
             angelegtAm: Number(z.angelegtAm),

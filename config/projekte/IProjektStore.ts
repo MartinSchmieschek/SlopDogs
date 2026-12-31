@@ -28,29 +28,43 @@ export const MAX_KNOTEN_JE_PROJEKT = 2000;
 export const KNOTEN_RESERVE_PFLICHT = 50;
 
 /** Rollen eines Workers: was er im Projekt tun darf. */
-export type ProjektWorkerRolle = 'planen' | 'bauen' | 'pruefen';
+export type ProjektWorkerRolle = 'recherchieren' | 'planen' | 'bauen' | 'pruefen';
 
-export const PROJEKT_WORKER_ROLLEN: readonly ProjektWorkerRolle[] = ['planen', 'bauen', 'pruefen'];
+export const PROJEKT_WORKER_ROLLEN: readonly ProjektWorkerRolle[] = ['recherchieren', 'planen', 'bauen', 'pruefen'];
 
-/** Ein eingetragener Worker, ohne den Hash seines Schluessels. */
-export interface ProjektWorkerZeile {
-    readonly wid: string;
-    readonly pid: string;
+/** Was ein Worker ausser Lesen und Schreiben kann. */
+export type ProjektFaehigkeit = 'web' | 'code' | 'bilder';
+
+export const PROJEKT_FAEHIGKEITEN: readonly ProjektFaehigkeit[] = ['web', 'code', 'bilder'];
+
+/** 1 leicht, 2 mittel, 3 stark. */
+export const PROJEKT_STUFEN: readonly number[] = [1, 2, 3];
+
+/** Was der Besitzer ueber einen Worker eintraegt. */
+export interface ProjektWorkerProfil {
     readonly name: string;
     readonly rollen: readonly ProjektWorkerRolle[];
     readonly einweisung: string;
+    readonly modell: string;
+    readonly stufe: number;
+    readonly kann: readonly ProjektFaehigkeit[];
+    /** So viele Stuecke darf er zugleich halten. */
+    readonly gleichzeitig: number;
+}
+
+/** Ein eingetragener Worker, ohne den Hash seines Schluessels. */
+export interface ProjektWorkerZeile extends ProjektWorkerProfil {
+    readonly wid: string;
+    readonly pid: string;
     readonly angelegtVon: string;
     /** Letzter Aufruf (ms); null = noch nie verbunden. */
     readonly gesehenAm: number | null;
     readonly angelegtAm: number;
 }
 
-export interface ProjektWorkerNeu {
+export interface ProjektWorkerNeu extends ProjektWorkerProfil {
     readonly wid: string;
     readonly pid: string;
-    readonly name: string;
-    readonly rollen: readonly ProjektWorkerRolle[];
-    readonly einweisung: string;
     readonly angelegtVon: string;
     readonly schluesselHash: string;
 }
@@ -112,6 +126,10 @@ export interface ProjektKnotenZeile {
     readonly freigabeVon: string | null;
     readonly nimmtVon: string | null;
     readonly nimmtSeit: number | null;
+    /** Mindeststufe des Workers; null = jeder. */
+    readonly stufe: number | null;
+    /** Noetige Faehigkeiten, mit Komma; null = keine. */
+    readonly braucht: string | null;
     readonly vonArt: string;
     readonly von: string;
     readonly angelegtAm: number;
@@ -138,6 +156,8 @@ export interface ProjektEreignisZeile {
     readonly text?: string | null;
     /** Nur 'gebaut': JSON [{lineageId, versionId}]. */
     readonly versionen: string | null;
+    /** Nur Worker: mit welchem Modell. */
+    readonly modell: string | null;
     /** wartetAuf des Knotens nach dem Ereignis. */
     readonly wartetAuf: string;
 }
@@ -204,6 +224,7 @@ export interface ProjektEreignisNeu {
     readonly kurz: string;
     readonly text?: string | null;
     readonly versionen?: string | null;
+    readonly modell?: string | null;
     readonly wartetAuf?: string;
 }
 
@@ -243,6 +264,8 @@ export type ProjektKnotenFelder = Partial<
         | 'freigabeVon'
         | 'nimmtVon'
         | 'nimmtSeit'
+        | 'stufe'
+        | 'braucht'
         | 'geaendertAm'
     >
 >;
@@ -305,6 +328,12 @@ export interface ProjektTxLeser {
     vorfahren(nr: number): Promise<ProjektKnotenZeile[]>;
     /** Aufgaben in einem dieser Status, ohne Langtext, am laengsten unveraendert zuerst. */
     aufgabenIn(status: readonly string[]): Promise<ProjektKnotenZeile[]>;
+    /** Offene Fragen, die ein Worker recherchieren soll, ohne Langtext, am laengsten unveraendert zuerst. */
+    forschungsfragen(): Promise<ProjektKnotenZeile[]>;
+    /** Alle Worker dieses Projekts. */
+    alleWorker(): Promise<ProjektWorkerZeile[]>;
+    /** Die Ereignisse dieser Arten je Knoten, ohne Langtext, neueste zuerst: eine Abfrage fuer viele Knoten. */
+    ereignisseJe(knotenNrs: readonly number[], arten: readonly string[]): Promise<Map<number, ProjektEreignisZeile[]>>;
     /** Die Stuecke der Worker dieses Projekts. */
     stuecke(): Promise<ProjektStueckZeile[]>;
     /** Der Worker, wie er unter der Kopfsperre steht; null = entfernt, oder `schluesselHash` gilt nicht mehr. */
@@ -411,12 +440,7 @@ export interface IProjektStore {
     workerAendern(
         pid: string,
         wid: string,
-        felder: {
-            readonly name?: string;
-            readonly rollen?: readonly ProjektWorkerRolle[];
-            readonly einweisung?: string;
-            readonly schluesselHash?: string;
-        },
+        felder: Partial<ProjektWorkerProfil> & { readonly schluesselHash?: string },
         ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
     ): Promise<boolean>;
     /** Eintrag loeschen; seine Stuecke gibt vorher der Dienst frei. false = es gab ihn nicht. */

@@ -8,8 +8,13 @@
 // - Der Schluessel ist KEINE Anmeldung des Besitzers: er wird nur hier geprueft und kennt nur das Projekt seiner Zeile und die
 //   Aufrufe unten. Freigeben, abnehmen, zurueckweisen, binden und einstellen gibt es fuer Worker nicht.
 // - Ein Worker handelt als `worker:<wid>`. Damit sind zwei Worker eines Besitzers verschiedene Halter (ProjektUebergaenge).
-// - Rollen: planen (Aufgabe in pruefung: bereit oder Fragen), bauen (freigegeben → in_arbeit → abnahme), pruefen (abnahme:
+// - Rollen: recherchieren (Frage, die ein Planer an die Recherche gab: Antwort oder weiter an den Menschen), planen (Aufgabe in
+//   pruefung: bereit, mit Mindeststufe und Faehigkeiten, oder Fragen), bauen (freigegeben → in_arbeit → abnahme), pruefen (abnahme:
 //   Befund zum Ergebnis, nie zum eigenen; der Status bleibt, abnehmen tut der Mensch).
+// - Verteilt wird nach dem, was der Besitzer eingetragen hat: Stufe und Faehigkeiten des Workers muessen fuer die Aufgabe reichen,
+//   das Schwerste zuerst; pruefen soll ein anderes Modell als das, das gebaut hat (ausser es ist keins eingetragen).
+// - Scheitert ein Bau, versucht es ein anderer Worker. Nach zwei gescheiterten Versuchen oder zwei Einwaenden zum selben Bau
+//   steigt die Mindeststufe ueber die der bisherigen Bauer. Ist niemand mehr da, entscheidet der Mensch.
 // - Frist: ein Stueck gehoert dem Worker WORKER_FRIST_MS, laenger mit `verlaengern`. Danach gibt es der naechste Abruf eines Workers
 //   frei (kein Zeitgeber). Liefert jemand spaeter, zaehlt es nur, solange ihm das Stueck noch gehoert. Laeuft dieselbe
 //   freigegebene Aufgabe MAX_ABGELAUFEN-mal ab, geht sie als Frage an den Menschen.
@@ -18,15 +23,20 @@
 
 import { createHash, randomBytes, randomInt } from 'crypto';
 import {
+    PROJEKT_FAEHIGKEITEN,
+    PROJEKT_STUFEN,
     PROJEKT_WORKER_ROLLEN,
     type IProjektStore,
     type ProjektAbbruch,
     type ProjektAenderung,
+    type ProjektEreignisNeu,
     type ProjektEreignisZeile,
+    type ProjektFaehigkeit,
     type ProjektKnotenZeile,
     type ProjektKopfZeile,
     type ProjektStueckZeile,
     type ProjektTxLeser,
+    type ProjektWorkerProfil,
     type ProjektWorkerRolle,
     type ProjektWorkerZeile,
 } from '../../config/projekte/IProjektStore';
@@ -39,10 +49,24 @@ export const WORKER_FRIST_MS = 2 * 60 * 60_000;
 export const MAX_WORKER_JE_PROJEKT = 20;
 /** So oft darf dieselbe Freigabe ohne Ergebnis zurueckkommen (Frist oder zurueckgegeben), dann fragt der Server den Menschen. */
 export const MAX_ABGELAUFEN = 3;
+/** So viele gescheiterte Versuche, dann steigt die Mindeststufe. */
+export const MAX_GESCHEITERT = 2;
+/** So lange haelt `naechste` eine Anfrage hoechstens offen. */
+export const WARTEN_MAX_MS = 45_000;
+/** Auch ohne Meldung so oft nachsehen: Fristen laufen still ab. */
+const NACHSEHEN_MS = 15_000;
 /** So viele Befunde anderer Worker je gebautem Stand. */
 export const BEFUNDE_JE_STAND = 2;
 
+/** So steht ein Worker als Halter und an Ereignissen. */
+const HALTER_ANFANG = 'worker:';
+/** Umbrueche und Zeichen, die die Schreibrichtung drehen: in Zeilen nie. */
+const STEUERZEICHEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
+/** So viele Abrufe warten je Projekt hoechstens zugleich; jede Aenderung laesst sie alle nachsehen. */
+const WARTENDE_JE_PROJEKT = 40;
 const GRENZE_NAME = 40;
+const GRENZE_MODELL = 60;
+const MAX_GLEICHZEITIG = 10;
 const GRENZE_EINWEISUNG = 4000;
 const GRENZE_BEFUND = 20000;
 const GRENZE_KURZ = 280;
@@ -57,23 +81,46 @@ const PROJEKT_VOLL = 'The project is full, nothing new fits in. Give the piece b
 const ABGELAUFEN = 'Deadline passed';
 const ZURUECK = 'Given back';
 /** Woraus eine Rolle schoepft. */
-const STATUS_JE_ROLLE: Readonly<Record<ProjektWorkerRolle, string>> = { planen: 'pruefung', bauen: 'freigegeben', pruefen: 'abnahme' };
-/** Erst Fertiges pruefen, dann klaeren, dann Neues bauen. */
-const REIHENFOLGE: readonly ProjektWorkerRolle[] = ['pruefen', 'planen', 'bauen'];
+const STATUS_JE_ROLLE: Readonly<Record<ProjektWorkerRolle, string>> = {
+    recherchieren: 'offen',
+    planen: 'pruefung',
+    bauen: 'freigegeben',
+    pruefen: 'abnahme',
+};
+/** Erst Fertiges pruefen, dann klaeren (Fakten vor dem Plan), dann Neues bauen. */
+const REIHENFOLGE: readonly ProjektWorkerRolle[] = ['pruefen', 'recherchieren', 'planen', 'bauen'];
+const STUFENNAME: Readonly<Record<number, string>> = { 1: 'light', 2: 'medium', 3: 'strong' };
+const EINWAND = 'Objection';
+/** Was seit der letzten Freigabe zaehlt, um einen Bauer auszuwaehlen. */
+const BAU_ARTEN = ['freigegeben', 'gescheitert', 'gebaut', 'begutachtet'];
 
 export type WorkerFehler = 'keine_rechte' | 'nicht_gefunden' | 'ungueltig' | 'zu_viele' | 'schluessel_ungueltig' | 'konflikt';
 export type WorkerErgebnis<T> =
     { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: WorkerFehler; readonly text: string };
 
 /** Ein Worker, wie ihn der Besitzer sieht. */
-export interface WorkerSicht {
+export interface WorkerSicht extends ProjektWorkerProfil {
     readonly wid: string;
-    readonly name: string;
-    readonly rollen: readonly ProjektWorkerRolle[];
-    readonly einweisung: string;
     /** null = noch nie verbunden. */
     readonly gesehenAm: number | null;
-    readonly stueck: { readonly knoten: number; readonly zweck: ProjektWorkerRolle; readonly bis: number } | null;
+    readonly stuecke: readonly WorkerStueck[];
+}
+
+export interface WorkerStueck {
+    readonly knoten: number;
+    readonly zweck: ProjektWorkerRolle;
+    readonly bis: number;
+}
+
+/** Was der Besitzer sieht: seine Worker und die Aufgaben, fuer die keiner von ihnen reicht. */
+export interface WorkerUebersicht {
+    readonly worker: readonly WorkerSicht[];
+    readonly ohneWorker: readonly {
+        readonly knoten: number;
+        readonly titel: string;
+        readonly stufe: number | null;
+        readonly braucht: readonly string[];
+    }[];
 }
 
 /** Ein Stueck Arbeit mit allem, was der Worker dazu wissen muss. */
@@ -87,14 +134,30 @@ export interface WorkerAuftrag {
     /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
     readonly weg: readonly { readonly nr: number; readonly titel: string; readonly kurz: string }[];
     readonly text: string;
-    readonly fragen: readonly { readonly nr: number; readonly frage: string; readonly antwort: string | null }[];
+    readonly fragen: readonly {
+        readonly nr: number;
+        readonly frage: string;
+        readonly antwort: string | null;
+        readonly von?: 'mensch' | 'recherche';
+    }[];
     /** Was andere an dieser Aufgabe schon geliefert haben, aeltestes zuerst. */
-    readonly vorher: readonly { readonly art: string; readonly text: string }[];
+    readonly vorher: readonly { readonly art: string; readonly text: string; readonly modell?: string }[];
+    /** Nur planen: was die Worker des Projekts koennen, und ob jemand recherchiert. */
+    readonly team?: {
+        readonly bauer: readonly { readonly stufe: number; readonly kann: readonly string[] }[];
+        readonly recherche: boolean;
+    };
 }
 
+/** Wer einen Uebergang ausfuehrt; ein eben entfernter Worker hat kein Modell mehr. */
+type Handelnder = { readonly wid: string; readonly modell: string | null };
+type Wer = { readonly worker: ProjektWorkerZeile; readonly kopf: ProjektKopfZeile; readonly schluesselHash: string };
 type Plan<T> = ProjektAenderung<T> | ProjektAbbruch;
 
 export class ProjektWorkerDienst {
+    /** Wartende Abrufe je Projekt: jede Aenderung weckt sie. */
+    private readonly wartende = new Map<string, Map<() => void, string>>();
+
     constructor(
         private readonly store: IProjektStore,
         private readonly uhr: () => number = () => Date.now(),
@@ -104,11 +167,29 @@ export class ProjektWorkerDienst {
 
     // ================================================================== Verwaltung (nur der Projekt-Besitzer)
 
-    async liste(nutzerId: string, pid: string): Promise<WorkerErgebnis<readonly WorkerSicht[]>> {
+    async liste(nutzerId: string, pid: string): Promise<WorkerErgebnis<WorkerUebersicht>> {
         const kopf = await this.eigenes(nutzerId, pid);
         if (!kopf) return nichtGefunden();
         const [worker, stuecke] = await Promise.all([this.store.workerVon(pid), this.store.stueckeVon(pid)]);
-        return { ok: true, daten: worker.map((w) => ProjektWorkerDienst.sicht(w, stuecke)) };
+        const frei =
+            worker.length > 0 ? (await this.store.schlank(pid)).filter((k) => k.art === 'aufgabe' && k.status === 'freigegeben') : [];
+        const knoten =
+            frei.length > 0
+                ? await this.store.knoten(
+                      pid,
+                      frei.map((k) => k.nr),
+                      false,
+                  )
+                : [];
+        const ohneWorker = knoten
+            .filter((k) => !worker.some((w) => reichtZumBauen(w, k)))
+            .map((k) => ({ knoten: k.nr, titel: k.titel, stufe: k.stufe, braucht: faehigkeiten(k) }));
+        return { ok: true, daten: { worker: worker.map((w) => ProjektWorkerDienst.sicht(w, stuecke)), ohneWorker } };
+    }
+
+    /** Am Projekt hat sich etwas geaendert (auch durch einen Menschen): wartende Abrufe sehen noch einmal nach. */
+    geaendert(pid: string): void {
+        for (const wecke of [...(this.wartende.get(pid)?.keys() ?? [])]) wecke();
     }
 
     /** Eintragen; der Schluessel steht nur in dieser Antwort. */
@@ -123,14 +204,13 @@ export class ProjektWorkerDienst {
             {
                 wid,
                 pid,
-                name: felder.name!,
-                rollen: felder.rollen!,
+                ...(felder as Omit<ProjektWorkerProfil, 'einweisung'>),
                 einweisung: felder.einweisung ?? '',
                 angelegtVon: nutzerId,
                 schluesselHash: hash(schluessel),
             },
             MAX_WORKER_JE_PROJEKT,
-            ereignis(nutzerId, `Worker added: ${felder.name} (${felder.rollen!.join(', ')})`),
+            ereignis(nutzerId, `Worker added: ${felder.name} (${felder.modell})`),
         );
         if (angelegt === 'nicht_gefunden') return nichtGefunden();
         if (angelegt === 'zu_viele') return nein('zu_viele', `A project can have at most ${MAX_WORKER_JE_PROJEKT} workers.`);
@@ -145,6 +225,7 @@ export class ProjektWorkerDienst {
         const geaendert = await this.store.workerAendern(pid, wid, felder, ereignis(nutzerId, 'Worker changed'));
         if (!geaendert) return nichtGefunden();
         if (felder.rollen) await this.gibFrei(pid);
+        if (felder.rollen) await this.forschungOhneWorker(pid);
         this.melde(pid);
         return { ok: true, daten: { geaendert: true } };
     }
@@ -164,6 +245,7 @@ export class ProjektWorkerDienst {
         if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
         if (!(await this.store.workerEntfernen(pid, wid, ereignis(nutzerId, 'Worker removed')))) return nichtGefunden();
         await this.gibFrei(pid);
+        await this.forschungOhneWorker(pid);
         this.melde(pid);
         return { ok: true, daten: { entfernt: true } };
     }
@@ -171,20 +253,75 @@ export class ProjektWorkerDienst {
     // ================================================================== Worker
 
     /**
-     * Das naechste Stueck: zuerst das eigene angefangene (nach einem Abbruch), sonst das laengste wartende der eigenen Rollen.
-     * null = gerade nichts da.
+     * Das naechste Stueck: das schwerste, am laengsten wartende der eigenen Rollen; null = gerade nichts da (oder die Haende sind
+     * voll). Wer nur eins halten darf, bekommt sein angefangenes wieder; mit `knoten` gibt es ein gehaltenes noch einmal.
+     * Mit `warten` (ms) bleibt die Anfrage offen, bis etwas da ist.
      */
-    async naechste(schluessel: unknown): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
+    async naechste(
+        schluessel: unknown,
+        wunsch?: { readonly knoten?: unknown; readonly warten?: unknown; readonly signal?: AbortSignal },
+    ): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
+        const warten = typeof wunsch?.warten === 'number' ? Math.min(Math.max(0, wunsch.warten), WARTEN_MAX_MS) : 0;
+        const ende = Date.now() + warten;
+        for (;;) {
+            const wer = await this.wer(schluessel);
+            if (!wer) return schluesselUngueltig();
+            // Vor dem Nachsehen anstellen: was dazwischen geschieht, weckt schon.
+            const wecker = this.stelleAn(wer.worker);
+            try {
+                const r = await this.hole(wer, wunsch?.knoten);
+                const rest = ende - Date.now();
+                if (!r.ok || r.daten || rest <= 0 || !wecker || wunsch?.signal?.aborted) return r;
+                if ((await this.gehalten(wer.worker)).length >= wer.worker.gleichzeitig) return r;
+                await wecker.warte(Math.min(rest, NACHSEHEN_MS), wunsch?.signal);
+            } finally {
+                wecker?.weg();
+            }
+        }
+    }
+
+    /** Was der Worker gerade in der Hand hat. */
+    async haelt(schluessel: unknown): Promise<WorkerErgebnis<readonly WorkerStueck[]>> {
         const wer = await this.wer(schluessel);
-        if (!wer) return schluesselUngueltig();
+        return wer ? { ok: true, daten: await this.gehalten(wer.worker) } : schluesselUngueltig();
+    }
+
+    private async gehalten(w: ProjektWorkerZeile): Promise<WorkerStueck[]> {
+        return ProjektWorkerDienst.sicht(w, await this.store.stueckeVon(w.pid)).stuecke.filter((s) => s.bis > this.uhr());
+    }
+
+    /** Ein Platz unter den Wartenden; null, wenn der Worker schon so viele hat, wie er Stuecke halten darf. */
+    private stelleAn(w: ProjektWorkerZeile): { warte(ms: number, signal?: AbortSignal): Promise<void>; weg(): void } | null {
+        const alle = this.wartende.get(w.pid) ?? new Map<() => void, string>();
+        if (alle.size >= WARTENDE_JE_PROJEKT || [...alle.values()].filter((wid) => wid === w.wid).length >= w.gleichzeitig) return null;
+        let wecke!: () => void;
+        const geweckt = new Promise<void>((los) => (wecke = los));
+        alle.set(wecke, w.wid);
+        this.wartende.set(w.pid, alle);
+        return {
+            warte: async (ms, signal) => {
+                const uhr = setTimeout(wecke, ms);
+                signal?.addEventListener('abort', wecke, { once: true });
+                await geweckt;
+                clearTimeout(uhr);
+                signal?.removeEventListener('abort', wecke);
+            },
+            weg: () => {
+                alle.delete(wecke);
+                if (alle.size === 0 && this.wartende.get(w.pid) === alle) this.wartende.delete(w.pid);
+            },
+        };
+    }
+
+    private async hole(wer: Wer, knoten: unknown): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
         const { worker, kopf, schluesselHash } = wer;
         await this.gibFrei(worker.pid);
         const r = await this.store.aendere<ProjektStueckZeile | null>(worker.pid, async (leser) => {
             const ich = await leser.worker(worker.wid, schluesselHash);
             if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
-            return this.nimm(ich, leser);
+            return this.nimm(ich, leser, knoten);
         });
-        if (!r.ok) return 'grund' in r && r.grund === 'worker' ? schluesselUngueltig() : konflikt(r.fehler);
+        if (!r.ok) return 'grund' in r && r.grund === 'worker' ? schluesselUngueltig() : konflikt(('grund' in r && r.grund) || r.fehler);
         if (!r.wert) return { ok: true, daten: null };
         this.melde(worker.pid);
         return { ok: true, daten: await this.auftrag(kopf, worker, r.wert) };
@@ -209,8 +346,9 @@ export class ProjektWorkerDienst {
         return this.amStueck(schluessel, typeof knoten === 'number' ? knoten : undefined, async (stueck, leser, worker) => {
             const wert = { zurueckgegeben: stueck.nr };
             const stuecke = { loese: [stueck] };
+            if (stueck.zweck === 'recherchieren') return { ...(await this.forschungOhneErgebnis(stueck, ZURUECK, leser)), wert, stuecke };
             if (stueck.zweck !== 'bauen') return { wert, stuecke };
-            const plan = await this.ohneErgebnis(worker.wid, stueck, ZURUECK, leser, fragen);
+            const plan = await this.ohneErgebnis(worker, stueck, ZURUECK, leser, fragen);
             return 'abbruch' in plan ? plan : { ...plan, wert, stuecke };
         });
     }
@@ -221,7 +359,15 @@ export class ProjektWorkerDienst {
         return this.amStueck(schluessel, e.knoten ?? 0, async (stueck, leser, worker) => {
             const stuecke = { loese: [stueck] };
             if (stueck.zweck === 'pruefen') return this.befund(stueck, e, leser, worker);
+            if (stueck.zweck === 'recherchieren') return this.antwort(stueck, e, leser, worker);
             const fragen = Array.isArray(e.fragen) ? e.fragen : [];
+            const recherche = stueck.zweck === 'planen' && (await ProjektWorkerDienst.jemandForscht(leser));
+            if (!recherche && fragen.some((f) => objekt(f) && f.recherche === true))
+                return {
+                    abbruch: true,
+                    fehler: 'konflikt',
+                    grund: 'research is only possible while planning, with a research worker in the project',
+                };
             if (fragen.some((f) => objekt(f) && typeof f.text === 'string' && f.text.length > GRENZE_FRAGE))
                 return { abbruch: true, fehler: 'konflikt', grund: `a question can have at most ${GRENZE_FRAGE} characters` };
             const offen = fragen.length > 0 ? (await leser.offeneKindFragen(stueck.nr)).length : 0;
@@ -231,8 +377,12 @@ export class ProjektWorkerDienst {
                     fehler: 'konflikt',
                     grund: `${offen} questions on this task are still open, at most ${MAX_OFFENE_FRAGEN} can be. Ask fewer`,
                 };
+            if (stueck.zweck === 'bauen' && e.ergebnis === 'gescheitert') {
+                const weiter = await this.gescheitert(stueck, e, leser, worker);
+                if (weiter) return weiter;
+            }
             const plan = await this.uebergang(
-                worker.wid,
+                worker,
                 {
                     op: stueck.zweck === 'planen' ? 'pruefen' : 'fertig',
                     knoten: stueck.nr,
@@ -240,8 +390,10 @@ export class ProjektWorkerDienst {
                     ergebnis: e.ergebnis,
                     befund: e.befund,
                     fragen: e.fragen,
+                    ...(stueck.zweck === 'planen' && e.ergebnis === 'bereit' ? { stufe: e.stufe, braucht: e.braucht } : {}),
                 },
                 leser,
+                recherche,
             );
             if ('abbruch' in plan) return plan;
             return { ...plan, wert: { knoten: stueck.nr, status: plan.wert.status }, stuecke };
@@ -261,7 +413,7 @@ export class ProjektWorkerDienst {
 
     // ------------------------------------------------------------------ Stueck nehmen
 
-    private async nimm(ich: ProjektWorkerZeile, leser: ProjektTxLeser): Promise<Plan<ProjektStueckZeile | null>> {
+    private async nimm(ich: ProjektWorkerZeile, leser: ProjektTxLeser, knoten: unknown): Promise<Plan<ProjektStueckZeile | null>> {
         const jetzt = this.uhr();
         const stuecke = await leser.stuecke();
         const setze = (nr: number, zweck: ProjektWorkerRolle, ver: number, seit = jetzt): ProjektStueckZeile => ({
@@ -274,45 +426,234 @@ export class ProjektWorkerDienst {
             bis: jetzt + WORKER_FRIST_MS,
         });
 
-        const meins = stuecke.find((s) => s.wid === ich.wid);
-        if (meins) {
-            const [k] = await leser.knoten([meins.nr]);
-            if (k && ich.rollen.includes(meins.zweck) && (await ProjektWorkerDienst.gilt(meins, k, leser))) {
-                const s = setze(meins.nr, meins.zweck, meins.ver, meins.seit);
-                return { wert: s, stuecke: { setze: s } };
-            }
+        const meine: ProjektStueckZeile[] = [];
+        const tot: ProjektStueckZeile[] = [];
+        for (const m of stuecke.filter((x) => x.wid === ich.wid)) {
+            const [k] = await leser.knoten([m.nr]);
+            const noch = k && ich.rollen.includes(m.zweck) && (await ProjektWorkerDienst.gilt(m, k, leser));
+            (noch ? meine : tot).push(m);
         }
+        const nochmal = typeof knoten === 'number' ? meine.find((m) => m.nr === knoten) : ich.gleichzeitig === 1 ? meine[0] : undefined;
+        if (nochmal) {
+            const s = setze(nochmal.nr, nochmal.zweck, nochmal.ver, nochmal.seit);
+            return { wert: s, stuecke: { setze: s, loese: tot } };
+        }
+        if (typeof knoten === 'number') return { abbruch: true, fehler: 'konflikt', grund: `you do not hold K${knoten}` };
+        const nichts = { wert: null, stuecke: { loese: tot } };
+        if (meine.length >= ich.gleichzeitig) return nichts;
 
         const fremde = stuecke.filter((s) => s.wid !== ich.wid);
-        const rollen = REIHENFOLGE.filter((r) => ich.rollen.includes(r));
-        const aufgaben = await leser.aufgabenIn(rollen.map((r) => STATUS_JE_ROLLE[r]));
-        for (const rolle of rollen) {
-            for (const k of aufgaben.filter((a) => a.status === STATUS_JE_ROLLE[rolle])) {
+        const alle = await leser.alleWorker();
+        const [aufgaben, fragen] = [
+            await leser.aufgabenIn(REIHENFOLGE.filter((r) => ich.rollen.includes(r)).map((r) => STATUS_JE_ROLLE[r])),
+            await leser.forschungsfragen(),
+        ];
+        const inKlaerung = new Set(fragen.map((f) => f.elternNr));
+        for (const rolle of REIHENFOLGE) {
+            if (!ich.rollen.includes(rolle)) continue;
+            const passend = (rolle === 'recherchieren' ? fragen : aufgaben)
+                .filter((k) => k.status === STATUS_JE_ROLLE[rolle] && !meine.some((m) => m.nr === k.nr))
+                // Geplant wird erst, wenn die Recherche dazu da ist.
+                .filter((k) => rolle !== 'planen' || !inKlaerung.has(k.nr))
+                .filter((k) => (rolle !== 'bauen' || reichtZumBauen(ich, k)) && (rolle !== 'pruefen' || ich.stufe >= (k.stufe ?? 1)))
+                .sort((a, z) => (z.stufe ?? 1) - (a.stufe ?? 1));
+            // Der Verlauf aller Kandidaten in einer Abfrage: das laeuft unter der Kopfsperre.
+            const mitVerlauf = rolle === 'bauen' || rolle === 'pruefen';
+            const verlauf =
+                mitVerlauf && passend.length > 0
+                    ? await leser.ereignisseJe(
+                          passend.map((k) => k.nr),
+                          BAU_ARTEN,
+                      )
+                    : null;
+            for (const k of passend) {
+                const e = verlauf?.get(k.nr) ?? [];
                 let daran = 0;
                 for (const s of fremde)
                     if (s.nr === k.nr && s.zweck === rolle && s.bis > jetzt && (await ProjektWorkerDienst.gilt(s, k, leser))) daran++;
-                if (rolle === 'pruefen' ? !(await this.darfPruefen(ich.wid, k, daran, leser)) : daran > 0) continue;
+                if (rolle === 'pruefen' ? !ProjektWorkerDienst.darfPruefen(ich, k, daran, e, alle) : daran > 0) continue;
+                if (rolle === 'bauen' && !ProjektWorkerDienst.darfBauen(ich, k, e, alle)) continue;
                 const s = setze(k.nr, rolle, k.ver);
-                if (rolle !== 'bauen') return { wert: s, stuecke: { setze: s } };
-                const plan = await this.uebergang(ich.wid, { op: 'uebernehmen', knoten: k.nr, ver: k.ver }, leser);
+                if (rolle !== 'bauen') return { wert: s, stuecke: { setze: s, loese: tot } };
+                const plan = await this.uebergang(ich, { op: 'uebernehmen', knoten: k.nr, ver: k.ver }, leser);
                 if ('abbruch' in plan) continue;
-                return { ...plan, wert: s, stuecke: { setze: s } };
+                return { ...plan, wert: s, stuecke: { setze: s, loese: tot } };
             }
         }
-        return { wert: null, ...(meins ? { stuecke: { loese: [meins] } } : {}) };
+        return nichts;
     }
 
-    /** Nie das eigene Werk, nie zweimal denselben Stand, hoechstens BEFUNDE_JE_STAND je Stand. */
-    private async darfPruefen(wid: string, k: ProjektKnotenZeile, daran: number, leser: ProjektTxLeser): Promise<boolean> {
-        const seitBau: ProjektEreignisZeile[] = [];
-        for (const e of await leser.ereignisse([k.nr], 200)) {
-            if (e.art === 'gebaut') {
-                if (e.von === halter(wid)) return false;
-                break;
-            }
-            if (e.art === 'begutachtet') seitBau.push(e);
+    /**
+     * Nie das eigene Werk, nie zweimal denselben Stand, hoechstens BEFUNDE_JE_STAND je Stand. Dasselbe Modell wie das des Bauers
+     * nur, wenn kein anderer eingetragener Pruefer in Frage kommt: es uebersieht am ehesten dieselben Fehler.
+     */
+    private static darfPruefen(
+        ich: ProjektWorkerZeile,
+        k: ProjektKnotenZeile,
+        daran: number,
+        ereignisse: readonly ProjektEreignisZeile[],
+        alle: readonly ProjektWorkerZeile[],
+    ): boolean {
+        const ichBin = halter(ich.wid);
+        const bau = ereignisse.findIndex((e) => e.art === 'gebaut');
+        const gebaut = ereignisse[bau];
+        const seitBau = (bau < 0 ? ereignisse : ereignisse.slice(0, bau)).filter((e) => e.art === 'begutachtet');
+        if (gebaut?.von === ichBin || seitBau.some((e) => e.von === ichBin) || seitBau.length + daran >= BEFUNDE_JE_STAND) return false;
+        const modell = gebaut?.modell;
+        if (!modell || !gleichesModell(ich.modell, modell)) return true;
+        return !alle.some(
+            (w) =>
+                w.rollen.includes('pruefen') &&
+                w.stufe >= (k.stufe ?? 1) &&
+                !gleichesModell(w.modell, modell) &&
+                halter(w.wid) !== gebaut.von,
+        );
+    }
+
+    /** Wer an dieser Freigabe schon gescheitert ist, bekommt sie nur wieder, wenn sonst niemand reicht. */
+    private static darfBauen(
+        ich: ProjektWorkerZeile,
+        k: ProjektKnotenZeile,
+        ereignisse: readonly ProjektEreignisZeile[],
+        alle: readonly ProjektWorkerZeile[],
+    ): boolean {
+        const raus = new Set(seitFreigabe(ereignisse).flatMap((e) => (e.art === 'gescheitert' ? [e.von] : [])));
+        return !raus.has(halter(ich.wid)) || !alle.some((w) => reichtZumBauen(w, k) && !raus.has(halter(w.wid)));
+    }
+
+    /**
+     * Ein Bau ist gescheitert, und ein anderer Worker kann es versuchen: die Freigabe bleibt, der Bericht geht an den naechsten.
+     * Ab dem MAX_GESCHEITERT-ten Mal nur noch an einen staerkeren. null = niemand mehr da, der Mensch entscheidet.
+     */
+    private async gescheitert(
+        stueck: ProjektStueckZeile,
+        e: Readonly<Record<string, unknown>>,
+        leser: ProjektTxLeser,
+        worker: ProjektWorkerZeile,
+    ): Promise<Plan<{ knoten: number; status: string }> | null> {
+        const text = sauber(e.befund);
+        const fragen = Array.isArray(e.fragen) ? e.fragen.length : 0;
+        const [k] = await leser.knoten([stueck.nr]);
+        // Wer fragt, braucht den Menschen, keinen anderen Worker.
+        if (!text || fragen > 0 || k.freigabeVer !== k.ver) return null;
+        const alle = await leser.alleWorker();
+        const verlauf = seitFreigabe((await leser.ereignisseJe([k.nr], BAU_ARTEN)).get(k.nr) ?? []);
+        const raus = new Set([halter(worker.wid), ...verlauf.filter((x) => x.art === 'gescheitert').map((x) => x.von)]);
+        const hoeher = verlauf.filter((x) => x.art === 'gescheitert').length + 1 >= MAX_GESCHEITERT;
+        const stufe = hoeher ? ProjektWorkerDienst.stufeUeber(raus, k, alle) : null;
+        if (hoeher ? stufe === null : !alle.some((w) => reichtZumBauen(w, k) && !raus.has(halter(w.wid)))) return null;
+        const plan = await this.uebergang(worker, { op: 'zuruecksetzen', knoten: k.nr }, leser);
+        if ('abbruch' in plan) return plan;
+        return {
+            ...plan,
+            wert: { knoten: k.nr, status: plan.wert.status },
+            stuecke: { loese: [stueck] },
+            knoten: plan.knoten?.map((u) => (stufe && u.nr === k.nr ? { ...u, setze: { ...u.setze, stufe } } : u)),
+            ereignisse: [
+                ...(plan.ereignisse ?? []).map((x) => ({ ...x, art: 'gescheitert', kurz: einzeilig(text), text })),
+                ...(stufe ? [hochgestuft(worker, k, 'freigegeben', stufe, `${MAX_GESCHEITERT} failed attempts`)] : []),
+            ],
+        };
+    }
+
+    /** Die Stufe ueber allen, die es schon versucht haben, wenn dort jemand bauen kann; sonst null. */
+    private static stufeUeber(versucht: ReadonlySet<string>, k: ProjektKnotenZeile, alle: readonly ProjektWorkerZeile[]): number | null {
+        const bisher = Math.max(k.stufe ?? 1, ...alle.filter((w) => versucht.has(halter(w.wid))).map((w) => w.stufe));
+        return alle.some((w) => reichtZumBauen(w, k) && w.stufe > bisher) ? bisher + 1 : null;
+    }
+
+    // ------------------------------------------------------------------ Recherche
+
+    private static async jemandForscht(leser: ProjektTxLeser): Promise<boolean> {
+        return (await leser.alleWorker()).some((w) => w.rollen.includes('recherchieren'));
+    }
+
+    /** Die Antwort auf eine Frage an die Recherche; nichts gefunden → die Frage geht mit dem Bericht an den Menschen. */
+    private async antwort(
+        stueck: ProjektStueckZeile,
+        e: Readonly<Record<string, unknown>>,
+        leser: ProjektTxLeser,
+        worker: ProjektWorkerZeile,
+    ): Promise<Plan<{ knoten: number; status: string }>> {
+        const text = sauber(e.befund);
+        if (e.ergebnis !== 'gefunden' && e.ergebnis !== 'nichts') return { abbruch: true, fehler: 'ungueltig', grund: 'ergebnis' };
+        if (!text) return { abbruch: true, fehler: 'ungueltig', grund: 'befund' };
+        const stuecke = { loese: [stueck] };
+        if (e.ergebnis === 'nichts') {
+            const plan = await ProjektWorkerDienst.anMensch([stueck.nr], leser, text, worker);
+            return { ...plan, wert: { knoten: stueck.nr, status: 'offen' }, stuecke };
         }
-        return seitBau.length + daran < BEFUNDE_JE_STAND && !seitBau.some((e) => e.von === halter(wid));
+        const plan = await this.uebergang(worker, { op: 'antworten', knoten: stueck.nr, ver: stueck.ver, text }, leser);
+        if ('abbruch' in plan) return plan;
+        return { ...plan, wert: { knoten: stueck.nr, status: plan.wert.status }, stuecke };
+    }
+
+    /** Fragen, die die Recherche nicht beantwortet: ab jetzt warten sie, und ihre Aufgabe, auf den Menschen. */
+    private static async anMensch(
+        nrs: readonly number[],
+        leser: ProjektTxLeser,
+        bericht: string,
+        worker?: ProjektWorkerZeile,
+    ): Promise<ProjektAenderung<null>> {
+        const fragen = (await leser.knoten(nrs)).filter((f) => f.status === 'offen' && f.wartetAuf === 'worker');
+        const eltern = (await leser.knoten(fragen.flatMap((f) => (f.elternNr === null ? [] : [f.elternNr])))).filter(
+            (k) => k.status === 'rueckfrage' && k.wartetAuf === 'worker',
+        );
+        return {
+            wert: null,
+            knoten: [...fragen, ...eltern].map((k) => ({
+                nr: k.nr,
+                erwartet: { status: k.status, ver: k.ver },
+                setze: { wartetAuf: 'mensch' },
+            })),
+            ereignisse: fragen.map((f) => ({
+                knotenNr: f.nr,
+                art: 'recherchiert',
+                vonArt: 'agent',
+                von: worker ? halter(worker.wid) : '',
+                statusVon: f.status,
+                statusNach: f.status,
+                knotenVer: f.ver,
+                kurz: einzeilig(bericht),
+                text: bericht,
+                modell: worker?.modell ?? null,
+                wartetAuf: 'mensch',
+            })),
+        };
+    }
+
+    /** Recherchiert niemand mehr, warten die offenen Fragen daran sonst fuer immer. */
+    private async forschungOhneWorker(pid: string): Promise<void> {
+        await this.store.aendere<null>(pid, async (leser) => {
+            if (await ProjektWorkerDienst.jemandForscht(leser)) return { wert: null };
+            const offen = (await leser.forschungsfragen()).map((f) => f.nr);
+            return offen.length > 0
+                ? ProjektWorkerDienst.anMensch(offen, leser, 'No research worker is left in this project.')
+                : { wert: null };
+        });
+    }
+
+    /** Eine Recherche ohne Ergebnis: wieder frei, beim MAX_ABGELAUFEN-ten Mal beantwortet sie der Mensch. */
+    private async forschungOhneErgebnis(s: ProjektStueckZeile, grund: string, leser: ProjektTxLeser): Promise<ProjektAenderung<null>> {
+        if ((await ProjektWorkerDienst.rueckfaelle(s.nr, leser)) + 1 >= MAX_ABGELAUFEN)
+            return ProjektWorkerDienst.anMensch([s.nr], leser, `Research came back ${MAX_ABGELAUFEN} times without an answer.`);
+        const [f] = await leser.knoten([s.nr]);
+        return {
+            wert: null,
+            ereignisse: [
+                {
+                    knotenNr: s.nr,
+                    art: 'rueckfall',
+                    vonArt: 'agent',
+                    von: halter(s.wid),
+                    statusVon: f.status,
+                    statusNach: f.status,
+                    knotenVer: f.ver,
+                    kurz: grund,
+                    wartetAuf: f.wartetAuf,
+                },
+            ],
+        };
     }
 
     private async befund(
@@ -321,14 +662,34 @@ export class ProjektWorkerDienst {
         leser: ProjektTxLeser,
         worker: ProjektWorkerZeile,
     ): Promise<Plan<{ knoten: number; status: string }>> {
-        const text = typeof e.befund === 'string' ? e.befund.replaceAll('\0', '').trim().slice(0, GRENZE_BEFUND) : '';
+        const text = sauber(e.befund);
         if (e.ergebnis !== 'passt' && e.ergebnis !== 'einwand') return { abbruch: true, fehler: 'ungueltig', grund: 'ergebnis' };
         if (!text) return { abbruch: true, fehler: 'ungueltig', grund: 'befund' };
         const [k] = await leser.knoten([stueck.nr]);
-        const wort = e.ergebnis === 'passt' ? 'OK' : 'Objection';
+        const wort = e.ergebnis === 'passt' ? 'OK' : EINWAND;
+        // Zwei Einwaende zum selben Bau: ein staerkerer Worker baut neu, solange die Freigabe noch gilt.
+        const verlauf = (await leser.ereignisseJe([k.nr], BAU_ARTEN)).get(k.nr) ?? [];
+        const bau = verlauf.findIndex((x) => x.art === 'gebaut');
+        const zweiter = verlauf.slice(0, Math.max(0, bau)).some((x) => x.art === 'begutachtet' && x.kurz.startsWith(EINWAND));
+        const bauer = new Set(seitFreigabe(verlauf).flatMap((x) => (x.art === 'gebaut' || x.art === 'gescheitert' ? [x.von] : [])));
+        const stufe =
+            wort === EINWAND && zweiter && k.freigabeVer === k.ver
+                ? ProjektWorkerDienst.stufeUeber(bauer, k, await leser.alleWorker())
+                : null;
         return {
-            wert: { knoten: stueck.nr, status: k.status },
+            wert: { knoten: stueck.nr, status: stufe ? 'freigegeben' : k.status },
             stuecke: { loese: [stueck] },
+            ...(stufe
+                ? {
+                      knoten: [
+                          {
+                              nr: k.nr,
+                              erwartet: { status: k.status, ver: k.ver },
+                              setze: { status: 'freigegeben', wartetAuf: 'worker', stufe },
+                          },
+                      ],
+                  }
+                : {}),
             ereignisse: [
                 {
                     knotenNr: stueck.nr,
@@ -338,12 +699,12 @@ export class ProjektWorkerDienst {
                     statusVon: k.status,
                     statusNach: k.status,
                     knotenVer: k.ver,
-                    kurz: `${wort} (${worker.name}): ${text}`
-                        .replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ')
-                        .slice(0, GRENZE_KURZ),
+                    kurz: einzeilig(`${wort} (${worker.name}): ${text}`),
                     text,
+                    modell: worker.modell,
                     wartetAuf: k.wartetAuf,
                 },
+                ...(stufe ? [hochgestuft(worker, k, 'freigegeben', stufe, 'two objections')] : []),
             ],
         };
     }
@@ -372,8 +733,18 @@ export class ProjektWorkerDienst {
                     if (!s) return { wert: null };
                     const stuecke = { loese: [s] };
                     const [k] = await leser.knoten([s.nr]);
-                    if (s.zweck !== 'bauen' || !k || !ProjektWorkerDienst.passt(s, k)) return { wert: null, stuecke };
-                    const plan = await this.ohneErgebnis(wid, s, s.bis <= this.uhr() ? ABGELAUFEN : null, leser, fragen);
+                    if (!k || !ProjektWorkerDienst.passt(s, k)) return { wert: null, stuecke };
+                    if (s.zweck === 'recherchieren' && s.bis <= this.uhr())
+                        return { ...(await this.forschungOhneErgebnis(s, ABGELAUFEN, leser)), stuecke };
+                    if (s.zweck !== 'bauen') return { wert: null, stuecke };
+                    const besitzer = await leser.worker(wid);
+                    const plan = await this.ohneErgebnis(
+                        besitzer ?? { wid, modell: null },
+                        s,
+                        s.bis <= this.uhr() ? ABGELAUFEN : null,
+                        leser,
+                        fragen,
+                    );
                     return 'abbruch' in plan ? plan : { ...plan, wert: null, stuecke };
                 };
             const r = await this.store.aendere<null>(pid, gib(true));
@@ -384,7 +755,7 @@ export class ProjektWorkerDienst {
 
     /** Eine Bau-Aufgabe ohne Ergebnis: wieder frei, beim MAX_ABGELAUFEN-ten Mal eine Frage an den Menschen. `grund` null = zaehlt nicht mit. */
     private async ohneErgebnis(
-        wid: string,
+        wer: Handelnder,
         s: ProjektStueckZeile,
         grund: string | null,
         leser: ProjektTxLeser,
@@ -392,9 +763,9 @@ export class ProjektWorkerDienst {
     ): Promise<Plan<ProjektSchreibDaten>> {
         if (fragen && grund && (await ProjektWorkerDienst.rueckfaelle(s.nr, leser)) + 1 >= MAX_ABGELAUFEN) {
             const befund = `This task came back from the workers ${MAX_ABGELAUFEN} times without a result. Is it too big?`;
-            return this.uebergang(wid, { op: 'fertig', knoten: s.nr, ver: s.ver, ergebnis: 'gescheitert', befund }, leser);
+            return this.uebergang(wer, { op: 'fertig', knoten: s.nr, ver: s.ver, ergebnis: 'gescheitert', befund }, leser);
         }
-        const plan = await this.uebergang(wid, { op: 'zuruecksetzen', knoten: s.nr }, leser);
+        const plan = await this.uebergang(wer, { op: 'zuruecksetzen', knoten: s.nr }, leser);
         if ('abbruch' in plan || !grund) return plan;
         return { ...plan, ereignisse: plan.ereignisse?.map((e) => ({ ...e, kurz: grund })) };
     }
@@ -449,6 +820,7 @@ export class ProjektWorkerDienst {
     /** Passt das Stueck noch zum Knoten (nicht geaendert, nicht weitergewandert, bei bauen noch der Halter)? */
     private static passt(s: ProjektStueckZeile, k: ProjektKnotenZeile): boolean {
         if (k.ver !== s.ver) return false;
+        if (s.zweck === 'recherchieren') return k.status === 'offen' && k.wartetAuf === 'worker';
         return s.zweck === 'bauen' ? k.status === 'in_arbeit' && k.nimmtVon === halter(s.wid) : k.status === STATUS_JE_ROLLE[s.zweck];
     }
 
@@ -458,23 +830,27 @@ export class ProjektWorkerDienst {
      */
     private static async gilt(s: ProjektStueckZeile, k: ProjektKnotenZeile, leser: ProjektTxLeser): Promise<boolean> {
         if (!ProjektWorkerDienst.passt(s, k)) return false;
-        if (s.zweck === 'bauen') return true;
+        if (s.zweck === 'bauen' || s.zweck === 'recherchieren') return true;
         const beginn = (await leser.ereignisse([k.nr], 200)).find((e) => e.statusNach === k.status && e.statusVon !== k.status);
         return !beginn || beginn.am <= s.seit;
     }
 
     /** Ein Uebergang als dieser Worker. Die Op waehlt immer dieser Dienst, nie der Worker. */
     private async uebergang(
-        wid: string,
+        wer: Handelnder,
         anfrage: Readonly<Record<string, unknown>>,
         leser: ProjektTxLeser,
+        recherche = false,
     ): Promise<Plan<ProjektSchreibDaten>> {
-        const v = new ProjektUebergaenge({ nutzerId: halter(wid), vonArt: 'agent' }, this.uhr).vorbereite(anfrage);
+        const v = new ProjektUebergaenge({ nutzerId: halter(wer.wid), vonArt: 'agent' }, this.uhr, {
+            modell: wer.modell ?? '',
+            recherche,
+        }).vorbereite(anfrage);
         return v.ok ? v.plane(leser) : { abbruch: true, fehler: v.fehler, grund: v.grund };
     }
 
     /** Der Worker zu einem Schluessel. Sein Projekt gibt es noch, und wer ihn eingetragen hat, besitzt es noch. */
-    private async wer(schluessel: unknown): Promise<{ worker: ProjektWorkerZeile; kopf: ProjektKopfZeile; schluesselHash: string } | null> {
+    private async wer(schluessel: unknown): Promise<Wer | null> {
         if (typeof schluessel !== 'string' || !schluessel.startsWith(SCHLUESSEL_ANFANG) || schluessel.length > 100) return null;
         const schluesselHash = hash(schluessel);
         const worker = await this.store.workerZuSchluessel(schluesselHash);
@@ -497,7 +873,11 @@ export class ProjektWorkerDienst {
             this.store.ereignisse(pid, { knotenNrs: [s.nr, ...fragen.map((f) => f.nr)], grenze: 200, mitText: true }),
         ]);
         const je = new Map(knoten.map((k) => [k.nr, k]));
-        const antwort = (nr: number): string | null => ereignisse.find((e) => e.knotenNr === nr && e.art === 'beantwortet')?.text ?? null;
+        const antwort = (nr: number): { antwort: string | null; von?: 'mensch' | 'recherche' } => {
+            const e = ereignisse.find((x) => x.knotenNr === nr && x.art === 'beantwortet');
+            return e ? { antwort: e.text ?? null, von: e.von.startsWith(HALTER_ANFANG) ? 'recherche' : 'mensch' } : { antwort: null };
+        };
+        const team = s.zweck === 'planen' ? await this.store.workerVon(pid) : null;
         const frage = (nr: number): string => [je.get(nr)?.titel, je.get(nr)?.text || je.get(nr)?.kurz].filter(Boolean).join('\n');
         const geliefert = ereignisse.filter(
             (e) =>
@@ -514,11 +894,19 @@ export class ProjektWorkerDienst {
             einweisung: worker.einweisung,
             weg: wegNrs.map((nr) => ({ nr, titel: je.get(nr)?.titel ?? '', kurz: je.get(nr)?.kurz ?? '' })),
             text: je.get(s.nr)?.text || je.get(s.nr)?.kurz || '',
-            fragen: fragen.map((f) => ({ nr: f.nr, frage: frage(f.nr), antwort: antwort(f.nr) })),
+            fragen: fragen.map((f) => ({ nr: f.nr, frage: frage(f.nr), ...antwort(f.nr) })),
             vorher: geliefert
                 .slice(0, 6)
                 .reverse()
-                .map((e) => ({ art: e.art, text: e.text! })),
+                .map((e) => ({ art: e.art, text: e.text!, ...(e.modell ? { modell: e.modell } : {}) })),
+            ...(team
+                ? {
+                      team: {
+                          bauer: team.filter((w) => w.rollen.includes('bauen')).map((w) => ({ stufe: w.stufe, kann: w.kann })),
+                          recherche: team.some((w) => w.rollen.includes('recherchieren')),
+                      },
+                  }
+                : {}),
         };
     }
 
@@ -529,28 +917,49 @@ export class ProjektWorkerDienst {
     }
 
     private static sicht(w: ProjektWorkerZeile, stuecke: readonly ProjektStueckZeile[]): WorkerSicht {
-        const s = stuecke.find((x) => x.wid === w.wid);
         return {
             wid: w.wid,
             name: w.name,
             rollen: w.rollen,
             einweisung: w.einweisung,
+            modell: w.modell,
+            stufe: w.stufe,
+            kann: w.kann,
+            gleichzeitig: w.gleichzeitig,
             gesehenAm: w.gesehenAm,
-            stueck: s ? { knoten: s.nr, zweck: s.zweck, bis: s.bis } : null,
+            stuecke: stuecke.filter((x) => x.wid === w.wid).map((x) => ({ knoten: x.nr, zweck: x.zweck, bis: x.bis })),
         };
     }
 
-    private static felder(
-        eingabe: unknown,
-        alles: boolean,
-    ): { name?: string; rollen?: readonly ProjektWorkerRolle[]; einweisung?: string } | string {
+    private static felder(eingabe: unknown, alles: boolean): Partial<ProjektWorkerProfil> | string {
         if (!objekt(eingabe)) return 'An object is required.';
-        const { name, rollen, einweisung } = eingabe;
-        const aus: { name?: string; rollen?: readonly ProjektWorkerRolle[]; einweisung?: string } = {};
+        const { name, rollen, einweisung, modell, stufe, kann, gleichzeitig } = eingabe;
+        const aus: { -readonly [F in keyof ProjektWorkerProfil]?: ProjektWorkerProfil[F] } = {};
         if (name !== undefined || alles) {
             const n = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
             if (!n || n.length > GRENZE_NAME) return `A name of 1 to ${GRENZE_NAME} characters is required.`;
             aus.name = n;
+        }
+        if (modell !== undefined || alles) {
+            const m = typeof modell === 'string' ? modell.replace(STEUERZEICHEN, ' ').replace(/\s+/g, ' ').trim() : '';
+            if (!m || m.length > GRENZE_MODELL) return `The model is required, with at most ${GRENZE_MODELL} characters.`;
+            aus.modell = m;
+        }
+        if (stufe !== undefined || alles) {
+            if (!PROJEKT_STUFEN.includes(stufe as number)) return 'The level must be 1 (light), 2 (medium) or 3 (strong).';
+            aus.stufe = stufe as number;
+        }
+        if (kann !== undefined || alles) {
+            const liste: readonly unknown[] = kann === undefined ? [] : Array.isArray(kann) ? kann : [null];
+            if (!liste.every((f) => (PROJEKT_FAEHIGKEITEN as readonly unknown[]).includes(f)))
+                return `Abilities can only be: ${PROJEKT_FAEHIGKEITEN.join(', ')}.`;
+            aus.kann = PROJEKT_FAEHIGKEITEN.filter((f) => liste.includes(f));
+        }
+        if (gleichzeitig !== undefined || alles) {
+            const n = gleichzeitig ?? 1;
+            if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > MAX_GLEICHZEITIG)
+                return `Tasks at the same time: 1 to ${MAX_GLEICHZEITIG}.`;
+            aus.gleichzeitig = n;
         }
         if (rollen !== undefined || alles) {
             if (!Array.isArray(rollen) || rollen.length === 0 || !rollen.every((r) => PROJEKT_WORKER_ROLLEN.includes(r)))
@@ -566,6 +975,7 @@ export class ProjektWorkerDienst {
     }
 
     private melde(pid: string): void {
+        this.geaendert(pid);
         try {
             this.beiAenderung?.(pid);
         } catch {
@@ -576,7 +986,7 @@ export class ProjektWorkerDienst {
 
 /** Wer ein Knoten haelt oder ein Ereignis schrieb: nie eine Nutzer-ID (UUID), also nie mit dem Besitzer verwechselbar. */
 function halter(wid: string): string {
-    return `worker:${wid}`;
+    return HALTER_ANFANG + wid;
 }
 
 function hash(wert: string): string {
@@ -618,4 +1028,46 @@ function konflikt(grund: string): Nein {
         'konflikt',
         grund === 'kein_stueck' ? 'You hold no piece of work: it was delivered, changed, or its deadline passed.' : `Conflict: ${grund}.`,
     );
+}
+
+function faehigkeiten(k: Pick<ProjektKnotenZeile, 'braucht'>): ProjektFaehigkeit[] {
+    return PROJEKT_FAEHIGKEITEN.filter((f) => k.braucht?.split(',').includes(f));
+}
+
+function reichtZumBauen(w: ProjektWorkerZeile, k: Pick<ProjektKnotenZeile, 'stufe' | 'braucht'>): boolean {
+    return w.rollen.includes('bauen') && w.stufe >= (k.stufe ?? 1) && faehigkeiten(k).every((f) => w.kann.includes(f));
+}
+
+/** Freitext des Besitzers: Gross/klein, Leer- und Satzzeichen machen kein anderes Modell. */
+function gleichesModell(a: string, b: string): boolean {
+    const kern = (m: string): string => m.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    return kern(a) === kern(b);
+}
+
+/** Die Ereignisse (neueste zuerst) bis zur letzten Freigabe. */
+function seitFreigabe(ereignisse: readonly ProjektEreignisZeile[]): readonly ProjektEreignisZeile[] {
+    const i = ereignisse.findIndex((e) => e.art === 'freigegeben');
+    return i < 0 ? ereignisse : ereignisse.slice(0, i);
+}
+
+function sauber(text: unknown): string {
+    return typeof text === 'string' ? text.replaceAll('\0', '').trim().slice(0, GRENZE_BEFUND) : '';
+}
+
+function einzeilig(text: string): string {
+    return text.replace(STEUERZEICHEN, ' ').slice(0, GRENZE_KURZ);
+}
+
+function hochgestuft(w: ProjektWorkerZeile, k: ProjektKnotenZeile, nach: string, stufe: number, grund: string): ProjektEreignisNeu {
+    return {
+        knotenNr: k.nr,
+        art: 'hochgestuft',
+        vonArt: 'agent',
+        von: halter(w.wid),
+        statusVon: k.status,
+        statusNach: nach,
+        knotenVer: k.ver,
+        kurz: `Now for a ${STUFENNAME[stufe]} worker, after ${grund}`,
+        wartetAuf: 'worker',
+    };
 }

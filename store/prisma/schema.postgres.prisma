@@ -246,6 +246,8 @@ model ProjektKnoten {
   freigabeVon  String?
   nimmtVon     String?
   nimmtSeit    BigInt?
+  stufe        Int?                     // Mindeststufe des Workers (1 leicht, 2 mittel, 3 stark), null = jeder
+  braucht      String?                  // Faehigkeiten, mit Komma: web, code, bilder
   vonArt       String                   // agent | gemini | eingang | lauscher | nutzer
   von          String                   // User.id oder '' (anonym)
   angelegtAm   BigInt
@@ -271,6 +273,7 @@ model ProjektEreignis {
   kurz         String                   // <= 280
   text         String?                  // <= 20000
   versionen    String?                  // nur 'gebaut': JSON [{lineageId, versionId}] (<= 10)
+  modell       String?                  // nur Worker: mit welchem Modell
   wartetAuf    String  @default("")     // wartetAuf des Knotens NACH dem Ereignis (fuer den Lauscher)
   @@id([pid, nr])
   @@index([pid, knotenNr, nr])
@@ -302,7 +305,11 @@ model ProjektWorker {
   wid          String  @id                // zufaellig (12 Zeichen)
   pid          String
   name         String                   // <= 40, vergibt der Besitzer
-  rollen       String                   // JSON-Liste aus planen | bauen | pruefen
+  rollen       String                   // JSON-Liste aus recherchieren | planen | bauen | pruefen
+  modell       String                   // <= 60, was der Besitzer eintraegt
+  stufe        Int                      // 1 leicht, 2 mittel, 3 stark
+  kann         String                   // Faehigkeiten, mit Komma: web, code, bilder
+  gleichzeitig Int                      // so viele Stuecke darf er zugleich halten
   einweisung   String                   // <= 4000, geht mit jedem Stueck mit
   angelegtVon  String                   // User.id des Besitzers
   schluesselHash String @unique         // SHA-256 des Schluessels
@@ -316,7 +323,7 @@ model ProjektWorkerStueck {
   wid          String
   pid          String
   nr           Int                      // Knoten
-  zweck        String                   // planen | bauen | pruefen
+  zweck        String                   // recherchieren | planen | bauen | pruefen
   ver          Int                      // Knoten-Version beim Nehmen
   seit         BigInt
   bis          BigInt                   // ms, danach darf es der naechste nehmen

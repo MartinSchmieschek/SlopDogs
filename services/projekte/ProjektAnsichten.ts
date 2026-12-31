@@ -457,6 +457,8 @@ export class ProjektAnsichten {
             wartetAuf: (k.wartetAuf === 'mensch' || k.wartetAuf === 'worker' ? k.wartetAuf : '') as ProjektWartetAuf,
             titel: k.titel,
             ver: k.ver,
+            ...(k.stufe ? { stufe: k.stufe } : {}),
+            ...(k.braucht ? { braucht: k.braucht.split(',') } : {}),
         };
     }
 
@@ -464,6 +466,15 @@ export class ProjektAnsichten {
         // Die Uebernahme nennt den Titel des Eingangs von damals: fuer anonym/leser nur der Verweis.
         const uebernahme = this.vollSicht ? null : UEBERNAHME.exec(e.kurz);
         const kurz = uebernahme ? `aus Eingang K${uebernahme[1]}` : e.kurz;
-        return { nr: e.nr, knoten: e.knotenNr, art: e.art, vonArt: e.vonArt, am: e.am, statusNach: e.statusNach, kurz };
+        return {
+            nr: e.nr,
+            knoten: e.knotenNr,
+            art: e.art,
+            vonArt: e.vonArt,
+            am: e.am,
+            statusNach: e.statusNach,
+            kurz,
+            ...(e.modell && this.vollSicht ? { modell: e.modell } : {}),
+        };
     }
 }

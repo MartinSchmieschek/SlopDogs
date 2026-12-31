@@ -846,6 +846,7 @@ export class ProjektDienst implements IPluginProjekte {
 
     /** Nach einer Aenderung: den Melder anstossen, ohne zu warten; ein Fehler dort aendert nichts am Ergebnis. */
     private melde(pid: string): void {
+        this.worker.geaendert(pid);
         const melder = this.beiAenderung;
         if (!melder) return;
         try {

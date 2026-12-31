@@ -27,6 +27,7 @@
 //   rechnet sie fuer den Rueckgabewert genauso.
 // - `vonArt`/`von` kommen aus dem Aufrufer (ProjektRegeln, Weg), nie aus der Anfrage.
 
+import { PROJEKT_FAEHIGKEITEN, PROJEKT_STUFEN } from '../../config/projekte/IProjektStore';
 import type {
     IProjektStore,
     ProjektAbbruch,
@@ -97,6 +98,14 @@ interface NeueFrage {
     readonly titel: string;
     readonly kurz: string;
     readonly text: string;
+    /** Ein Worker soll sie recherchieren, kein Mensch. */
+    readonly recherche?: boolean;
+}
+
+/** Handelt ein Worker: sein Modell (steht an seinen Ereignissen) und ob er Fragen an die Recherche geben darf. */
+export interface ProjektWorkerHerkunft {
+    readonly modell: string;
+    readonly recherche: boolean;
 }
 
 /** Die gepruefte Anfrage einer Operation — nur bekannte Felder, Laengen gekappt. */
@@ -111,6 +120,10 @@ interface Felder {
     readonly kurz?: string;
     readonly text?: string;
     readonly befund?: string;
+    /** Mindeststufe des Workers (1 bis 3). */
+    readonly stufe?: number;
+    /** Noetige Faehigkeiten, mit Komma; null = keine. */
+    readonly braucht?: string | null;
     readonly fragen: readonly NeueFrage[];
     readonly versionen: readonly { readonly lineageId: string; readonly versionId: string }[];
 }
@@ -135,6 +148,7 @@ class Planung {
     constructor(
         private readonly kopf: ProjektKopfZeile,
         private readonly aufrufer: ProjektAufrufer,
+        private readonly modell: string | null,
     ) {}
 
     get von(): string {
@@ -158,7 +172,7 @@ class Planung {
 
     /** Ereignis mit der Herkunft des Aufrufers; liefert seine kuenftige Nummer. */
     ereignis(e: Omit<ProjektEreignisNeu, 'vonArt' | 'von'>): number {
-        const i = this.ereignisse.push({ ...e, vonArt: this.aufrufer.vonArt, von: this.von }) - 1;
+        const i = this.ereignisse.push({ ...e, vonArt: this.aufrufer.vonArt, von: this.von, modell: this.modell }) - 1;
         return this.kopf.ereignisNr + 1 + i;
     }
 
@@ -173,17 +187,18 @@ class Planung {
 }
 
 export class ProjektUebergaenge {
-    /** @param uhr ms seit Epoche (nimmtSeit) — ersetzbar fuer Tests. */
+    /** @param uhr ms seit Epoche (nimmtSeit) — ersetzbar fuer Tests. @param worker nur, wenn ein Worker handelt. */
     constructor(
         private readonly aufrufer: ProjektAufrufer,
         private readonly uhr: () => number = () => Date.now(),
+        private readonly worker?: ProjektWorkerHerkunft,
     ) {}
 
     /** Anfrage pruefen und die `plane`-Funktion bauen — ohne die DB zu beruehren. */
     vorbereite(anfrage: Readonly<Record<string, unknown>>): ProjektVorbereitung {
         const op = anfrage.op;
         if (typeof op !== 'string' || !PROJEKT_OPS.includes(op)) return { ok: false, fehler: 'ungueltig', grund: 'op' };
-        const felder = ProjektUebergaenge.felder(op as ProjektOp, anfrage);
+        const felder = ProjektUebergaenge.felder(op as ProjektOp, anfrage, this.worker?.recherche === true);
         if (typeof felder === 'string') return { ok: false, fehler: 'ungueltig', grund: felder };
         const plane: ProjektPlane = async (leser) => {
             try {
@@ -240,7 +255,7 @@ export class ProjektUebergaenge {
     // ------------------------------------------------------------------ Planen je Operation
 
     private async plane(op: ProjektOp, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
-        const p = new Planung(leser.kopf, this.aufrufer);
+        const p = new Planung(leser.kopf, this.aufrufer, this.worker?.modell ?? null);
         switch (op) {
             case 'anlegen':
                 return this.anlegen(p, f, leser);
@@ -400,7 +415,7 @@ export class ProjektUebergaenge {
         if (f.ergebnis === 'bereit') {
             if (f.fragen.length > 0) throw new Abgelehnt(abbruch('ungueltig', 'fragen_bei_bereit'));
             if ((await leser.offeneKindFragen(k.nr)).length > 0) throw new Abgelehnt(abbruch('konflikt', 'offene_fragen', k));
-            p.aendere(k, { status: 'bereit', wartetAuf: 'mensch', geprueftVer: k.ver });
+            p.aendere(k, { status: 'bereit', wartetAuf: 'mensch', geprueftVer: k.ver, ...ProjektUebergaenge.bedarf(f) });
             const ereignis = p.ereignis({
                 knotenNr: k.nr,
                 art: 'geprueft_bereit',
@@ -480,7 +495,10 @@ export class ProjektUebergaenge {
         zusatz: ProjektKnotenFelder = {},
     ): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         p.nutztReserve();
-        p.aendere(k, { status: 'rueckfrage', wartetAuf: 'mensch', ...zusatz });
+        // Nur Recherche offen: dann wartet die Aufgabe auf einen Worker, nicht auf den Menschen.
+        const anMensch = fragen.some((x) => !x.recherche) || (await leser.offeneKindFragen(k.nr)).some((x) => x.wartetAuf === 'mensch');
+        const wartetAuf: ProjektWartetAuf = anMensch ? 'mensch' : 'worker';
+        p.aendere(k, { status: 'rueckfrage', wartetAuf, ...zusatz });
         const ereignis = p.ereignis({
             knotenNr: k.nr,
             art,
@@ -488,7 +506,7 @@ export class ProjektUebergaenge {
             statusNach: 'rueckfrage',
             knotenVer: k.ver,
             ...befund,
-            wartetAuf: 'mensch',
+            wartetAuf,
         });
         const angelegt: number[] = [];
         for (const frage of fragen) {
@@ -499,7 +517,7 @@ export class ProjektUebergaenge {
                 kurz: frage.kurz,
                 text: frage.text,
                 status: 'offen',
-                wartetAuf: 'mensch',
+                wartetAuf: frage.recherche ? 'worker' : 'mensch',
             });
             p.ereignis({
                 knotenNr: neu.verweis,
@@ -507,7 +525,7 @@ export class ProjektUebergaenge {
                 statusNach: 'offen',
                 knotenVer: 1,
                 kurz: kappe(frage.titel, GRENZE_KURZ),
-                wartetAuf: 'mensch',
+                wartetAuf: frage.recherche ? 'worker' : 'mensch',
             });
             angelegt.push(neu.nr);
         }
@@ -517,7 +535,7 @@ export class ProjektUebergaenge {
             knoten: k.nr,
             ver: k.ver,
             status: 'rueckfrage',
-            wartetAuf: 'mensch',
+            wartetAuf,
             ereignis,
             angelegt,
         });
@@ -625,7 +643,7 @@ export class ProjektUebergaenge {
                     wartetAuf: 'worker',
                     ereignis: 'freigegeben',
                     rueckfall: false,
-                    setze: { freigabeVer: k.ver, freigabeVon: this.aufrufer.nutzerId ?? '' },
+                    setze: { freigabeVer: k.ver, freigabeVon: this.aufrufer.nutzerId ?? '', ...ProjektUebergaenge.bedarf(f) },
                 };
             case 'uebernehmen':
                 brauche(['aufgabe'], ['freigegeben']);
@@ -645,6 +663,11 @@ export class ProjektUebergaenge {
             default:
                 throw new Abgelehnt(abbruch('ungueltig', 'op'));
         }
+    }
+
+    /** Was die Aufgabe von einem Worker verlangt, soweit die Anfrage es sagt; sonst bleibt es, wie es war. */
+    private static bedarf(f: Felder): ProjektKnotenFelder {
+        return { ...(f.stufe !== undefined ? { stufe: f.stufe } : {}), ...(f.braucht !== undefined ? { braucht: f.braucht } : {}) };
     }
 
     /** Gebaut und abgenommen wird nur die freigegebene Version (zweite Sperre neben INHALT_GESPERRT). */
@@ -727,7 +750,7 @@ export class ProjektUebergaenge {
     // ------------------------------------------------------------------ Anfrage pruefen
 
     /** Die gepruefte Anfrage einer Op oder der Grund, warum sie ungueltig ist. */
-    private static felder(op: ProjektOp, a: Readonly<Record<string, unknown>>): Felder | string {
+    private static felder(op: ProjektOp, a: Readonly<Record<string, unknown>>, recherche: boolean): Felder | string {
         const pflicht = PFLICHT[op];
         const zahl = (name: string): number | undefined | null => {
             const w = a[name];
@@ -760,12 +783,17 @@ export class ProjektUebergaenge {
                 : op === 'fertig'
                   ? wahl('ergebnis', ['erledigt', 'fragen', 'gescheitert'])
                   : undefined;
-        const fragen = op === 'pruefen' || op === 'fertig' ? ProjektUebergaenge.fragen(a.fragen) : [];
+        const fragen = op === 'pruefen' || op === 'fertig' ? ProjektUebergaenge.fragen(a.fragen, recherche && op === 'pruefen') : [];
+        const bedarf = op === 'pruefen' || op === 'freigeben';
+        const stufe = bedarf ? zahl('stufe') : undefined;
+        const braucht = bedarf ? ProjektUebergaenge.braucht(a.braucht) : undefined;
         const versionen = op === 'fertig' ? ProjektUebergaenge.versionen(a.versionen) : [];
 
         const werte = { knoten, ver, eltern, titel, kurz, text: langtext, befund, art, als, ergebnis };
         for (const [name, wert] of Object.entries(werte)) if (wert === null) return name;
         if (fragen === null) return 'fragen';
+        if (stufe === null || (stufe !== undefined && !PROJEKT_STUFEN.includes(stufe))) return 'stufe';
+        if (braucht === false) return 'braucht';
         if (versionen === null) return 'versionen';
         for (const name of pflicht) if (werte[name] === undefined) return name;
         // Ein Titel ist nie leer; ein angelegter Text (Antwort) auch nicht.
@@ -784,13 +812,15 @@ export class ProjektUebergaenge {
             kurz: kurz ?? undefined,
             text: langtext ?? undefined,
             befund: befund ?? undefined,
+            stufe,
+            braucht,
             fragen,
             versionen,
         };
     }
 
     /** Fragen des Workers: hoechstens 10, jede mit Titel. Fehlt das Feld → leer; kaputt → null. */
-    private static fragen(wert: unknown): NeueFrage[] | null {
+    private static fragen(wert: unknown, recherche: boolean): NeueFrage[] | null {
         if (wert === undefined || wert === null) return [];
         if (!Array.isArray(wert) || wert.length > GRENZE_FRAGEN) return null;
         const fragen: NeueFrage[] = [];
@@ -803,9 +833,17 @@ export class ProjektUebergaenge {
                 titel: zeile(r.titel, GRENZE_TITEL),
                 kurz: zeile((r.kurz as string | undefined) ?? '', GRENZE_KURZ),
                 text: langer((r.text as string | undefined) ?? '', GRENZE_TEXT),
+                ...(recherche && r.recherche === true ? { recherche: true } : {}),
             });
         }
         return fragen;
+    }
+
+    /** Noetige Faehigkeiten: fehlt → undefined, leer → null (keine), Unbekanntes → false. */
+    private static braucht(wert: unknown): string | null | undefined | false {
+        if (wert === undefined || wert === null) return undefined;
+        if (!Array.isArray(wert) || !wert.every((f) => (PROJEKT_FAEHIGKEITEN as readonly unknown[]).includes(f))) return false;
+        return PROJEKT_FAEHIGKEITEN.filter((f) => wert.includes(f)).join(',') || null;
     }
 
     /** Gebaute Versionen: hoechstens 10, je lineageId und versionId (nicht leer, <= 100). */

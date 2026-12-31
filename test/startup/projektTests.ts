@@ -809,7 +809,7 @@ export class ProjektTests {
             await this.ok(k.id, this.O, { op: 'vorlegen', knoten: nr, ver: 1 });
 
             const weg = `/api/projekt/${pid}/worker`;
-            const eintrag = { name: 'PC', rollen: ['planen', 'bauen'] };
+            const eintrag = { name: 'PC', rollen: ['planen', 'bauen'], modell: 'Testmodell', stufe: 2, kann: ['code'], gleichzeitig: 2 };
             for (const [wer, status] of [
                 [{}, 401],
                 [ProjektTests.kopf(this.O, 'bearer'), 403],
@@ -827,11 +827,19 @@ export class ProjektTests {
             ProjektTests.erwarte((await c.listTools()).tools.length === 5, 'Werkzeuge');
             const auftrag = await rufe(c, 'fetch_work');
             ProjektTests.erwarte(auftrag.includes(`# K${nr} (plan)`) && auftrag.includes('Zeichne ihn'), auftrag);
-            const plan = await rufe(c, 'deliver_work', { task: nr, result: 'ready', report: 'clear' });
+            const plan = await rufe(c, 'deliver_work', { task: nr, result: 'ready', report: 'clear', level: 'medium', needs: ['code'] });
             ProjektTests.erwarte(plan.includes('approve'), plan);
             ProjektTests.erwarte((await rufe(c, 'fetch_work')).startsWith('Nothing to do'), 'ohne Freigabe nichts zu bauen');
-            await this.ok(k.id, this.O, { op: 'freigeben', knoten: nr, ver: 1 });
-            ProjektTests.erwarte((await rufe(c, 'fetch_work')).includes(`# K${nr} (build)`), 'bauen');
+            // Wer im Dienst wartet, bekommt die Aufgabe, sobald der Mensch sie freigibt (ueber einen Kennel-Lauf, wie im Alltag).
+            const wartend = rufe(c, 'fetch_work', { wait: 40 });
+            await new Promise((los) => setTimeout(los, 300));
+            const seit = Date.now();
+            await this.ok(k.id, this.O, { op: 'freigeben', knoten: nr, ver: 1, stufe: 2 });
+            ProjektTests.erwarte((await wartend).includes(`# K${nr} (build)`) && Date.now() - seit < 5000, 'geweckt');
+            const stand = await this.knoten(pid, nr);
+            ProjektTests.erwarte(stand.stufe === 2 && stand.braucht === 'code', `Bedarf: ${stand.stufe} ${stand.braucht}`);
+            ProjektTests.erwarte((await rufe(c, 'fetch_work', { task: nr })).includes(`# K${nr} (build)`), 'noch einmal zeigen');
+            ProjektTests.erwarte((await rufe(c, 'fetch_work')).includes(`You still hold K${nr}`), 'haelt sein Stueck');
             const gebaut = await rufe(c, 'deliver_work', { task: nr, result: 'done', report: 'DER PLAN' });
             ProjektTests.erwarte(gebaut.includes('review'), gebaut);
             const gelesen = await rufe(c, 'read_project', { view: 'detail', task: nr });

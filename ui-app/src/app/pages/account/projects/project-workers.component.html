@@ -1,5 +1,5 @@
 <h4 class="sd-label">Workers</h4>
-<p class="sd-small sd-muted">A worker is an AI program on any computer: Claude Code, OpenCode or anything else that speaks MCP, with any model. It fetches work from this project and hands in results. It can never approve or accept, and its key opens nothing but this project. It stays until you remove it.</p>
+<p class="sd-small sd-muted">A worker is an AI program on any computer: Claude Code, OpenCode or anything else that speaks MCP, with any model. It fetches work from this project and hands in results. It can never approve or accept, and its key opens nothing but this project. It stays until you remove it. Work goes to whoever is able to do it: by model level, abilities and role.</p>
 @if (error()) { <p class="sd-small dead" role="alert">{{ error() }}</p> }
 
 @if (key(); as k) {
@@ -19,6 +19,13 @@
   </div>
 }
 
+@if (list().length && stuck().length) {
+  <div class="sd-small dead" role="status">
+    <strong>No worker here can build these approved tasks:</strong>
+    @for (t of stuck(); track t.knoten) { <div>K{{ t.knoten }} {{ t.titel }} (needs {{ needsText(t) }})</div> }
+  </div>
+}
+
 @for (w of list(); track w.wid) {
   <div class="bind">
     <div class="bind__head">
@@ -26,8 +33,9 @@
       <span class="sd-small">{{ rolesText(w) }}</span>
       <span class="sd-small sd-muted">{{ stateText(w) }}</span>
     </div>
+    <div class="sd-small">{{ profileText(w) }}</div>
     <div class="line">
-      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="edit(w)">Role and briefing</button>
+      <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="edit(w)">Change</button>
       <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="newKey(w)" title="The key in use now stops working at once">New key</button>
       <button type="button" class="sd-btn sd-btn--sm" [disabled]="busy()" (click)="remove(w)" title="Its key stops working at once, its work goes back">Remove</button>
     </div>
@@ -43,6 +51,32 @@
     <span class="sd-label">Name</span>
     <input class="sd-field" type="text" maxlength="40" autocomplete="off" placeholder="e.g. Laptop" [value]="name()" (input)="name.set($any($event.target).value)" />
   </label>
+  <label class="fld">
+    <span class="sd-label">Model</span>
+    <input class="sd-field" type="text" maxlength="60" autocomplete="off" list="sd-worker-models" placeholder="e.g. Claude Sonnet, or type any name" [value]="model()" (input)="setModel($any($event.target).value)" />
+    <span class="sd-small sd-muted">The model this worker runs with. If you switch it in the program, change it here too.</span>
+  </label>
+  <datalist id="sd-worker-models">
+    @for (m of models(); track m.name) { <option [value]="m.name"></option> }
+  </datalist>
+  <label class="fld">
+    <span class="sd-label">Level</span>
+    <select class="sd-field" [value]="level()" (change)="setLevel(+$any($event.target).value)">
+      @for (l of levels; track l.value) { <option [value]="l.value" [selected]="l.value === level()">{{ l.label }}: {{ l.help }}</option> }
+    </select>
+  </label>
+  <div class="fld">
+    <span class="sd-label">Able to</span>
+    @for (a of abilities; track a.value) {
+      <label class="chk"><input type="checkbox" [checked]="can().includes(a.value)" (change)="setCan(a.value, $any($event.target).checked)" /> {{ a.label }}</label>
+    }
+  </div>
+  <label class="fld">
+    <span class="sd-label">Tasks at the same time</span>
+    <input class="sd-field" type="number" min="1" max="10" step="1" [value]="parallel()" (input)="parallel.set($any($event.target).valueAsNumber || 0)" />
+    <span class="sd-small sd-muted">1 to 10. More than 1 only if the program can run helpers side by side.</span>
+  </label>
+  <h5 class="sd-label fld">Roles</h5>
   @for (r of roles; track r.value) {
     <label class="fld">
       <span class="chk"><input type="checkbox" [checked]="picked().includes(r.value)" (change)="pick(r.value, $any($event.target).checked)" /> {{ r.label }}</span>

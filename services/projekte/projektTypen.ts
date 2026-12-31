@@ -88,6 +88,9 @@ export interface ProjektZeile {
     readonly kurz?: string;
     readonly geaendert?: number;
     readonly versionen?: readonly ProjektVersionVerweis[];
+    /** Mindeststufe des Workers (1 leicht, 2 mittel, 3 stark) und noetige Faehigkeiten; fehlt = jeder. */
+    readonly stufe?: number;
+    readonly braucht?: readonly string[];
 }
 
 /** Fortsetzung von `wartet`: die naechste Seite beginnt nach dieser Zeile (geaendertAm `am`, Knoten `vor`). */
@@ -105,6 +108,8 @@ export interface ProjektEreignisDaten {
     readonly am: number;
     readonly statusNach: string | null;
     readonly kurz: string;
+    /** Nur Worker: mit welchem Modell. */
+    readonly modell?: string;
 }
 
 /**

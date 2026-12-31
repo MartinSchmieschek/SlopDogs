@@ -65,8 +65,16 @@ async function aufgabe(pid: string, titel: string, frei = false, eltern?: number
     return knoten;
 }
 
-async function worker(pid: string, name: string, rollen: string[], einweisung = ''): Promise<{ wid: string; schluessel: string }> {
-    const e = await dienst.eintragen('u1', pid, { name, rollen, einweisung });
+const PROFIL = { modell: 'Modell M', stufe: 2 };
+
+async function worker(
+    pid: string,
+    name: string,
+    rollen: string[],
+    einweisung = '',
+    profil: Record<string, unknown> = {},
+): Promise<{ wid: string; schluessel: string }> {
+    const e = await dienst.eintragen('u1', pid, { ...PROFIL, name, rollen, einweisung, ...profil });
     assert.ok(e.ok);
     return e.daten;
 }
@@ -77,7 +85,7 @@ async function ruf(
     schluessel?: string,
     body: unknown = {},
 ): Promise<{ s: number | string; b: any }> {
-    const r = await dienst[weg](schluessel, body);
+    const r = await dienst[weg](schluessel, body as any);
     return r.ok ? { s: 200, b: { daten: r.daten } } : { s: r.fehler, b: r };
 }
 
@@ -87,14 +95,25 @@ async function stand(pid: string, nr: number): Promise<string> {
 
 test('Schluessel: gilt unbefristet, nur der Hash liegt in der Datenbank; ein neuer macht den alten sofort tot', async () => {
     const pid = await projekt();
-    const e = await dienst.eintragen('u1', pid, { name: ' Laptop  eins ', rollen: ['bauen', 'planen', 'bauen'] });
+    const e = await dienst.eintragen('u1', pid, { ...PROFIL, name: ' Laptop  eins ', rollen: ['bauen', 'planen', 'bauen'] });
     assert.ok(e.ok);
     const { wid, schluessel } = e.daten;
     assert.match(schluessel, /^sdworker_[\w-]{43}$/);
     const vorher = await dienst.liste('u1', pid);
     assert.ok(vorher.ok);
-    assert.deepEqual(vorher.daten, [
-        { wid, name: 'Laptop eins', rollen: ['planen', 'bauen'], einweisung: '', gesehenAm: null, stueck: null },
+    assert.deepEqual(vorher.daten.ohneWorker, []);
+    assert.deepEqual(vorher.daten.worker, [
+        {
+            wid,
+            name: 'Laptop eins',
+            rollen: ['planen', 'bauen'],
+            einweisung: '',
+            ...PROFIL,
+            kann: [],
+            gleichzeitig: 1,
+            gesehenAm: null,
+            stuecke: [],
+        },
     ]);
     const zeilen = JSON.stringify(await prisma.projektWorker.findMany({ where: { pid } }), (_k, v) =>
         typeof v === 'bigint' ? Number(v) : v,
@@ -147,17 +166,30 @@ test('Verwaltung: nur der Besitzer; Name und Rollen werden geprueft; hoechstens 
     const da = await worker(pid, 'A', ['bauen']);
     const fremde = [
         dienst.liste('u2', pid),
-        dienst.eintragen('u2', pid, { name: 'A', rollen: ['bauen'] }),
+        dienst.eintragen('u2', pid, { ...PROFIL, name: 'A', rollen: ['bauen'] }),
         dienst.aendern('u2', pid, da.wid, { name: 'B' }),
         dienst.neuerSchluessel('u2', pid, da.wid),
         dienst.entfernen('u2', pid, da.wid),
         dienst.entfernen('u1', await projekt(), da.wid),
     ];
     for (const r of await Promise.all(fremde)) assert.ok(!r.ok && r.fehler === 'nicht_gefunden', 'ein fremdes Projekt sieht aus wie keins');
-    for (const kaputt of [{ name: '', rollen: ['bauen'] }, { name: 'x', rollen: [] }, { name: 'x', rollen: ['besitzer'] }, { name: 'x' }])
-        assert.equal((await dienst.eintragen('u1', pid, kaputt)).ok, false);
-    for (let i = 1; i < MAX_WORKER_JE_PROJEKT; i++) assert.ok((await dienst.eintragen('u1', pid, { name: `w${i}`, rollen: ['bauen'] })).ok);
-    const zuViel = await dienst.eintragen('u1', pid, { name: 'mehr', rollen: ['bauen'] });
+    for (const kaputt of [
+        { name: '' },
+        { rollen: [] },
+        { rollen: ['besitzer'] },
+        { rollen: undefined },
+        { modell: ' ' },
+        { modell: 'x'.repeat(61) },
+        { stufe: 4 },
+        { stufe: undefined },
+        { kann: ['alles'] },
+        { gleichzeitig: 0 },
+        { gleichzeitig: 11 },
+    ])
+        assert.equal((await dienst.eintragen('u1', pid, { ...PROFIL, name: 'x', rollen: ['bauen'], ...kaputt })).ok, false);
+    for (let i = 1; i < MAX_WORKER_JE_PROJEKT; i++)
+        assert.ok((await dienst.eintragen('u1', pid, { ...PROFIL, name: `w${i}`, rollen: ['bauen'] })).ok);
+    const zuViel = await dienst.eintragen('u1', pid, { ...PROFIL, name: 'mehr', rollen: ['bauen'] });
     assert.ok(!zuViel.ok && zuViel.fehler === 'zu_viele');
 });
 
@@ -183,8 +215,8 @@ test('ein Durchgang mit zwei Workern, zeitversetzt: der zweite arbeitet nur mit 
     const [f] = (await store.schlank(pid)).filter((k) => k.art === 'frage');
     await mensch(pid, { op: 'antworten', knoten: f.nr, ver: 1, text: '720 mm' });
     const nochmal = (await ruf('naechste', a.schluessel)).b.daten;
-    assert.deepEqual(nochmal.fragen, [{ nr: f.nr, frage: 'Wie lang?', antwort: '720 mm' }]);
-    assert.deepEqual(nochmal.vorher, [{ art: 'geprueft_fragen', text: 'Mass fehlt' }]);
+    assert.deepEqual(nochmal.fragen, [{ nr: f.nr, frage: 'Wie lang?', antwort: '720 mm', von: 'mensch' }]);
+    assert.deepEqual(nochmal.vorher, [{ art: 'geprueft_fragen', text: 'Mass fehlt', modell: 'Modell M' }]);
     assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'bereit', befund: 'klar' })).b.daten.status, 'bereit');
     assert.equal((await ruf('naechste', a.schluessel)).b.daten, null, 'ohne Freigabe baut niemand');
     await mensch(pid, { op: 'freigeben', knoten: nr, ver: 1 });
@@ -429,4 +461,245 @@ test('volles Projekt: die Aufgabe bleibt nicht haengen, auch wenn die Frage kein
     }
     const zweiter = await worker(pid, 'Z', ['bauen']);
     assert.equal(((await dienst.naechste(zweiter.schluessel)) as any).daten?.knoten, nr, 'nach Ablauf wieder frei');
+});
+
+// ------------------------------------------------------------------ Modelle, Stufen, mehrere Stuecke, Recherche, Warten
+
+const nimmt = async (w: { schluessel: string }, wunsch?: any): Promise<number | null> => {
+    uhr += 1000;
+    const r = await dienst.naechste(w.schluessel, wunsch);
+    assert.ok(r.ok, JSON.stringify(r));
+    return r.daten?.knoten ?? null;
+};
+const liefert = async (w: { schluessel: string }, knoten: number, ergebnis: string, mehr: Record<string, unknown> = {}): Promise<any> => {
+    uhr += 1000;
+    return dienst.liefern(w.schluessel, { knoten, ergebnis, befund: `Bericht ${ergebnis}`, ...mehr });
+};
+const zeile = async (pid: string, nr: number) => (await store.knoten(pid, [nr], true))[0];
+async function frei(pid: string, titel: string, bedarf: Record<string, unknown> = {}): Promise<number> {
+    const nr = await aufgabe(pid, titel);
+    await mensch(pid, { op: 'pruefen', knoten: nr, ver: 1, ergebnis: 'bereit' });
+    await mensch(pid, { op: 'freigeben', knoten: nr, ver: 1, ...bedarf });
+    return nr;
+}
+
+test('mehrere Stuecke zugleich: bis zur Grenze immer neue, jedes einzeln lieferbar, keins doppelt', async () => {
+    const pid = await projekt();
+    const [a, b, c] = [await frei(pid, 'A'), await frei(pid, 'B'), await frei(pid, 'C')];
+    const w = await worker(pid, 'W', ['bauen'], '', { gleichzeitig: 2 });
+    const zwei = await Promise.all([dienst.naechste(w.schluessel), dienst.naechste(w.schluessel)]);
+    assert.deepEqual(zwei.map((r) => r.ok && r.daten?.knoten).sort(), [a, b]);
+    assert.equal(await nimmt(w), null, 'Haende voll');
+    const haelt = await dienst.haelt(w.schluessel);
+    assert.deepEqual(haelt.ok && haelt.daten.map((s) => s.knoten).sort(), [a, b]);
+    assert.equal(await nimmt(w, { knoten: b }), b, 'ein gehaltenes noch einmal');
+    assert.equal((await dienst.naechste(w.schluessel, { knoten: c })).ok, false);
+    const ohneNr = await dienst.zurueckgeben(w.schluessel);
+    assert.match(ohneNr.ok ? '' : ohneNr.text, /say which task/);
+    assert.ok((await liefert(w, b, 'erledigt')).ok);
+    assert.equal(await stand(pid, a), 'in_arbeit', 'das andere Stueck bleibt');
+    assert.equal(await nimmt(w), c);
+    uhr += WORKER_FRIST_MS + 1;
+    const anderer = await worker(pid, 'X', ['bauen'], '', { gleichzeitig: 5 });
+    assert.deepEqual([await nimmt(anderer), await nimmt(anderer)].sort(), [a, c], 'nach der Frist sind alle wieder frei');
+});
+
+test('Verteilen: Stufe und Faehigkeiten muessen reichen, das Schwerste zuerst; der Besitzer sieht, was liegen bleibt', async () => {
+    const pid = await projekt();
+    const leicht = await frei(pid, 'leicht');
+    const schwer = await frei(pid, 'schwer', { stufe: 3 });
+    const web = await frei(pid, 'web', { stufe: 1, braucht: ['web'] });
+    const klein = await worker(pid, 'Klein', ['bauen'], '', { stufe: 1 });
+    const gross = await worker(pid, 'Gross', ['bauen'], '', { stufe: 3, modell: 'Gross', gleichzeitig: 3 });
+    const sicht = await dienst.liste('u1', pid);
+    assert.deepEqual(sicht.ok && sicht.daten.ohneWorker, [{ knoten: web, titel: 'web', stufe: 1, braucht: ['web'] }]);
+    assert.equal(await nimmt(gross), schwer);
+    assert.equal(await nimmt(klein), leicht);
+    assert.equal(await nimmt(gross), null);
+    assert.ok((await dienst.aendern('u1', pid, gross.wid, { kann: ['web'] })).ok);
+    assert.equal(await nimmt(gross), web);
+    assert.equal((await store.knoten(pid, [schwer], false))[0].ver, 1);
+});
+
+test('Planer legt Stufe und Faehigkeiten fest und sieht, was die Worker koennen; der Mensch kann die Stufe beim Freigeben aendern', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const w = await worker(pid, 'P', ['planen', 'bauen'], '', { stufe: 3, kann: ['code'] });
+    const auftrag = await dienst.naechste(w.schluessel);
+    assert.deepEqual(auftrag.ok && auftrag.daten?.team, { bauer: [{ stufe: 3, kann: ['code'] }], recherche: false });
+    assert.equal((await liefert(w, nr, 'bereit', { stufe: 7 })).ok, false);
+    assert.ok((await liefert(w, nr, 'bereit', { stufe: 2, braucht: ['code'] })).ok);
+    let k = await zeile(pid, nr);
+    assert.deepEqual([k.stufe, k.braucht, k.status], [2, 'code', 'bereit']);
+    await mensch(pid, { op: 'freigeben', knoten: nr, ver: 1, stufe: 3 });
+    k = await zeile(pid, nr);
+    assert.deepEqual([k.stufe, k.braucht, k.freigabeVer], [3, 'code', 1]);
+    const [e] = await store.ereignisse(pid, { knotenNrs: [nr], art: 'geprueft_bereit', grenze: 1 });
+    assert.equal(e.modell, 'Modell M');
+});
+
+test('pruefen soll ein anderes Modell; nur wenn keins eingetragen ist, darf dasselbe', async () => {
+    const pid = await projekt();
+    const nr = await frei(pid, 'A', { stufe: 2 });
+    const bauer = await worker(pid, 'B', ['bauen'], '', { modell: 'Claude Opus 5' });
+    const gleich = await worker(pid, 'G', ['pruefen'], '', { modell: 'claude-opus 5' });
+    const schwach = await worker(pid, 'S', ['pruefen'], '', { modell: 'Klein', stufe: 1 });
+    const anders = await worker(pid, 'A', ['pruefen'], '', { modell: 'Anderes' });
+    await nimmt(bauer);
+    await liefert(bauer, nr, 'erledigt');
+    assert.equal(await nimmt(gleich), null);
+    assert.equal(await nimmt(schwach), null, 'zu schwach fuer die Aufgabe');
+    assert.equal(await nimmt(anders), nr);
+    assert.ok((await dienst.entfernen('u1', pid, anders.wid)).ok);
+    assert.equal(await nimmt(gleich), nr);
+});
+
+test('gescheitert: ein anderer versucht es mit dem Bericht, nach zweien ein staerkerer, danach der Mensch', async () => {
+    const pid = await projekt();
+    const nr = await frei(pid, 'A');
+    const a = await worker(pid, 'A', ['bauen'], '', { stufe: 1 });
+    const b = await worker(pid, 'B', ['bauen'], '', { stufe: 1 });
+    const stark = await worker(pid, 'S', ['bauen'], '', { stufe: 3, modell: 'Stark' });
+    assert.equal(await nimmt(a), nr);
+    assert.ok((await liefert(a, nr, 'gescheitert', { befund: 'geht nicht\nweil' })).ok);
+    assert.equal(await stand(pid, nr), 'freigegeben');
+    assert.equal(await nimmt(a), null, 'nicht noch einmal derselbe');
+    const zweiter = await dienst.naechste(b.schluessel);
+    assert.ok(zweiter.ok && zweiter.daten?.vorher.some((v) => v.art === 'gescheitert' && v.text === 'geht nicht\nweil'));
+    await liefert(b, nr, 'gescheitert');
+    const k = await zeile(pid, nr);
+    assert.deepEqual([k.status, k.stufe, k.ver, k.freigabeVer], ['freigegeben', 2, 1, 1], 'hochgestuft, die Freigabe gilt weiter');
+    assert.equal(await nimmt(b), null);
+    assert.equal(await nimmt(stark), nr);
+    await liefert(stark, nr, 'gescheitert');
+    assert.equal(await stand(pid, nr), 'rueckfrage', 'niemand mehr da: der Mensch');
+});
+
+test('ein Worker allein, oder mit Fragen im Bericht: gescheitert geht sofort an den Menschen', async () => {
+    const pid = await projekt();
+    const nr = await frei(pid, 'A');
+    const a = await worker(pid, 'A', ['bauen']);
+    await nimmt(a);
+    await liefert(a, nr, 'gescheitert');
+    assert.equal(await stand(pid, nr), 'rueckfrage');
+    const zwei = await frei(pid, 'B');
+    await worker(pid, 'B', ['bauen']);
+    assert.equal(await nimmt(a), zwei);
+    await liefert(a, zwei, 'gescheitert', { fragen: [{ titel: 'Darf ich?' }] });
+    assert.equal(await stand(pid, zwei), 'rueckfrage');
+});
+
+test('zwei Einwaende zum selben Bau: ein staerkerer baut neu; gibt es keinen, bleibt es beim Menschen', async () => {
+    for (const mitStarkem of [true, false]) {
+        const pid = await projekt();
+        const nr = await frei(pid, 'A');
+        const bauer = await worker(pid, 'B', ['bauen'], '', { stufe: 2 });
+        const p1 = await worker(pid, 'P1', ['pruefen'], '', { modell: 'P', stufe: 3 });
+        const p2 = await worker(pid, 'P2', ['pruefen'], '', { modell: 'P', stufe: 3 });
+        const stark = mitStarkem ? await worker(pid, 'S', ['bauen'], '', { stufe: 3 }) : null;
+        assert.equal(await nimmt(bauer), nr);
+        await liefert(bauer, nr, 'erledigt');
+        for (const p of [p1, p2]) {
+            assert.equal(await nimmt(p), nr);
+            assert.equal(await stand(pid, nr), 'abnahme');
+            assert.ok((await liefert(p, nr, 'einwand')).ok);
+        }
+        assert.equal(await stand(pid, nr), mitStarkem ? 'freigegeben' : 'abnahme');
+        if (!stark) continue;
+        assert.equal((await zeile(pid, nr)).stufe, 3);
+        assert.equal(await nimmt(bauer), null);
+        assert.equal(await nimmt(stark), nr);
+        await liefert(stark, nr, 'erledigt');
+        assert.equal(await nimmt(p1), nr, 'der neue Bau wird neu geprueft');
+    }
+});
+
+test('Recherche: der Planer fragt, ein Worker antwortet mit seiner Herkunft, erst dann wird geplant', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'A');
+    const planer = await worker(pid, 'P', ['planen']);
+    const fragen = {
+        fragen: [
+            { titel: 'Welche Norm?', recherche: true },
+            { titel: 'Welcher Preis?', recherche: true },
+        ],
+    };
+    await nimmt(planer);
+    const ohne = await liefert(planer, nr, 'fragen', fragen);
+    assert.match(ohne.ok ? '' : ohne.text, /research worker/);
+    const r = await worker(pid, 'R', ['recherchieren'], '', { modell: 'Sucher', gleichzeitig: 2 });
+    assert.ok((await liefert(planer, nr, 'fragen', fragen)).ok);
+    let k = await zeile(pid, nr);
+    assert.deepEqual([k.status, k.wartetAuf], ['rueckfrage', 'worker']);
+    assert.equal(await nimmt(planer), null);
+    assert.deepEqual([await nimmt(r), await nimmt(r)], [nr + 1, nr + 2]);
+    assert.ok((await liefert(r, nr + 1, 'gefunden', { befund: 'DIN 1' })).ok);
+    assert.equal(await nimmt(planer), null, 'die zweite Recherche ist noch offen');
+    assert.ok((await liefert(r, nr + 2, 'nichts', { befund: 'nirgends' })).ok);
+    const zweite = await zeile(pid, nr + 2);
+    assert.deepEqual([zweite.status, zweite.wartetAuf], ['offen', 'mensch']);
+    const plan = await dienst.naechste(planer.schluessel);
+    assert.ok(plan.ok && plan.daten);
+    assert.deepEqual(
+        plan.daten.fragen.map((f) => [f.antwort, f.von]),
+        [
+            ['DIN 1', 'recherche'],
+            [null, undefined],
+        ],
+    );
+    await mensch(pid, { op: 'antworten', knoten: nr + 2, ver: 1, text: '5 Euro' });
+    const [antwort] = await store.ereignisse(pid, { knotenNrs: [nr + 1], art: 'beantwortet', grenze: 1 });
+    assert.equal(antwort.modell, 'Sucher');
+    k = await zeile(pid, nr);
+    assert.equal(k.status, 'pruefung');
+});
+
+test('Recherche: dreimal ohne Antwort oder kein Rechercheur mehr → die Fragen warten auf den Menschen', async () => {
+    for (const weg of ['dreimal', 'entfernt', 'rolle'] as const) {
+        const pid = await projekt();
+        const nr = await aufgabe(pid, 'A');
+        const planer = await worker(pid, 'P', ['planen']);
+        const r = await worker(pid, 'R', ['recherchieren']);
+        await nimmt(planer);
+        await liefert(planer, nr, 'fragen', { fragen: [{ titel: 'Welche Norm?', recherche: true }] });
+        assert.equal(await nimmt(r), nr + 1);
+        if (weg === 'entfernt') assert.ok((await dienst.entfernen('u1', pid, r.wid)).ok);
+        if (weg === 'rolle') assert.ok((await dienst.aendern('u1', pid, r.wid, { rollen: ['bauen'] })).ok);
+        if (weg === 'dreimal') {
+            assert.ok((await dienst.zurueckgeben(r.schluessel)).ok);
+            assert.equal(await nimmt(r), nr + 1);
+            uhr += WORKER_FRIST_MS + 1;
+            assert.equal(await nimmt(r), nr + 1);
+            assert.ok((await dienst.zurueckgeben(r.schluessel)).ok);
+            assert.equal(await nimmt(r), null);
+        }
+        assert.deepEqual([(await zeile(pid, nr + 1)).wartetAuf, (await zeile(pid, nr)).wartetAuf], ['mensch', 'mensch'], weg);
+    }
+});
+
+test('warten: ein Abruf bleibt offen, bis etwas da ist, und endet mit dem Rauswurf; je Stueck ein Wartender', async () => {
+    const pid = await projekt();
+    const w = await worker(pid, 'W', ['bauen']);
+    const wartet = dienst.naechste(w.schluessel, { warten: 20_000 });
+    await new Promise((los) => setTimeout(los, 100));
+    const zweiter = Date.now();
+    assert.equal(await nimmt(w, { warten: 20_000 }), null, 'mehr Wartende als Haende gibt es nicht');
+    assert.ok(Date.now() - zweiter < 1000);
+    const start = Date.now();
+    const nr = await frei(pid, 'A');
+    dienst.geaendert(pid);
+    const r = await wartet;
+    assert.ok(r.ok && r.daten?.knoten === nr && Date.now() - start < 3000);
+    await liefert(w, nr, 'erledigt');
+    const nochmal = dienst.naechste(w.schluessel, { warten: 20_000 });
+    await new Promise((los) => setTimeout(los, 100));
+    await dienst.entfernen('u1', pid, w.wid);
+    const tot = await nochmal;
+    assert.ok(!tot.ok && tot.fehler === 'schluessel_ungueltig');
+    const kurz = Date.now();
+    const v = await worker(pid, 'V', ['bauen']);
+    const ende = new AbortController();
+    setTimeout(() => ende.abort(), 100);
+    assert.equal(await nimmt(v, { warten: 20_000, signal: ende.signal }), null);
+    assert.ok(Date.now() - kurz < 3000, 'wer auflegt, wartet nicht weiter');
 });
