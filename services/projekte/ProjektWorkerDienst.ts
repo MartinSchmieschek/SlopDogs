@@ -209,9 +209,18 @@ export class ProjektWorkerDienst {
                 still: passende.length > 0,
                 recherche: false,
             }));
+        // Eine zurueckgewiesene Variante planen die anderen im Vergleich nie: fehlt ein Neutraler, plant der Mensch.
+        const leser = this.store.lesend(kopf);
+        for (const k of worker.length > 0 ? await leser.aufgabenIn(['pruefung']) : []) {
+            if (!k.variante) continue;
+            const gegner = await ProjektUebergaenge.gegner(k, leser);
+            const planer = worker.filter((w) => w.rollen.includes('planen') && !gegner.has(w.wid));
+            if (!planer.some((w) => frisch(w, jetzt)))
+                ohneWorker.push({ knoten: k.nr, titel: k.titel, stufe: null, braucht: [], still: planer.length > 0, recherche: false });
+        }
         // Ohne Rechercheur gehen die Fragen von selbst an den Menschen; hier fehlt nur einer, der sich meldet.
         if (worker.length > 0 && !worker.some((w) => w.rollen.includes('recherchieren') && frisch(w, jetzt)))
-            for (const f of await this.store.lesend(kopf).forschungsfragen())
+            for (const f of await leser.forschungsfragen())
                 ohneWorker.push({ knoten: f.nr, titel: f.titel, stufe: null, braucht: [], still: true, recherche: true });
         return { ok: true, daten: { worker: worker.map((w) => ProjektWorkerDienst.sicht(w, stuecke)), ohneWorker } };
     }
@@ -273,6 +282,7 @@ export class ProjektWorkerDienst {
         const geaendert = await this.store.workerAendern(pid, wid, felder, ereignis(nutzerId, 'Worker changed'));
         if (!geaendert) return nichtGefunden();
         if (felder.rollen) await this.gibFrei(pid);
+        if (felder.rollen && !felder.rollen.includes('bauen')) await this.zuweisungLoesen(pid, wid, nutzerId);
         if (felder.rollen) await this.forschungOhneWorker(pid);
         this.melde(pid);
         return { ok: true, daten: { geaendert: true } };
@@ -299,13 +309,13 @@ export class ProjektWorkerDienst {
         return { ok: true, daten: { entfernt: true } };
     }
 
-    /** Der Zugewiesene ist weg: seine Aufgaben darf jeder nehmen, seine unfertige Variante faellt aus dem Vergleich. Gebautes bleibt. */
+    /** Der Zugewiesene ist weg oder baut nicht mehr: seine Aufgaben darf jeder nehmen, seine unfertige Variante faellt aus dem Vergleich. Gebautes bleibt. */
     private async zuweisungLoesen(pid: string, wid: string, nutzerId: string): Promise<void> {
         const schlank = await this.store.schlank(pid);
         const status = new Map(schlank.map((k) => [k.nr, k.status]));
         const seine = schlank.filter((k) => k.fuer === wid && !['abnahme', 'erledigt', 'verworfen'].includes(k.status));
-        for (const { nr, elternNr } of seine) {
-            const variante = elternNr !== null && status.get(elternNr) === 'vergleich';
+        for (const { nr, elternNr, variante: ist } of seine) {
+            const variante = ist && elternNr !== null && status.get(elternNr) === 'vergleich';
             await this.store.aendere<unknown>(pid, async (leser) => {
                 const [k] = await leser.knoten([nr]);
                 if (!k || k.fuer !== wid) return { wert: null };
@@ -444,7 +454,7 @@ export class ProjektWorkerDienst {
             if (stueck.zweck === 'pruefen') return this.befund(stueck, e, leser, worker);
             if (stueck.zweck === 'recherchieren') return this.antwort(stueck, e, leser, worker);
             const fragen = Array.isArray(e.fragen) ? e.fragen : [];
-            const recherche = stueck.zweck === 'planen' && fragen.length > 0 && (await this.forschenMoeglich(leser));
+            const recherche = stueck.zweck === 'planen' && fragen.length > 0 && (await this.forschenMoeglich(stueck.nr, leser));
             if (!recherche && fragen.some((f) => objekt(f) && f.recherche === true))
                 return {
                     abbruch: true,
@@ -535,6 +545,7 @@ export class ProjektWorkerDienst {
         // Fragen unter verworfenen oder laengst weiteren Aufgaben braucht niemand mehr.
         const eltern = fragen.length > 0 ? await leser.knoten([...inKlaerung].filter((nr): nr is number => nr !== null)) : [];
         const gefragt = new Set(eltern.filter((k) => k.status === 'rueckfrage' || k.status === 'pruefung').map((k) => k.nr));
+        const verglichen = (await leser.aufgabenIn(['vergleich'])).length > 0;
         for (const rolle of REIHENFOLGE) {
             if (!ich.rollen.includes(rolle)) continue;
             const passend = (rolle === 'recherchieren' ? fragen.filter((f) => f.elternNr !== null && gefragt.has(f.elternNr)) : aufgaben)
@@ -557,12 +568,12 @@ export class ProjektWorkerDienst {
                 let daran = 0;
                 for (const s of fremde)
                     if (s.nr === k.nr && s.zweck === rolle && s.bis > jetzt && (await ProjektWorkerDienst.gilt(s, k, leser))) daran++;
-                // Wer selbst eine Variante baut, prueft keine andere, und plant sie nur, wenn es sonst keiner kann.
-                const gegner = rolle === 'pruefen' || rolle === 'planen' ? await ProjektWorkerDienst.gegner(k, leser) : new Set<string>();
+                // Wer im selben Vergleich antritt, bekommt nichts, was zur Variante eines anderen gehoert.
+                const gegner = verglichen ? await ProjektUebergaenge.gegner(k, leser) : new Set<string>();
+                if (gegner.has(ich.wid)) continue;
                 const neutral = aktive.filter((w) => !gegner.has(w.wid));
-                if (gegner.has(ich.wid) && (rolle === 'pruefen' || neutral.some((w) => w.rollen.includes('planen')))) continue;
                 if (rolle === 'pruefen' ? !ProjektWorkerDienst.darfPruefen(ich, k, daran, e, neutral) : daran > 0) continue;
-                if (rolle === 'bauen' && !ProjektWorkerDienst.darfBauen(ich, k, e, aktive)) continue;
+                if (rolle === 'bauen' && !ProjektWorkerDienst.darfBauen(ich, k, e, neutral)) continue;
                 const s = setze(k.nr, rolle, k.ver);
                 if (rolle !== 'bauen') return { wert: s, stuecke: { setze: s, loese: tot } };
                 const plan = await this.uebergang(ich, { op: 'uebernehmen', knoten: k.nr, ver: k.ver }, leser);
@@ -571,15 +582,6 @@ export class ProjektWorkerDienst {
             }
         }
         return nichts;
-    }
-
-    /** Wer in einem laufenden Vergleich eine andere Variante baut als `k`. */
-    private static async gegner(k: ProjektKnotenZeile, leser: ProjektTxLeser): Promise<Set<string>> {
-        if (!k.fuer || k.elternNr === null) return new Set();
-        const [aufgabe] = await leser.knoten([k.elternNr]);
-        if (aufgabe?.status !== 'vergleich') return new Set();
-        const andere = (await leser.kinder(k.elternNr)).filter((g) => g.nr !== k.nr && g.status !== 'verworfen');
-        return new Set(andere.flatMap((g) => (g.fuer ? [g.fuer] : [])));
     }
 
     /**
@@ -671,9 +673,11 @@ export class ProjektWorkerDienst {
 
     // ------------------------------------------------------------------ Recherche
 
-    private async forschenMoeglich(leser: ProjektTxLeser): Promise<boolean> {
+    private async forschenMoeglich(nr: number, leser: ProjektTxLeser): Promise<boolean> {
         const jetzt = this.uhr();
-        return (await leser.alleWorker()).some((w) => w.rollen.includes('recherchieren') && frisch(w, jetzt));
+        const [k] = await leser.knoten([nr]);
+        const gegner = await ProjektUebergaenge.gegner(k, leser);
+        return (await leser.alleWorker()).some((w) => !gegner.has(w.wid) && w.rollen.includes('recherchieren') && frisch(w, jetzt));
     }
 
     /** Rueckfragen des Planers, seit ein Mensch die Aufgabe angefasst oder eine Frage dazu beantwortet hat. */
@@ -695,10 +699,6 @@ export class ProjektWorkerDienst {
         const je = await leser.ereignisseJe([nr, ...fragen.map((f) => f.nr)], ['freigegeben', 'angelegt', 'geaendert', 'beantwortet']);
         const frei = je.get(nr)?.find((e) => e.art === 'freigegeben')?.nr ?? 0;
         return fragen.some((f) => (je.get(f.nr)?.[0]?.nr ?? 0) > frei);
-    }
-
-    private static async jemandForscht(leser: ProjektTxLeser): Promise<boolean> {
-        return (await leser.alleWorker()).some((w) => w.rollen.includes('recherchieren'));
     }
 
     /** Die Antwort auf eine Frage an die Recherche; nichts gefunden → die Frage geht mit dem Bericht an den Menschen. */
@@ -758,8 +758,12 @@ export class ProjektWorkerDienst {
     /** Recherchiert niemand mehr, warten die offenen Fragen daran sonst fuer immer. */
     private async forschungOhneWorker(pid: string): Promise<void> {
         await this.store.aendere<null>(pid, async (leser) => {
-            if (await ProjektWorkerDienst.jemandForscht(leser)) return { wert: null };
-            const offen = (await leser.forschungsfragen()).map((f) => f.nr);
+            const forscher = (await leser.alleWorker()).filter((w) => w.rollen.includes('recherchieren'));
+            const offen: number[] = [];
+            for (const f of await leser.forschungsfragen()) {
+                const gegner = forscher.length > 0 ? await ProjektUebergaenge.gegner(f, leser) : new Set<string>();
+                if (!forscher.some((w) => !gegner.has(w.wid))) offen.push(f.nr);
+            }
             return offen.length > 0
                 ? ProjektWorkerDienst.anMensch(offen, leser, 'No research worker is left in this project.')
                 : { wert: null };
@@ -1003,7 +1007,7 @@ export class ProjektWorkerDienst {
         // Eine Variante bringt mit, was an der verglichenen Aufgabe geklaert und geplant wurde.
         const je0 = new Map(schlank.map((k) => [k.nr, k]));
         const selbst = je0.get(s.nr);
-        const oben = selbst?.fuer && selbst.elternNr !== null ? je0.get(selbst.elternNr) : undefined;
+        const oben = selbst?.variante && selbst.elternNr !== null ? je0.get(selbst.elternNr) : undefined;
         const basis = oben?.status === 'vergleich' ? oben.nr : null;
         const fragen = schlank.filter(
             (k) => k.elternNr !== null && (k.elternNr === s.nr || k.elternNr === basis) && k.art === 'frage' && k.status !== 'verworfen',

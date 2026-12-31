@@ -138,6 +138,8 @@ export interface ProjektDetailDaten {
         /** Ein Worker haelt die Aufgabe (`in_arbeit`) — wer, verraet die Ansicht nicht. */
         readonly genommen: boolean;
         /** Der Lesende ist selbst der Halter. */
+        /** Name des zugewiesenen Workers; nur ab editor, nie fuer Worker. */
+        readonly fuer?: string;
         readonly vonDir: boolean;
     };
     readonly text: string;

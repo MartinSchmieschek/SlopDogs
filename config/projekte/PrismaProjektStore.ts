@@ -80,6 +80,7 @@ const KNOTEN_OHNE_TEXT = {
     stufe: true,
     braucht: true,
     fuer: true,
+    variante: true,
     vonArt: true,
     von: true,
     angelegtAm: true,
@@ -217,7 +218,7 @@ export class PrismaProjektStore implements IProjektStore {
     async schlank(pid: string): Promise<ProjektKnotenSchlank[]> {
         return this.prisma.projektKnoten.findMany({
             where: { pid },
-            select: { nr: true, elternNr: true, art: true, status: true, wartetAuf: true, titel: true, fuer: true },
+            select: { nr: true, elternNr: true, art: true, status: true, wartetAuf: true, titel: true, fuer: true, variante: true },
             orderBy: { nr: 'asc' },
         });
     }
@@ -828,6 +829,7 @@ export class PrismaProjektStore implements IProjektStore {
             stufe: k.stufe ?? null,
             braucht: k.braucht ?? null,
             fuer: k.fuer ?? null,
+            variante: k.variante ?? false,
             vonArt: k.vonArt,
             von: k.von,
             angelegtAm: BigInt(k.angelegtAm ?? jetzt),

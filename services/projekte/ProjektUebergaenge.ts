@@ -587,7 +587,8 @@ export class ProjektUebergaenge {
     private async wechsel(op: ProjektOp, p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.knoten(leser, f.knoten!, f.ver);
         const w = this.regelFuer(op, k, f);
-        p.aendere(k, { status: w.nach, wartetAuf: w.wartetAuf, ...(w.setze ?? {}) });
+        const frei = op === 'freigeben' && !(await ProjektUebergaenge.bleibtSeine(leser, k));
+        p.aendere(k, { status: w.nach, wartetAuf: w.wartetAuf, ...(w.setze ?? {}), ...(frei ? { fuer: null } : {}) });
         const ereignis = p.ereignis({
             knotenNr: k.nr,
             art: w.ereignis,
@@ -604,6 +605,24 @@ export class ProjektUebergaenge {
     }
 
     // ------------------------------------------------------------------ Zuweisen und Vergleichen
+
+    /** Freigabe ohne `worker` gilt fuer alle. Nur eine Variante bleibt bei ihrem Worker, solange es ihn gibt und er baut. */
+    private static async bleibtSeine(leser: ProjektTxLeser, k: ProjektKnotenZeile): Promise<boolean> {
+        if (!k.variante || k.fuer === null) return false;
+        return (await leser.alleWorker()).some((w) => w.wid === k.fuer && w.rollen.includes('bauen'));
+    }
+
+    /**
+     * Die Worker (wid), die in einem laufenden Vergleich gegen die Variante antreten, zu der `k` gehoert (sie selbst oder etwas
+     * darunter). Sie bekommen daran keine Arbeit, gleich welcher Rolle: jeder Auftrag traegt Inhalte der Variante.
+     */
+    static async gegner(k: ProjektKnotenZeile, leser: ProjektTxLeser): Promise<Set<string>> {
+        const weg = [k, ...(await leser.vorfahren(k.nr))];
+        const i = weg.findIndex((x, j) => x.variante && weg[j + 1]?.status === 'vergleich');
+        if (i < 0) return new Set();
+        const andere = (await leser.kinder(weg[i + 1].nr)).filter((g) => g.variante && g.nr !== weg[i].nr && g.status !== 'verworfen');
+        return new Set(andere.flatMap((g) => (g.fuer ? [g.fuer] : [])));
+    }
 
     /**
      * Freigabe fuer bestimmte Worker. Einer: die Aufgabe selbst gehoert ihm. Mehrere: die Aufgabe steht in `vergleich`, und je
@@ -626,6 +645,8 @@ export class ProjektUebergaenge {
             return treffer[0];
         });
         if (new Set(worker.map((w) => w.wid)).size !== worker.length) throw new Abgelehnt(abbruch('ungueltig', 'worker_doppelt'));
+        const gegner = await ProjektUebergaenge.gegner(k, leser);
+        if (worker.some((w) => gegner.has(w.wid))) throw new Abgelehnt(abbruch('ungueltig', 'worker_im_vergleich'));
         const freigabe = { freigabeVer: k.ver, freigabeVon: this.aufrufer.nutzerId ?? '', ...ProjektUebergaenge.bedarf(f) };
         const einer = worker.length === 1;
         const status = einer ? 'freigegeben' : 'vergleich';
@@ -637,7 +658,8 @@ export class ProjektUebergaenge {
             statusVon: k.status,
             statusNach: status,
             knotenVer: k.ver,
-            kurz: kappe(`fuer ${worker.map((w) => w.name).join(', ')}`, GRENZE_KURZ),
+            // Ohne Namen: den Verlauf lesen auch Besucher.
+            kurz: einer ? 'zugewiesen' : `Vergleich mit ${worker.length} Varianten`,
             wartetAuf,
         });
         const daten = { ansicht: 'schreiben', op: 'freigeben', knoten: k.nr, ver: k.ver, status, wartetAuf, ereignis } as const;
@@ -645,7 +667,8 @@ export class ProjektUebergaenge {
 
         const { vorfahren } = await ProjektUebergaenge.eltern(leser, k.nr);
         // Ein Vergleich im Vergleich haette zwei Entscheidungen fuer ein Ergebnis.
-        if (vorfahren[0]?.status === 'vergleich') throw new Abgelehnt(abbruch('ungueltig', 'vergleich_im_vergleich'));
+        if ([k, ...vorfahren].some((v) => v.variante && !ABGESCHLOSSEN.has(v.status)))
+            throw new Abgelehnt(abbruch('ungueltig', 'vergleich_im_vergleich'));
         const [voll] = await leser.knoten([k.nr], true);
         const angelegt = worker.map((w, i) => {
             const neu = p.knoten({
@@ -662,13 +685,14 @@ export class ProjektUebergaenge {
                 stufe: f.stufe ?? k.stufe,
                 braucht: f.braucht === undefined ? k.braucht : f.braucht,
                 fuer: w.wid,
+                variante: true,
             });
             p.ereignis({
                 knotenNr: neu.verweis,
                 art: 'freigegeben',
                 statusNach: 'freigegeben',
                 knotenVer: 1,
-                kurz: kappe(`fuer ${w.name}`, GRENZE_KURZ),
+                kurz: 'Variante',
                 wartetAuf: 'worker',
             });
             return neu.nr;
@@ -718,13 +742,17 @@ export class ProjektUebergaenge {
         k: ProjektKnotenZeile,
         op: 'abnehmen' | 'verwerfen',
     ): Promise<void> {
-        if (k.status === 'vergleich')
-            return ProjektUebergaenge.verwirfVarianten(p, leser, await ProjektUebergaenge.varianten(leser, k.nr), 'Vergleich verworfen');
-        const [aufgabe] = k.fuer !== null && k.elternNr !== null ? await leser.knoten([k.elternNr]) : [];
+        if (k.status === 'vergleich') {
+            const varianten = await ProjektUebergaenge.varianten(leser, k.nr);
+            // Wie bei jeder Aufgabe in Arbeit: erst zuruecksetzen, das darf nicht jeder.
+            if (varianten.some((v) => v.status === 'in_arbeit')) throw new Abgelehnt(abbruch('konflikt', 'variante_in_arbeit', k));
+            return ProjektUebergaenge.verwirfVarianten(p, leser, varianten, 'Vergleich verworfen');
+        }
+        const [aufgabe] = k.variante && k.elternNr !== null ? await leser.knoten([k.elternNr]) : [];
         if (aufgabe?.status !== 'vergleich') return;
         const andere = (await ProjektUebergaenge.varianten(leser, aufgabe.nr)).filter((v) => v.nr !== k.nr);
         if (op === 'verwerfen') {
-            ProjektUebergaenge.verwirf(p, await leser.offeneKindFragen(k.nr), 'Variante verworfen');
+            ProjektUebergaenge.verwirf(p, await ProjektUebergaenge.offenUnter(leser, k.nr), 'Variante verworfen');
             if (andere.length === 0) ProjektUebergaenge.vergleichZurueck(p, aufgabe, 'keine Variante uebrig');
             return;
         }
@@ -743,17 +771,27 @@ export class ProjektUebergaenge {
 
     /** Die noch lebenden Varianten eines Vergleichs. */
     private static async varianten(leser: ProjektTxLeser, nr: number): Promise<ProjektKnotenZeile[]> {
-        return (await leser.kinder(nr)).filter((v) => v.art === 'aufgabe' && v.fuer !== null && !ABGESCHLOSSEN.has(v.status));
+        return (await leser.kinder(nr)).filter((v) => v.variante && !ABGESCHLOSSEN.has(v.status));
     }
 
-    /** Auch mitten im Bauen: der Halter verliert sein Stueck. Offene Fragen einer Variante gehen mit. */
+    /** Auch mitten im Bauen: der Halter verliert sein Stueck. Was unter einer Variante noch offen ist, geht mit. */
     private static async verwirfVarianten(
         p: Planung,
         leser: ProjektTxLeser,
         varianten: readonly ProjektKnotenZeile[],
         kurz: string,
     ): Promise<void> {
-        for (const v of varianten) ProjektUebergaenge.verwirf(p, [v, ...(await leser.offeneKindFragen(v.nr))], kurz);
+        for (const v of varianten) ProjektUebergaenge.verwirf(p, [v, ...(await ProjektUebergaenge.offenUnter(leser, v.nr))], kurz);
+    }
+
+    /** Offene Aufgaben und Fragen im ganzen Zweig unter `nr`: braucht niemand mehr, wenn die Variante wegfaellt. */
+    private static async offenUnter(leser: ProjektTxLeser, nr: number): Promise<ProjektKnotenZeile[]> {
+        const aus: ProjektKnotenZeile[] = [];
+        for (const k of await leser.kinder(nr)) {
+            if (k.art === 'aufgabe' ? !ABGESCHLOSSEN.has(k.status) : k.art === 'frage' && k.status === 'offen') aus.push(k);
+            aus.push(...(await ProjektUebergaenge.offenUnter(leser, k.nr)));
+        }
+        return aus;
     }
 
     private static verwirf(p: Planung, knoten: readonly ProjektKnotenZeile[], kurz: string): void {
@@ -832,7 +870,14 @@ export class ProjektUebergaenge {
                     wartetAuf: '',
                     ereignis: 'uebernommen',
                     rueckfall: false,
-                    setze: { nimmtVon: this.aufrufer.nutzerId, nimmtSeit: this.uhr() },
+                    setze: {
+                        nimmtVon: this.aufrufer.nutzerId,
+                        nimmtSeit: this.uhr(),
+                        // Wer eine frei gewordene Variante baut, tritt ab jetzt im Vergleich an.
+                        ...(k.variante && k.fuer === null && this.aufrufer.nutzerId.startsWith('worker:')
+                            ? { fuer: this.aufrufer.nutzerId.slice('worker:'.length) }
+                            : {}),
+                    },
                 };
             case 'abnehmen':
                 brauche(['aufgabe'], ['abnahme']);

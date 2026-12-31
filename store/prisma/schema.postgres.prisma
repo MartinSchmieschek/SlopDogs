@@ -248,7 +248,8 @@ model ProjektKnoten {
   nimmtSeit    BigInt?
   stufe        Int?                     // Mindeststufe des Workers (1 leicht, 2 mittel, 3 stark), null = jeder
   braucht      String?                  // Faehigkeiten, mit Komma: web, code, bilder
-  fuer         String?                  // wid des zugewiesenen Workers (auch Variante eines Vergleichs), null = jeder
+  fuer         String?                  // wid des zugewiesenen Workers, null = jeder
+  variante     Boolean @default(false)  // Variante eines Vergleichs: beim Anlegen gesetzt, nie erraten
   vonArt       String                   // agent | gemini | eingang | lauscher | nutzer
   von          String                   // User.id oder '' (anonym)
   angelegtAm   BigInt

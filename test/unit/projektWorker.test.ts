@@ -1114,6 +1114,130 @@ test('Vergleich: abbrechen, alles verwerfen oder einen Worker entfernen laesst n
     for (const v of vier.varianten) assert.equal(await stand(pid, v), 'verworfen');
 });
 
+const lehntAb = async (pid: string, anfrage: Record<string, unknown>, grund: string): Promise<void> => {
+    const r = await new ProjektUebergaenge({ nutzerId: 'u1', vonArt: 'nutzer' }, () => uhr).fuehreAus(store, pid, anfrage);
+    assert.ok(!r.ok);
+    assert.equal(r.grund, grund);
+};
+
+/** Eine bereite Aufgabe unter `eltern`, freigegeben fuer `namen` (fehlt: fuer alle). */
+async function teil(pid: string, titel: string, eltern: number, namen?: string[]): Promise<number> {
+    const k = await aufgabe(pid, titel, false, eltern);
+    await mensch(pid, { op: 'pruefen', knoten: k, ver: 1, ergebnis: 'bereit' });
+    await mensch(pid, { op: 'freigeben', knoten: k, ver: 1, ...(namen ? { worker: namen } : {}) });
+    return k;
+}
+
+test('Vergleich: eine zugewiesene Unteraufgabe ist keine Variante, sie entscheidet nichts und bleibt bei Wahl und Abbruch', async () => {
+    const pid = await projekt();
+    const a = await worker(pid, 'A', ['bauen']);
+    await worker(pid, 'B', ['bauen']);
+    const c = await worker(pid, 'C', ['bauen']);
+    const { k, varianten } = await vergleich(pid, 'Shop', ['A', 'B']);
+    const eins = await teil(pid, 'Impressum', k, ['C']);
+    const zwei = await teil(pid, 'Agb', k, ['C']);
+    assert.equal(await baue(c.schluessel, 'x'), eins);
+    await mensch(pid, { op: 'abnehmen', knoten: eins, ver: 1 });
+    assert.deepEqual([await stand(pid, k), await stand(pid, varianten[0])], ['vergleich', 'freigegeben']);
+    assert.equal(await baue(c.schluessel, 'y'), zwei);
+    const v = await ansichten(pid).zeige({ ansicht: 'vergleich', knoten: k });
+    assert.ok(v.ok && v.daten.ansicht === 'vergleich' && v.daten.varianten.length === 2);
+    await baue(a.schluessel, 'von A');
+    await mensch(pid, { op: 'abnehmen', knoten: varianten[0], ver: 1 });
+    assert.deepEqual([await stand(pid, k), await stand(pid, zwei), await stand(pid, varianten[1])], ['erledigt', 'abnahme', 'verworfen']);
+});
+
+test('Vergleich: kein Gegner bekommt Arbeit aus einer fremden Variante, auch nicht darunter; mit ihr faellt alles darunter weg', async () => {
+    const pid = await projekt();
+    const alle = ['bauen', 'planen', 'recherchieren'];
+    const a = await worker(pid, 'A', alle);
+    const b = await worker(pid, 'B', alle);
+    const { k, varianten } = await vergleich(pid, 'Logo', ['A', 'B']);
+    await baue(b.schluessel, 'von B');
+    await baue(a.schluessel, 'geheim');
+    await mensch(pid, { op: 'zurueckweisen', knoten: varianten[0], ver: 1, text: 'nein' });
+    const [frage] = (await store.schlank(pid)).filter((x) => x.elternNr === varianten[0]);
+    await mensch(pid, { op: 'antworten', knoten: frage.nr, ver: 1, text: 'anders' });
+    assert.equal(await stand(pid, varianten[0]), 'pruefung');
+    assert.equal(await nimmt(b), null);
+
+    // A plant selbst und fragt: B recherchiert das nicht.
+    assert.equal(await nimmt(a), varianten[0]);
+    await liefert(a, varianten[0], 'fragen', { befund: 'geheim', fragen: [{ titel: 'geheim?' }] });
+    assert.equal(await nimmt(b), null);
+    const offen = (await store.schlank(pid)).find((x) => x.elternNr === varianten[0] && x.status === 'offen')!;
+    await mensch(pid, { op: 'antworten', knoten: offen.nr, ver: (await zeile(pid, offen.nr)).ver, text: 'so' });
+    await mensch(pid, { op: 'pruefen', knoten: varianten[0], ver: 1, ergebnis: 'bereit' });
+    await lehntAb(pid, { op: 'freigeben', knoten: varianten[0], ver: 1, worker: ['B'] }, 'worker_im_vergleich');
+
+    // Eine Unteraufgabe der Variante: nicht fuer B, und kein Vergleich darin.
+    const unter = await aufgabe(pid, 'Teil', false, varianten[0]);
+    await mensch(pid, { op: 'pruefen', knoten: unter, ver: 1, ergebnis: 'bereit' });
+    await worker(pid, 'C', ['bauen']);
+    await worker(pid, 'D', ['bauen']);
+    await lehntAb(pid, { op: 'freigeben', knoten: unter, ver: 1, worker: ['C', 'D'] }, 'vergleich_im_vergleich');
+    await lehntAb(pid, { op: 'freigeben', knoten: unter, ver: 1, worker: ['B'] }, 'worker_im_vergleich');
+    await mensch(pid, { op: 'freigeben', knoten: unter, ver: 1 });
+    assert.equal(await nimmt(b), null);
+    await mensch(pid, { op: 'zuruecksetzen', knoten: k });
+    assert.equal(await stand(pid, unter), 'verworfen');
+});
+
+test('Vergleich: baut schon jemand, wird er abgebrochen, nicht verworfen', async () => {
+    const pid = await projekt();
+    const a = await worker(pid, 'A', ['bauen']);
+    await worker(pid, 'B', ['bauen']);
+    const { k, varianten } = await vergleich(pid, 'Halt', ['A', 'B']);
+    assert.equal(await nimmt(a), varianten[0]);
+    await lehntAb(pid, { op: 'verwerfen', knoten: k, ver: 1 }, 'variante_in_arbeit');
+    assert.equal(await stand(pid, varianten[0]), 'in_arbeit');
+    await mensch(pid, { op: 'zuruecksetzen', knoten: k });
+    await mensch(pid, { op: 'verwerfen', knoten: k, ver: 1 });
+});
+
+test('zugewiesen: ohne die Rolle bauen oder mit einer neuen Freigabe fuer alle ist die Aufgabe wieder frei', async () => {
+    const pid = await projekt();
+    const a = await worker(pid, 'A', ['bauen']);
+    const b = await worker(pid, 'B', ['bauen']);
+    const eins = await teil(pid, 'Eins', (await mensch(pid, { op: 'anlegen', art: 'bereich', titel: 'X' })).knoten, ['A']);
+    const d = await ansichten(pid).zeige({ ansicht: 'detail', knoten: eins });
+    assert.ok(d.ok && d.daten.ansicht === 'detail' && d.daten.knoten.fuer === 'A');
+    assert.ok((await dienst.aendern('u1', pid, a.wid, { rollen: ['pruefen'] })).ok);
+    assert.equal(await baue(b.schluessel, 'x'), eins);
+
+    // Gebaut, dann entfernt, dann zurueckgewiesen: die neue Freigabe gilt fuer alle.
+    const c = await worker(pid, 'C', ['bauen']);
+    const zwei = await teil(pid, 'Zwei', eins, ['C']);
+    await baue(c.schluessel, 'y');
+    assert.ok((await dienst.entfernen('u1', pid, c.wid)).ok);
+    await mensch(pid, { op: 'zurueckweisen', knoten: zwei, ver: 1, text: 'nein' });
+    const [frage] = (await store.schlank(pid)).filter((x) => x.elternNr === zwei);
+    await mensch(pid, { op: 'antworten', knoten: frage.nr, ver: 1, text: 'anders' });
+    await mensch(pid, { op: 'pruefen', knoten: zwei, ver: 1, ergebnis: 'bereit' });
+    await mensch(pid, { op: 'freigeben', knoten: zwei, ver: 1 });
+    assert.equal(await nimmt(b), zwei);
+});
+
+test('Vergleich: Zaehler und Verlauf verraten weder den Stand der anderen noch Namen', async () => {
+    const pid = await projekt();
+    const a = await worker(pid, 'Geheimname', ['bauen']);
+    const b = await worker(pid, 'B', ['bauen']);
+    const { k } = await vergleich(pid, 'Zahl', ['Geheimname', 'B']);
+    const sicht = async (): Promise<string> =>
+        JSON.stringify([
+            (await ruf('lesen', b.schluessel, { ansicht: 'ueberblick' })).b,
+            (await ruf('lesen', b.schluessel, { ansicht: 'wartet' })).b,
+            (await ruf('lesen', b.schluessel, { ansicht: 'knoten', knoten: k })).b,
+        ]);
+    const vorher = await sicht();
+    await nimmt(a);
+    assert.equal(await sicht(), vorher);
+    await baue(a.schluessel, 'x');
+    assert.equal(await sicht(), vorher);
+    const v = await new ProjektAnsichten(store, { pid, titel: 'P' }, null, 'leser').zeige({ ansicht: 'verlauf', n: 50 });
+    assert.ok(v.ok && !JSON.stringify(v).includes('Geheimname'));
+});
+
 test('zwei einzeln zugewiesene Aufgaben unter einem Bereich: die Worker pruefen einander ganz normal', async () => {
     const pid = await projekt();
     const { knoten: bereich } = await mensch(pid, { op: 'anlegen', art: 'bereich', titel: 'B' });

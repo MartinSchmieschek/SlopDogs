@@ -132,6 +132,8 @@ export interface ProjektKnotenZeile {
     readonly braucht: string | null;
     /** Nur dieser Worker (wid) baut sie: zugewiesen, oder seine Variante in einem Vergleich; null = jeder passende. */
     readonly fuer: string | null;
+    /** Variante eines Vergleichs: beim Anlegen gesetzt, aendert sich nie. */
+    readonly variante: boolean;
     readonly vonArt: string;
     readonly von: string;
     readonly angelegtAm: number;
@@ -139,7 +141,10 @@ export interface ProjektKnotenZeile {
 }
 
 /** Die schlanke Sicht fuer Ueberblick und Pfade: ohne Kurz- und Langtext. */
-export type ProjektKnotenSchlank = Pick<ProjektKnotenZeile, 'nr' | 'elternNr' | 'art' | 'status' | 'wartetAuf' | 'titel' | 'fuer'>;
+export type ProjektKnotenSchlank = Pick<
+    ProjektKnotenZeile,
+    'nr' | 'elternNr' | 'art' | 'status' | 'wartetAuf' | 'titel' | 'fuer' | 'variante'
+>;
 
 export interface ProjektEreignisZeile {
     readonly pid: string;
@@ -249,6 +254,7 @@ export interface ProjektKnotenNeu {
     readonly stufe?: number | null;
     readonly braucht?: string | null;
     readonly fuer?: string | null;
+    readonly variante?: boolean;
     readonly angelegtAm?: number;
     readonly geaendertAm?: number;
 }

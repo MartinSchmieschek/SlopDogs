@@ -162,7 +162,9 @@ class ProjektBaum {
 
 /** Zeilen eines Berichts, die wie eine Ueberschrift dieser Ansicht aussehen, mit `| ` davor: niemand taeuscht eine Antwort des Menschen vor. */
 function ohneUeberschrift(text: string): string {
-    return text.replace(/^(?=[ \t]*(?:Ergebnis|Planung|Antwort)\b[^\n]*:)/gm, '| ');
+    return text
+        .replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n')
+        .replace(/^(?=[^\p{L}\p{N}\n]*(?:Ergebnis|Planung|Antwort)\b[^\n]*:)/gmu, '| ');
 }
 
 export class ProjektAnsichten {
@@ -183,7 +185,7 @@ export class ProjektAnsichten {
 
     /**
      * Der Baum. Ein Worker sieht die Varianten der anderen, samt allem darunter, erst wenn der Vergleich entschieden ist: sonst
-     * schriebe er ab.
+     * schriebe er ab. Sie fehlen auch in den Zaehlern, die sonst verrieten, wie weit die anderen sind.
      */
     private async schlank(): Promise<ProjektKnotenSchlank[]> {
         const alle = await this.store.schlank(this.kopf.pid);
@@ -191,20 +193,19 @@ export class ProjektAnsichten {
         const status = new Map(alle.map((k) => [k.nr, k.status]));
         const verdeckt = new Set(
             alle
-                .filter(
-                    (k) =>
-                        k.fuer && `worker:${k.fuer}` !== this.betrachter && k.elternNr !== null && status.get(k.elternNr) === 'vergleich',
-                )
+                .filter((k) => k.variante && `worker:${k.fuer}` !== this.betrachter && status.get(k.elternNr ?? 0) === 'vergleich')
                 .map((k) => k.nr),
         );
         for (let vorher = -1; vorher !== verdeckt.size;) {
             vorher = verdeckt.size;
             for (const k of alle) if (k.elternNr !== null && verdeckt.has(k.elternNr)) verdeckt.add(k.nr);
         }
-        this.verdeckt = verdeckt;
-        return alle;
+        const offen = alle.filter((k) => !verdeckt.has(k.nr));
+        this.bekannt = new Set(offen.map((k) => k.nr));
+        return offen;
     }
-    private verdeckt: ReadonlySet<number> = new Set();
+    /** Nur fuer Worker: die Knoten des gelesenen Baums. Was darin fehlt, ist verdeckt oder danach entstanden, also nicht zu zeigen. */
+    private bekannt: ReadonlySet<number> | null = null;
 
     /** Sieht die Rolle alles (Eingaenge, Versionen, Projekt-Ereignisse)? Erst ab editor. */
     private get vollSicht(): boolean {
@@ -213,7 +214,8 @@ export class ProjektAnsichten {
 
     /** Darf die Rolle diesen Knoten sehen? Eingaenge nur ab editor. */
     private sieht(k: { readonly art: string; readonly nr?: number }): boolean {
-        return !this.verdeckt.has(k.nr ?? 0) && ((this.vollSicht && !this.ohneEingaenge) || k.art !== 'eingang');
+        if (this.bekannt && !this.bekannt.has(k.nr ?? 0)) return false;
+        return (this.vollSicht && !this.ohneEingaenge) || k.art !== 'eingang';
     }
 
     /** Die Ansicht zu einer (bereinigten) Anfrage ohne `op`. */
@@ -339,9 +341,13 @@ export class ProjektAnsichten {
 
     /** Ein Knoten mit Text-Ausschnitt ab `ab`, seinen letzten 10 Ereignissen und den offenen Kind-Fragen. */
     async detail(nr: number, ab = 0): Promise<ProjektErgebnis<ProjektDetailDaten>> {
-        const [[k], schlank] = await Promise.all([this.store.knoten(this.kopf.pid, [nr], true), this.schlank()]);
+        // Nacheinander: erst der Baum sagt, was ein Worker sehen darf.
+        const schlank = await this.schlank();
+        const [k] = await this.store.knoten(this.kopf.pid, [nr], true);
         // Ein Eingang ist fuer anonym/leser wie nicht da — erst danach seine Ereignisse lesen.
         if (!k || !this.sieht(k)) return { ok: false, fehler: 'nicht_gefunden', grund: 'knoten' };
+        const zugewiesen = k.fuer && this.vollSicht && !this.ohneEingaenge ? await this.store.workerVon(this.kopf.pid) : [];
+        const fuer = zugewiesen.find((w) => w.wid === k.fuer)?.name;
         const [ereignisse, versionen, voll] = await Promise.all([
             this.store.ereignisse(this.kopf.pid, { knotenNrs: [nr], grenze: DETAIL_EREIGNISSE }),
             k.art === 'aufgabe' ? this.versionenVon([nr]) : Promise.resolve(new Map<number, ProjektVersionVerweis[]>()),
@@ -365,6 +371,7 @@ export class ProjektAnsichten {
                     freigabeVer: k.freigabeVer,
                     geprueftVer: k.geprueftVer,
                     genommen: k.nimmtVon !== null,
+                    ...(fuer ? { fuer } : {}),
                     vonDir: !!this.betrachter && k.nimmtVon === this.betrachter,
                     ...(versionen.has(nr) ? { versionen: versionen.get(nr)! } : {}),
                 },
@@ -384,8 +391,8 @@ export class ProjektAnsichten {
         const pid = this.kopf.pid;
         const schlank = await this.schlank();
         const kinder = (n: number | null | undefined): ProjektKnotenSchlank[] =>
-            n == null ? [] : schlank.filter((k) => k.elternNr === n && k.art === 'aufgabe' && !!k.fuer);
-        const oben = kinder(nr).length > 0 ? nr : (schlank.find((k) => k.nr === nr && k.fuer)?.elternNr ?? null);
+            n == null ? [] : schlank.filter((k) => k.elternNr === n && k.variante);
+        const oben = kinder(nr).length > 0 ? nr : (schlank.find((k) => k.nr === nr && k.variante)?.elternNr ?? null);
         const nrs = kinder(oben).map((k) => k.nr);
         if (oben === null || nrs.length === 0) return { ok: false, fehler: 'nicht_gefunden', grund: 'kein_vergleich' };
         const [knoten, worker, ereignisse] = await Promise.all([
@@ -402,13 +409,15 @@ export class ProjektAnsichten {
                 knoten: ProjektAnsichten.zeile(je.get(oben)!),
                 varianten: nrs.map((n) => {
                     const k = je.get(n)!;
-                    const w = worker.find((x) => x.wid === k.fuer);
                     const e = ereignisse.filter((x) => x.knotenNr === n);
                     const bau = e.findIndex((x) => x.art === 'gebaut');
+                    // Wer gebaut hat, nicht wer sollte.
+                    const von = e[bau]?.von ?? `worker:${k.fuer}`;
+                    const w = worker.find((x) => `worker:${x.wid}` === von);
                     const anfang = bau < 0 ? undefined : e.slice(bau).find((x) => x.art === 'uebernommen');
                     return {
                         ...ProjektAnsichten.zeile(k),
-                        worker: w?.name ?? '',
+                        worker: w?.name ?? (von.startsWith('worker:') ? '' : 'Mensch'),
                         modell: e[bau]?.modell ?? w?.modell ?? '',
                         dauer: anfang ? e[bau].am - anfang.am : null,
                         ergebnis: e[bau]?.text ?? '',
