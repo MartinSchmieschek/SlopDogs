@@ -396,7 +396,7 @@ export class ProjektUebergaenge {
 
     private async pruefen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, f.ver, 'pruefung');
-        const befund = { kurz: kappe(f.befund ?? '', GRENZE_KURZ), text: f.befund ?? null };
+        const befund = { kurz: zeile(f.befund ?? '', GRENZE_KURZ), text: f.befund ?? null };
         if (f.ergebnis === 'bereit') {
             if (f.fragen.length > 0) throw new Abgelehnt(abbruch('ungueltig', 'fragen_bei_bereit'));
             if ((await leser.offeneKindFragen(k.nr)).length > 0) throw new Abgelehnt(abbruch('konflikt', 'offene_fragen', k));
@@ -429,7 +429,7 @@ export class ProjektUebergaenge {
     private async fertig(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, f.ver, 'in_arbeit');
         this.pruefeHalter(k);
-        const befund = { kurz: kappe(f.befund ?? '', GRENZE_KURZ), text: f.befund ?? null };
+        const befund = { kurz: zeile(f.befund ?? '', GRENZE_KURZ), text: f.befund ?? null };
         const losgelassen = { nimmtVon: null, nimmtSeit: null };
         if (f.ergebnis === 'erledigt') {
             if (f.fragen.length > 0) throw new Abgelehnt(abbruch('ungueltig', 'fragen_bei_erledigt'));
@@ -456,7 +456,7 @@ export class ProjektUebergaenge {
             });
         }
         if (f.ergebnis === 'gescheitert') {
-            const frage: NeueFrage = { titel: kappe(`Gescheitert: ${k.titel}`, GRENZE_TITEL), kurz: befund.kurz, text: f.befund ?? '' };
+            const frage: NeueFrage = { titel: zeile(`Gescheitert: ${k.titel}`, GRENZE_TITEL), kurz: befund.kurz, text: f.befund ?? '' };
             return this.rueckfrage(p, leser, k, 'fertig', 'gescheitert', befund, [frage, ...f.fragen], losgelassen);
         }
         if (f.fragen.length === 0 && (await leser.offeneKindFragen(k.nr)).length === 0) {
@@ -529,8 +529,8 @@ export class ProjektUebergaenge {
      */
     private async zurueckweisen(p: Planung, f: Felder, leser: ProjektTxLeser): Promise<ProjektAenderung<ProjektSchreibDaten>> {
         const k = await ProjektUebergaenge.aufgabe(leser, f.knoten!, f.ver, 'abnahme');
-        const kurz = f.kurz ?? kappe(f.text ?? '', GRENZE_KURZ);
-        const frage: NeueFrage = { titel: kappe(`Zurueckgewiesen: ${k.titel}`, GRENZE_TITEL), kurz, text: f.text ?? '' };
+        const kurz = f.kurz ?? zeile(f.text ?? '', GRENZE_KURZ);
+        const frage: NeueFrage = { titel: zeile(`Zurueckgewiesen: ${k.titel}`, GRENZE_TITEL), kurz, text: f.text ?? '' };
         return this.rueckfrage(p, leser, k, 'zurueckweisen', 'zurueckgewiesen', { kurz: f.kurz ?? '', text: f.text ?? null }, [frage]);
     }
 
@@ -605,7 +605,7 @@ export class ProjektUebergaenge {
                     wartetAuf: '',
                     ereignis: 'beantwortet',
                     rueckfall: true,
-                    kurz: f.kurz ?? kappe(f.text!, GRENZE_KURZ),
+                    kurz: f.kurz ?? zeile(f.text!, GRENZE_KURZ),
                     text: f.text,
                 };
             case 'verwerfen': {
@@ -737,7 +737,7 @@ export class ProjektUebergaenge {
         const text = (name: string, grenze: number): string | undefined | null => {
             const w = a[name];
             if (w === undefined || w === null) return undefined;
-            return typeof w === 'string' ? kappe(w, grenze) : null;
+            return typeof w === 'string' ? (name === 'titel' || name === 'kurz' ? zeile(w, grenze) : langer(w, grenze)) : null;
         };
         const wahl = <T extends string>(name: string, werte: readonly T[]): T | undefined | null => {
             const w = a[name];
@@ -797,12 +797,12 @@ export class ProjektUebergaenge {
         for (const e of wert) {
             if (typeof e !== 'object' || e === null) return null;
             const r = e as Record<string, unknown>;
-            if (typeof r.titel !== 'string' || r.titel.trim() === '') return null;
+            if (typeof r.titel !== 'string' || zeile(r.titel, GRENZE_TITEL) === '') return null;
             if ((r.kurz !== undefined && typeof r.kurz !== 'string') || (r.text !== undefined && typeof r.text !== 'string')) return null;
             fragen.push({
-                titel: kappe(r.titel.trim(), GRENZE_TITEL),
-                kurz: kappe((r.kurz as string | undefined) ?? '', GRENZE_KURZ),
-                text: kappe((r.text as string | undefined) ?? '', GRENZE_TEXT),
+                titel: zeile(r.titel, GRENZE_TITEL),
+                kurz: zeile((r.kurz as string | undefined) ?? '', GRENZE_KURZ),
+                text: langer((r.text as string | undefined) ?? '', GRENZE_TEXT),
             });
         }
         return fragen;
@@ -842,6 +842,19 @@ const PFLICHT: Readonly<Record<ProjektOp, readonly ('knoten' | 'ver' | 'titel' |
     zurueckweisen: ['knoten', 'ver'],
     zuruecksetzen: ['knoten'],
 };
+
+/**
+ * Titel und Kurzfassungen stehen in den Ansichten je auf einer Zeile: ein Umbruch darin taeuschte einen zweiten Knoten vor,
+ * und der Besitzer gaebe etwas anderes frei, als er liest. Umbrueche und Steuerzeichen werden darum zu Leerzeichen.
+ */
+function zeile(text: string, grenze: number): string {
+    return kappe(text.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ').trim(), grenze);
+}
+
+/** Langtext ohne Nullzeichen (Postgres nimmt sie in Textfeldern nicht an). */
+function langer(text: string, grenze: number): string {
+    return kappe(text.replaceAll('\0', ''), grenze);
+}
 
 function kappe(text: string, grenze: number): string {
     return text.length <= grenze ? text : text.slice(0, grenze);

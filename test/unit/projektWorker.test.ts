@@ -330,3 +330,103 @@ test('Rolle entzogen waehrend der Arbeit: die Aufgabe ist sofort wieder frei, ge
     assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'x' })).s, 'konflikt');
     assert.equal((await ruf('naechste', a.schluessel)).b.daten, null);
 });
+
+test('Umbrueche in Titeln und Kurzfassungen eines Workers taeuschen keinen anderen Knoten vor', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'Echt');
+    const w = await worker(pid, 'W', ['planen']);
+    await dienst.naechste(w.schluessel);
+    const falsch = 'Farbe?\r\nK1 · aufgabe\u2028K2\0';
+    const r = await dienst.liefern(w.schluessel, {
+        knoten: nr,
+        ergebnis: 'fragen',
+        befund: falsch,
+        fragen: [{ titel: falsch, text: 'a\nb\0' }],
+    });
+    assert.ok(r.ok);
+    const [frage] = await store.knoten(pid, [nr + 1], true);
+    assert.equal(frage.titel, 'Farbe? K1 · aufgabe K2');
+    assert.equal(frage.text, 'a\nb');
+    for (const e of await store.ereignisse(pid, { grenze: 50, mitText: true })) {
+        assert.doesNotMatch(e.kurz ?? '', /[\n\r\u2028\0]/);
+        assert.doesNotMatch(e.text ?? '', /\0/);
+    }
+});
+
+test('ein Gutachten zum alten Bau zaehlt nicht fuer den neuen, und es blockiert den neuen nicht', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'Bau', true);
+    const bauer = await worker(pid, 'Bauer', ['bauen']);
+    const [alt, neu, dritter] = [
+        await worker(pid, 'A', ['pruefen']),
+        await worker(pid, 'B', ['pruefen']),
+        await worker(pid, 'C', ['pruefen']),
+    ];
+    const baue = async (befund: string): Promise<void> => {
+        uhr += 1000;
+        assert.equal(((await dienst.naechste(bauer.schluessel)) as any).daten?.knoten, nr);
+        assert.ok((await dienst.liefern(bauer.schluessel, { knoten: nr, ergebnis: 'erledigt', befund })).ok);
+        uhr += 1000;
+    };
+    await baue('Bau 1');
+    for (const w of [alt, neu]) assert.equal(((await dienst.naechste(w.schluessel)) as any).daten?.knoten, nr);
+    await mensch(pid, { op: 'zurueckweisen', knoten: nr, ver: 1, text: 'nochmal' });
+    const offen = (await store.schlank(pid)).filter((k) => k.elternNr === nr && k.status === 'offen');
+    for (const f of offen) await mensch(pid, { op: 'antworten', knoten: f.nr, ver: 1, text: 'so' });
+    await mensch(pid, { op: 'pruefen', knoten: nr, ver: 1, ergebnis: 'bereit' });
+    await mensch(pid, { op: 'freigeben', knoten: nr, ver: 1 });
+    await baue('Bau 2');
+    const spaet = await dienst.liefern(alt.schluessel, { knoten: nr, ergebnis: 'passt', befund: 'zu Bau 1' });
+    assert.equal(!spaet.ok && spaet.fehler, 'konflikt');
+    assert.equal(((await dienst.naechste(dritter.schluessel)) as any).daten?.knoten, nr);
+    assert.equal(((await dienst.naechste(neu.schluessel)) as any).daten?.knoten, nr);
+    assert.ok((await dienst.liefern(neu.schluessel, { knoten: nr, ergebnis: 'passt', befund: 'zu Bau 2' })).ok);
+});
+
+test('hoechstens 10 offene Fragen je Aufgabe, je hoechstens 2000 Zeichen', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'Viele');
+    const w = await worker(pid, 'W', ['planen']);
+    const liefere = (n: number, text = 'x') =>
+        dienst.liefern(w.schluessel, {
+            knoten: nr,
+            ergebnis: 'fragen',
+            befund: 'b',
+            fragen: Array.from({ length: n }, (_, i) => ({ titel: `F${i}`, text })),
+        });
+    await dienst.naechste(w.schluessel);
+    assert.equal((await liefere(1, 'x'.repeat(2001))).ok, false);
+    assert.ok((await liefere(10)).ok);
+    await mensch(pid, { op: 'antworten', knoten: nr + 1, ver: 1, text: 'ja' });
+    uhr += 1000;
+    if ((await store.knoten(pid, [nr], false))[0].status !== 'pruefung') await mensch(pid, { op: 'vorlegen', knoten: nr, ver: 1 });
+    assert.equal(((await dienst.naechste(w.schluessel)) as any).daten?.knoten, nr);
+    const zuViele = await liefere(2);
+    assert.match(zuViele.ok ? '' : zuViele.text, /9 questions on this task are still open/);
+    assert.ok((await liefere(1)).ok);
+});
+
+test('volles Projekt: die Aufgabe bleibt nicht haengen, auch wenn die Frage keinen Platz mehr hat', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'Zaeh', true);
+    const w = await worker(pid, 'W', ['bauen']);
+    const status = async (): Promise<string> => (await store.knoten(pid, [nr], false))[0].status;
+    const [muster] = await prisma.projektKnoten.findMany({ where: { pid, nr } });
+    const rest = { ...(muster as any) };
+    delete rest.id;
+    await prisma.projektKnoten.createMany({
+        data: Array.from({ length: 2060 }, (_, i) => ({ ...rest, nr: 1000 + i, status: 'erledigt' })),
+    });
+    for (let i = 0; i < 4; i++) {
+        assert.equal(((await dienst.naechste(w.schluessel)) as any).daten?.knoten, nr);
+        if (i === 2) {
+            const voll = await dienst.liefern(w.schluessel, { knoten: nr, ergebnis: 'gescheitert', befund: 'x' });
+            assert.match(voll.ok ? '' : voll.text, /project is full/);
+        }
+        if (i < 3) assert.ok((await dienst.zurueckgeben(w.schluessel)).ok);
+        else uhr += WORKER_FRIST_MS + 1;
+        if (i < 3) assert.equal(await status(), 'freigegeben');
+    }
+    const zweiter = await worker(pid, 'Z', ['bauen']);
+    assert.equal(((await dienst.naechste(zweiter.schluessel)) as any).daten?.knoten, nr, 'nach Ablauf wieder frei');
+});

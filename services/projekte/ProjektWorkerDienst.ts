@@ -50,6 +50,10 @@ const GESEHEN_ALLE_MS = 30_000;
 /** Daran erkennt man einen Worker-Schluessel, auch wenn er irgendwo auftaucht, wo er nicht hingehoert. */
 const SCHLUESSEL_ANFANG = 'sdworker_';
 const WID_ZEICHEN = 'abcdefghijklmnopqrstuvwxyz0123456789';
+/** Offene Fragen je Aufgabe, ueber die ein Worker nicht hinausfragen kann, und Zeichen je Frage. */
+const MAX_OFFENE_FRAGEN = 10;
+const GRENZE_FRAGE = 2000;
+const PROJEKT_VOLL = 'The project is full, nothing new fits in. Give the piece back with return_work.';
 const ABGELAUFEN = 'Deadline passed';
 const ZURUECK = 'Given back';
 /** Woraus eine Rolle schoepft. */
@@ -196,11 +200,17 @@ export class ProjektWorkerDienst {
 
     /** Das eigene Stueck ohne Ergebnis zurueckgeben. */
     async zurueckgeben(schluessel: unknown): Promise<WorkerErgebnis<{ zurueckgegeben: number }>> {
+        const r = await this.gibZurueck(schluessel, true);
+        return !r.ok && r.text === PROJEKT_VOLL ? this.gibZurueck(schluessel, false) : r;
+    }
+
+    /** `fragen` false: auch beim dritten Mal nur freigeben (im vollen Projekt hat die Frage keinen Platz). */
+    private async gibZurueck(schluessel: unknown, fragen: boolean): Promise<WorkerErgebnis<{ zurueckgegeben: number }>> {
         return this.amStueck(schluessel, async (stueck, leser, worker) => {
             const wert = { zurueckgegeben: stueck.nr };
             const stuecke = { loese: [worker.wid] };
             if (stueck.zweck !== 'bauen') return { wert, stuecke };
-            const plan = await this.ohneErgebnis(worker.wid, stueck, ZURUECK, leser);
+            const plan = await this.ohneErgebnis(worker.wid, stueck, ZURUECK, leser, fragen);
             return 'abbruch' in plan ? plan : { ...plan, wert, stuecke };
         });
     }
@@ -212,6 +222,16 @@ export class ProjektWorkerDienst {
             if (e.knoten !== stueck.nr) return { abbruch: true, fehler: 'konflikt', grund: `your piece is K${stueck.nr}` };
             const stuecke = { loese: [worker.wid] };
             if (stueck.zweck === 'pruefen') return this.befund(stueck, e, leser, worker);
+            const fragen = Array.isArray(e.fragen) ? e.fragen : [];
+            if (fragen.some((f) => objekt(f) && typeof f.text === 'string' && f.text.length > GRENZE_FRAGE))
+                return { abbruch: true, fehler: 'konflikt', grund: `a question can have at most ${GRENZE_FRAGE} characters` };
+            const offen = fragen.length > 0 ? (await leser.offeneKindFragen(stueck.nr)).length : 0;
+            if (offen + fragen.length > MAX_OFFENE_FRAGEN)
+                return {
+                    abbruch: true,
+                    fehler: 'konflikt',
+                    grund: `${offen} questions on this task are still open, at most ${MAX_OFFENE_FRAGEN} can be. Ask fewer`,
+                };
             const plan = await this.uebergang(
                 worker.wid,
                 {
@@ -258,7 +278,7 @@ export class ProjektWorkerDienst {
         const meins = stuecke.find((s) => s.wid === ich.wid);
         if (meins) {
             const [k] = await leser.knoten([meins.nr]);
-            if (k && ich.rollen.includes(meins.zweck) && ProjektWorkerDienst.passt(meins, k)) {
+            if (k && ich.rollen.includes(meins.zweck) && (await ProjektWorkerDienst.gilt(meins, k, leser))) {
                 const s = setze(meins.nr, meins.zweck, meins.ver, meins.seit);
                 return { wert: s, stuecke: { setze: s } };
             }
@@ -269,7 +289,9 @@ export class ProjektWorkerDienst {
         const aufgaben = await leser.aufgabenIn(rollen.map((r) => STATUS_JE_ROLLE[r]));
         for (const rolle of rollen) {
             for (const k of aufgaben.filter((a) => a.status === STATUS_JE_ROLLE[rolle])) {
-                const daran = fremde.filter((s) => s.nr === k.nr && s.zweck === rolle && s.ver === k.ver && s.bis > jetzt).length;
+                let daran = 0;
+                for (const s of fremde)
+                    if (s.nr === k.nr && s.zweck === rolle && s.bis > jetzt && (await ProjektWorkerDienst.gilt(s, k, leser))) daran++;
                 if (rolle === 'pruefen' ? !(await this.darfPruefen(ich.wid, k, daran, leser)) : daran > 0) continue;
                 const s = setze(k.nr, rolle, k.ver);
                 if (rolle !== 'bauen') return { wert: s, stuecke: { setze: s } };
@@ -300,7 +322,7 @@ export class ProjektWorkerDienst {
         leser: ProjektTxLeser,
         worker: ProjektWorkerZeile,
     ): Promise<Plan<{ knoten: number; status: string }>> {
-        const text = typeof e.befund === 'string' ? e.befund.trim().slice(0, GRENZE_BEFUND) : '';
+        const text = typeof e.befund === 'string' ? e.befund.replaceAll('\0', '').trim().slice(0, GRENZE_BEFUND) : '';
         if (e.ergebnis !== 'passt' && e.ergebnis !== 'einwand') return { abbruch: true, fehler: 'ungueltig', grund: 'ergebnis' };
         if (!text) return { abbruch: true, fehler: 'ungueltig', grund: 'befund' };
         const [k] = await leser.knoten([stueck.nr]);
@@ -317,7 +339,9 @@ export class ProjektWorkerDienst {
                     statusVon: k.status,
                     statusNach: k.status,
                     knotenVer: k.ver,
-                    kurz: `${wort} (${worker.name}): ${text}`.slice(0, GRENZE_KURZ),
+                    kurz: `${wort} (${worker.name}): ${text}`
+                        .replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ')
+                        .slice(0, GRENZE_KURZ),
                     text,
                     wartetAuf: k.wartetAuf,
                 },
@@ -341,16 +365,20 @@ export class ProjektWorkerDienst {
         const rollen = new Map(worker.map((w) => [w.wid, w.rollen]));
         for (const { wid } of await faellig(alle, async (s) => rollen.get(s.wid)?.includes(s.zweck) ?? false)) {
             // Je Stueck eine Transaktion; unter der Sperre noch einmal pruefen (es kann eben verlaengert oder geliefert sein).
-            await this.store.aendere<null>(pid, async (leser) => {
-                const jetzt = (await leser.stuecke()).filter((s) => s.wid === wid);
-                const [s] = await faellig(jetzt, async (x) => (await leser.worker(x.wid))?.rollen.includes(x.zweck) ?? false);
-                if (!s) return { wert: null };
-                const stuecke = { loese: [wid] };
-                const [k] = await leser.knoten([s.nr]);
-                if (s.zweck !== 'bauen' || !k || !ProjektWorkerDienst.passt(s, k)) return { wert: null, stuecke };
-                const plan = await this.ohneErgebnis(wid, s, s.bis <= this.uhr() ? ABGELAUFEN : null, leser);
-                return 'abbruch' in plan ? plan : { ...plan, wert: null, stuecke };
-            });
+            const gib =
+                (fragen: boolean) =>
+                async (leser: ProjektTxLeser): Promise<Plan<null>> => {
+                    const jetzt = (await leser.stuecke()).filter((s) => s.wid === wid);
+                    const [s] = await faellig(jetzt, async (x) => (await leser.worker(x.wid))?.rollen.includes(x.zweck) ?? false);
+                    if (!s) return { wert: null };
+                    const stuecke = { loese: [wid] };
+                    const [k] = await leser.knoten([s.nr]);
+                    if (s.zweck !== 'bauen' || !k || !ProjektWorkerDienst.passt(s, k)) return { wert: null, stuecke };
+                    const plan = await this.ohneErgebnis(wid, s, s.bis <= this.uhr() ? ABGELAUFEN : null, leser, fragen);
+                    return 'abbruch' in plan ? plan : { ...plan, wert: null, stuecke };
+                };
+            const r = await this.store.aendere<null>(pid, gib(true));
+            if (!r.ok && 'grund' in r && r.grund === 'zu_viele_knoten') await this.store.aendere<null>(pid, gib(false));
             this.melde(pid);
         }
     }
@@ -361,8 +389,9 @@ export class ProjektWorkerDienst {
         s: ProjektStueckZeile,
         grund: string | null,
         leser: ProjektTxLeser,
+        fragen: boolean,
     ): Promise<Plan<ProjektSchreibDaten>> {
-        if (grund && (await ProjektWorkerDienst.rueckfaelle(s.nr, leser)) + 1 >= MAX_ABGELAUFEN) {
+        if (fragen && grund && (await ProjektWorkerDienst.rueckfaelle(s.nr, leser)) + 1 >= MAX_ABGELAUFEN) {
             const befund = `This task came back from the workers ${MAX_ABGELAUFEN} times without a result. Is it too big?`;
             return this.uebergang(wid, { op: 'fertig', knoten: s.nr, ver: s.ver, ergebnis: 'gescheitert', befund }, leser);
         }
@@ -396,7 +425,7 @@ export class ProjektWorkerDienst {
             if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
             const stueck = (await leser.stuecke()).find((s) => s.wid === wid);
             const [k] = stueck ? await leser.knoten([stueck.nr]) : [];
-            if (!stueck || !k || !ich.rollen.includes(stueck.zweck) || !ProjektWorkerDienst.passt(stueck, k))
+            if (!stueck || !k || !ich.rollen.includes(stueck.zweck) || !(await ProjektWorkerDienst.gilt(stueck, k, leser)))
                 return { abbruch: true, fehler: 'konflikt', grund: 'kein_stueck' };
             return plane(stueck, leser, ich);
         });
@@ -406,6 +435,7 @@ export class ProjektWorkerDienst {
         }
         const grund = 'grund' in r ? r.grund : undefined;
         if (grund === 'worker') return schluesselUngueltig();
+        if (grund === 'zu_viele_knoten') return nein('konflikt', PROJEKT_VOLL);
         if (r.fehler === 'ungueltig') return nein('ungueltig', `Invalid or missing: ${grund ?? 'input'}.`);
         return konflikt(grund ?? r.fehler);
     }
@@ -414,6 +444,17 @@ export class ProjektWorkerDienst {
     private static passt(s: ProjektStueckZeile, k: ProjektKnotenZeile): boolean {
         if (k.ver !== s.ver) return false;
         return s.zweck === 'bauen' ? k.status === 'in_arbeit' && k.nimmtVon === halter(s.wid) : k.status === STATUS_JE_ROLLE[s.zweck];
+    }
+
+    /**
+     * Wie `passt`, und seit dem Holen lief keine neue Runde: zurueckgewiesen und neu gebaut (oder gefragt und wieder vorgelegt)
+     * laesst `ver` stehen, ein Gutachten zum alten Bau zaehlte sonst fuer den neuen.
+     */
+    private static async gilt(s: ProjektStueckZeile, k: ProjektKnotenZeile, leser: ProjektTxLeser): Promise<boolean> {
+        if (!ProjektWorkerDienst.passt(s, k)) return false;
+        if (s.zweck === 'bauen') return true;
+        const beginn = (await leser.ereignisse([k.nr], 200)).find((e) => e.statusNach === k.status && e.statusVon !== k.status);
+        return !beginn || beginn.am <= s.seit;
     }
 
     /** Ein Uebergang als dieser Worker. Die Op waehlt immer dieser Dienst, nie der Worker. */
