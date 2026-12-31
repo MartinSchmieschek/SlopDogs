@@ -4,7 +4,7 @@
 
 @if (code(); as c) {
   <div class="bind" role="status">
-    <p class="sd-small"><strong>Code for {{ c.name }}: <span class="sd-data">{{ c.code }}</span></strong><br />Shown only now. It works once, within 24 hours. On that computer:</p>
+    <p class="sd-small"><strong>Code for {{ c.name }}: <span class="sd-data">{{ c.code }}</span></strong><br />Shown only now. It works once, within 24 hours. On that computer, in a folder of its own without secrets:</p>
     <pre class="cmd sd-data">{{ command() }}</pre>
     <div class="line">
       <button type="button" class="sd-btn sd-btn--sm" (click)="copy()">{{ copied() ? 'Copied' : 'Copy commands' }}</button>

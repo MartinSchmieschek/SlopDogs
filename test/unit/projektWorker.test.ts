@@ -15,6 +15,8 @@ import express from 'express';
 import { PrismaClient } from '@prisma/client';
 import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
 import { ProjektWorkerRouteHandler } from '../../api/routes/ProjektWorkerRouteHandler';
+import '../../mcp/auth/sessions'; // SessionData
+import '../../mcp/auth/middleware'; // Express.Request.ctx
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { MAX_WORKER_JE_PROJEKT, ProjektWorkerDienst, WORKER_CODE_MS, WORKER_FRIST_MS } from '../../services/projekte/ProjektWorkerDienst';
 import { ProjektUebergaenge } from '../../services/projekte/ProjektUebergaenge';
@@ -308,8 +310,32 @@ test('Projekt geloescht: Worker und Stuecke sind weg; das Programm wird ausgelie
     assert.match(await r.text(), /SlopDogs-Worker/);
 });
 
-test('Drossel: der elfte Anmeldeversuch einer Minute wird abgewiesen', async () => {
+test('ein einzelner Worker: dreimal ohne Ergebnis (Frist oder zurueckgegeben) → Frage an den Menschen', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'allein', true);
+    const a = await worker(pid, 'A', ['bauen']);
+    assert.equal((await ruf('naechste', a.schluessel)).b.daten.knoten, nr);
+    uhr += WORKER_FRIST_MS;
+    assert.equal((await ruf('naechste', a.schluessel)).b.daten.knoten, nr, 'abgelaufen, er darf noch einmal');
+    assert.equal((await ruf('zurueckgeben', a.schluessel)).s, 200);
+    assert.equal((await ruf('naechste', a.schluessel)).b.daten.knoten, nr);
+    assert.equal((await ruf('zurueckgeben', a.schluessel)).s, 200);
+    assert.equal(await stand(pid, nr), 'rueckfrage');
+});
+
+test('Rolle entzogen waehrend der Arbeit: die Aufgabe ist sofort wieder frei, geliefert wird nichts mehr', async () => {
+    const pid = await projekt();
+    const nr = await aufgabe(pid, 'rolle', true);
+    const a = await worker(pid, 'A', ['bauen']);
+    await ruf('naechste', a.schluessel);
+    assert.ok((await dienst.aendern('u1', pid, a.wid, { rollen: ['planen'] })).ok);
+    assert.equal(await stand(pid, nr), 'freigegeben');
+    assert.equal((await ruf('liefern', a.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'x' })).s, 409);
+    assert.equal((await ruf('naechste', a.schluessel)).b.daten, null);
+});
+
+test('Drossel: zu viele Anmeldeversuche einer Minute werden abgewiesen', async () => {
     let letzter = 0;
-    for (let i = 0; i < 11; i++) letzter = (await ruf('anmelden', undefined, { code: '0000-0000-0000-0000' })).s;
+    for (let i = 0; i < 31; i++) letzter = (await ruf('anmelden', undefined, { code: '0000-0000-0000-0000' })).s;
     assert.equal(letzter, 429);
 });

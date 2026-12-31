@@ -9,6 +9,7 @@
 // Der Schluessel steht nur in der Kopfzeile, nie in Pfad oder Query (Logs). Die Sitzung oder ein Bearer-Token zaehlt auf den
 // Worker-Wegen nichts, der Schluessel nichts auf allen anderen Wegen des Servers.
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
@@ -57,45 +58,51 @@ export class ProjektWorkerRouteHandler {
             this.alsBesitzer((n, r) => this.dienst.entfernen(n, r.params.pid, r.params.wid)),
         );
 
-        const drossel = (max: number): RequestHandler =>
+        // Hinter einem Proxy kann `req.ip` fuer viele Clients gleich sein: die Grenze je Adresse ist darum weit, die enge gilt je Schluessel.
+        const jeAdresse = (req: Request): string => ipKeyGenerator(req.ip ?? '');
+        const jeSchluessel = (req: Request): string =>
+            createHash('sha256')
+                .update(req.header(WORKER_KOPF) ?? '')
+                .digest('hex');
+        const drossel = (max: number, je: (req: Request) => string): RequestHandler =>
             rateLimit({
                 windowMs: 60_000,
                 limit: max,
                 standardHeaders: true,
                 legacyHeaders: false,
-                keyGenerator: (req) => ipKeyGenerator(req.ip ?? ''),
+                keyGenerator: je,
                 message: { fehler: 'zu_viele', text: 'Too many requests. Wait a minute.' },
             });
         app.post(
             `${BASIS}/anmelden`,
-            drossel(10),
+            drossel(30, jeAdresse),
             this.antworte((r) => this.dienst.anmelden(r.body?.code)),
         );
-        const arbeit = drossel(120);
+        const arbeit = [drossel(1200, jeAdresse), drossel(120, jeSchluessel)];
         const schluessel = (r: Request): string | undefined => r.header(WORKER_KOPF);
         app.post(
             `${BASIS}/naechste`,
-            arbeit,
+            ...arbeit,
             this.antworte((r) => this.dienst.naechste(schluessel(r))),
         );
         app.post(
             `${BASIS}/verlaengern`,
-            arbeit,
+            ...arbeit,
             this.antworte((r) => this.dienst.verlaengern(schluessel(r))),
         );
         app.post(
             `${BASIS}/zurueckgeben`,
-            arbeit,
+            ...arbeit,
             this.antworte((r) => this.dienst.zurueckgeben(schluessel(r))),
         );
         app.post(
             `${BASIS}/liefern`,
-            arbeit,
+            ...arbeit,
             this.antworte((r) => this.dienst.liefern(schluessel(r), r.body)),
         );
         app.post(
             `${BASIS}/lesen`,
-            arbeit,
+            ...arbeit,
             this.antworte((r) => this.dienst.lesen(schluessel(r), r.body)),
         );
 
@@ -104,7 +111,7 @@ export class ProjektWorkerRouteHandler {
             [this.wurzel, path.join(this.wurzel, '..')]
                 .map((d) => path.join(d, 'worker', 'slopdogs-worker.mjs'))
                 .find((p) => fs.existsSync(p)) ?? '';
-        app.get(`${BASIS}/programm.mjs`, arbeit, (_req, res) => {
+        app.get(`${BASIS}/programm.mjs`, drossel(120, jeAdresse), (_req, res) => {
             fs.readFile(programm, 'utf8', (err, text) => {
                 if (err)
                     return void res.status(404).json({ fehler: 'nicht_gefunden', text: 'The worker program is missing on this server.' });

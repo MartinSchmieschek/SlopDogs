@@ -50,6 +50,17 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/projekt/:pid/bindungen',
     '/api/projekt/:pid/bindungen/:kennel',
     '/api/projekt/:pid/bindungen/:kennel/neu',
+    // Worker eines Projekts (ProjektWorkerRouteHandler): Verwaltung nur Browser-Sitzung, Rest mit X-SlopDogs-Worker.
+    '/api/projekt-worker/verwaltung/:pid',
+    '/api/projekt-worker/verwaltung/:pid/:wid',
+    '/api/projekt-worker/verwaltung/:pid/:wid/code',
+    '/api/projekt-worker/anmelden',
+    '/api/projekt-worker/naechste',
+    '/api/projekt-worker/verlaengern',
+    '/api/projekt-worker/zurueckgeben',
+    '/api/projekt-worker/liefern',
+    '/api/projekt-worker/lesen',
+    '/api/projekt-worker/programm.mjs',
     // dogs-shell 0.3.0 (Plugin `shell`): Faehigkeit `kennel_lauf`, nur Browser-Sitzung (services/shell/ShellKennelLauf.ts).
     '/api/shell/lauf',
 ] as const;
