@@ -11,7 +11,6 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
-import { ProjektAltbestand } from '../../config/ProjektAltbestand';
 import { KennelGeburten } from '../../services/KennelGeburten';
 import { KennelLesefehler, PluginKennels, type KennelKopfIndex, type KennelLeser } from '../../services/plugins/PluginKennels';
 
@@ -195,49 +194,4 @@ test('Geburtsstempel: neu bei jeder Neuanlage, sichern legt nur an, wenn er fehl
         ['a', zweit],
         ['alt', s1],
     ]);
-});
-
-test('Altbestand: liest Kopf, Knoten, Ereignisse und Bindungen als einfache Zeilen, Zeiten als Zahl', async () => {
-    const pid = 'aaaaaaaaaaaa';
-    await prisma.projektKopf.create({
-        data: {
-            pid,
-            titel: 'Alt',
-            besitzerId: 'o',
-            einstellung: '{}',
-            knotenNr: 1,
-            ereignisNr: 1,
-            angelegtAm: 1n,
-            geaendertAm: 1_800_000_000_000n,
-        },
-    });
-    await prisma.projektKnoten.create({
-        data: {
-            pid,
-            nr: 1,
-            art: 'aufgabe',
-            titel: 't',
-            kurz: 'k',
-            text: 'x',
-            status: 'geplant',
-            wartetAuf: '',
-            vonArt: 'agent',
-            von: 'o',
-            angelegtAm: 2n,
-            geaendertAm: 3n,
-        },
-    });
-    await prisma.projektEreignis.create({
-        data: { pid, nr: 1, knotenNr: 1, art: 'angelegt', vonArt: 'agent', von: 'o', am: 4n, kurz: 'k' },
-    });
-    await prisma.projektZugang.create({
-        data: { pid, kennelId: 'kw', art: 'voll', geburt: 'g', gebundenVon: 'o', gebundenAls: 'besitzer', angelegtAm: 5n },
-    });
-    const altbestand = new ProjektAltbestand(prisma);
-    assert.deepEqual(await altbestand.liste(), [pid]);
-    assert.equal(await altbestand.lies('fehlt'), null);
-    const abzug = (await altbestand.lies(pid)) as { kopf: Zeile; knoten: Zeile[]; ereignisse: Zeile[]; zugaenge: Zeile[] };
-    assert.equal(abzug.kopf.geaendertAm, 1_800_000_000_000);
-    assert.deepEqual([abzug.knoten[0].nimmtSeit, abzug.ereignisse[0].am, abzug.zugaenge[0].sperreBis], [null, 4, 0]);
-    assert.ok(JSON.stringify(abzug).length > 0, 'nichts, was JSON nicht kann');
 });

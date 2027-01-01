@@ -11,7 +11,6 @@ import { TieredCacheStore } from './cache/TieredCacheStore';
 import { PrismaJsonAblage } from './json/PrismaJsonAblage';
 import { JsonStorageService } from '../services/JsonStorageService';
 import { PrismaTileFeatureCache } from '../services/PrismaTileFeatureCache';
-import { ProjektAltbestand } from './ProjektAltbestand';
 import { allBaseDogClasses, allPacts } from './dogs/deployDogs';
 
 const DOGS_PROJEKT = '@martinschmieschek/slopdogs-dogs-projekt';
@@ -31,7 +30,6 @@ export default defineConfig({
     }),
     tiles: (_ctx, db) => new PrismaTileFeatureCache(db.cachePrisma()),
     pluginRechte: { [DOGS_PROJEKT]: ['kennels'] },
-    pluginAltbestand: (_ctx, db) => ({ [DOGS_PROJEKT]: new ProjektAltbestand(db.storePrisma()) }),
     dogs: allBaseDogClasses,
     pacts: allPacts,
     requireKennelCoverage: true,

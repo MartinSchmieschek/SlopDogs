@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+- The old project tables `ProjektKopf`, `ProjektKnoten`, `ProjektEreignis` and `ProjektZugang`, and the move out of them. Coming from 0.17.0 or older with projects: start 0.18.0 once first, then drop these tables. `prisma db push` stops as long as they contain rows.
+
 ## 0.18.0 (2027-01-01)
 
 ### Added
