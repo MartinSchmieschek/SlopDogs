@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 (2027-01-01)
 
 ### Added
 - Plugins can keep everything themselves (needs dogs-projekt 0.5.0). Every plugin with storage gets `host.transaktionsSpeicher()`: many keys at once, and transactions with locks. Packages named in the app config under `pluginRechte` also get `host.kennels`: what a user may do with a kennel, birth stamps, and a run of a kennel as its owner (always without super-user rights, only for an unshared kennel whose dogs are in the owner's hand). `pluginAltbestand` gives a package read access to data it used to keep in server tables.
@@ -9,6 +9,7 @@
 
 ### Changed
 - The project system moved from the server into the package `@martinschmieschek/slopdogs-dogs-projekt`. At the first start the plugin copies every project from the tables `ProjektKopf`, `ProjektKnoten`, `ProjektEreignis` and `ProjektZugang` into its storage, the table `ProjektEintrag`. The tables stay as they are and are no longer written: nobody should work on projects while the old and the new server run side by side, and going back to an older server shows the state before the move. `KennelGeburt` stays in use.
+- Pins `@martinschmieschek/slopdogs-dogs-projekt` 0.5.0.
 - `jsonStore.list()` and `.snapshot()` load only the caller's own keys from the database, not the whole store.
 
 ## 0.17.0 (2026-12-27)
