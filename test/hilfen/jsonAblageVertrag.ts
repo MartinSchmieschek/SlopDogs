@@ -14,9 +14,12 @@ export async function pruefeJsonAblage(ablage: IJsonAblage, praefix: string, zwe
         await lesenUndSchreiben(ablage, k);
         await praefixe(ablage, praefix, k);
         await transaktionen(ablage, zweite, k);
-    } finally {
-        await ablage.deletePrefix(praefix);
+    } catch (fehler) {
+        // Der Verstoss zaehlt, nicht ein Aufraeumen, das danach auch scheitert.
+        await ablage.deletePrefix(praefix).catch(() => undefined);
+        throw fehler;
     }
+    await ablage.deletePrefix(praefix);
     assert.deepEqual(await ablage.list(praefix), [], 'deletePrefix raeumt alles ab');
 }
 
@@ -97,6 +100,8 @@ async function transaktionen(ablage: IJsonAblage, zweite: IJsonAblage, k: (name:
             await new Promise((weiter) => setTimeout(weiter, 2));
             await tx.set(k('zaehler'), stand + 1);
         });
-    await Promise.all(Array.from({ length: 16 }, (_, i) => schritt(i % 2 ? zweite : ablage)));
+    // Erst alle abwarten: sonst liefe beim ersten Fehler der Rest in das Aufraeumen hinein.
+    const schritte = await Promise.allSettled(Array.from({ length: 16 }, (_, i) => schritt(i % 2 ? zweite : ablage)));
+    for (const s of schritte) if (s.status === 'rejected') throw s.reason;
     assert.equal(await ablage.get(k('zaehler')), 16, 'Sperre: kein Schritt geht verloren');
 }

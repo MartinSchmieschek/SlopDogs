@@ -117,7 +117,9 @@ export class PluginHostTests {
                 await pruefeJsonAblage(this.json, `${PREFIX}vertrag:`, zweite).finally(() => zweite.disconnect());
             });
             await this.fall('JSON-Ablage: die eigene Tabelle der Projekte haelt denselben Vertrag', async () => {
-                const [eine, zweite] = [new StorePrismaClient(), new StorePrismaClient()];
+                const neu = () =>
+                    new StorePrismaClient({ datasources: { db: { url: PluginHostTests.geduldig(process.env.DATABASE_URL!) } } });
+                const [eine, zweite] = [neu(), neu()];
                 const ablage = (p: StorePrismaClient) => new PrismaJsonAblage<Prisma.TransactionClient>(p, (c) => c.projektEintrag);
                 await pruefeJsonAblage(ablage(eine), `${PREFIX}vertrag:`, ablage(zweite)).finally(() =>
                     Promise.all([eine.$disconnect(), zweite.$disconnect()]),
@@ -184,7 +186,15 @@ export class PluginHostTests {
     }
 
     private static neueAblage(): JsonStorageService {
-        return new JsonStorageService(new SharedPrismaClients(null as never, () => false), PluginHostTests.jsonUrl());
+        return new JsonStorageService(
+            new SharedPrismaClients(null as never, () => false),
+            PluginHostTests.geduldig(PluginHostTests.jsonUrl()),
+        );
+    }
+
+    /** SQLite gibt nach 5 s Warten auf die Schreibsperre auf; der Vertrag stellt 16 Schreiber an, auf langsamen Platten dauert das. */
+    private static geduldig(url: string): string {
+        return `${url}${url.includes('?') ? '&' : '?'}socket_timeout=60`;
     }
 
     private static jsonUrl(): string {
