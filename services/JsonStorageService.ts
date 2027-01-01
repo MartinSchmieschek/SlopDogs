@@ -136,14 +136,16 @@ export class JsonStorageService {
         return row !== null;
     }
 
-    async list(): Promise<string[]> {
-        const rows = await this.prisma.jsonEntry.findMany({ select: { key: true } });
-        return rows.map((r) => r.key);
+    /** Alle Schluessel, die so anfangen ('' = alle): in der Datenbank gefiltert, ohne die Werte zu laden. */
+    async list(prefix: string): Promise<string[]> {
+        const where = prefix ? { key: { startsWith: prefix } } : {};
+        const rows = await this.prisma.jsonEntry.findMany({ where, select: { key: true } });
+        return rows.map((r) => r.key).filter((k) => k.startsWith(prefix));
     }
 
     /**
      * Schluessel mit diesem Praefix, aufsteigend sortiert, hoechstens `limit` — in der Datenbank gefiltert (Plugin-Speicher,
-     * 0.3.9), nie ueber `list()`, das jeden Schluessel jedes Nutzers laedt.
+     * 0.3.9).
      */
     async listPrefix(prefix: string, limit: number): Promise<string[]> {
         if (!prefix) throw new Error('listPrefix: leeres Praefix');
@@ -177,13 +179,14 @@ export class JsonStorageService {
         return count;
     }
 
-    async snapshot(): Promise<JsonEntrySnapshot[]> {
-        const rows = await this.prisma.jsonEntry.findMany();
-        return rows.map((r) => ({
-            key: r.key,
-            value: JSON.parse(r.value),
-            updatedAt: Number(r.updatedAt),
-        }));
+    /** Genau diese Eintraege, mit Zeitpunkt. */
+    async snapshot(keys: readonly string[]): Promise<JsonEntrySnapshot[]> {
+        const eintraege: JsonEntrySnapshot[] = [];
+        for (let i = 0; i < keys.length; i += SCHLUESSEL_JE_ABFRAGE) {
+            const rows = await this.prisma.jsonEntry.findMany({ where: { key: { in: keys.slice(i, i + SCHLUESSEL_JE_ABFRAGE) } } });
+            for (const r of rows) eintraege.push({ key: r.key, value: JSON.parse(r.value), updatedAt: Number(r.updatedAt) });
+        }
+        return eintraege;
     }
 
     /**

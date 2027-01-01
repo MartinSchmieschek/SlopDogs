@@ -51,22 +51,19 @@ export class JsonStoreBruecke {
             }
             return voll;
         };
-        const sichtbar = (voll: string): boolean => voll.startsWith(prefix) && !PluginSpeicher.istPluginSchluessel(voll);
+        // Erst die Schluessel, dann nur die Werte, die der Aufrufer sehen darf: in derselben Ablage liegen die ganzen Projekte.
+        const sichtbare = async (): Promise<string[]> => {
+            run?.notePersonalUse('jsonStore');
+            return (await this.ablage.list(prefix)).filter((voll) => !PluginSpeicher.istPluginSchluessel(voll));
+        };
         return {
             get: async (k) => this.ablage.get(wrap(k)),
             set: async (k, v) => this.ablage.set(wrap(k), v),
             delete: async (k) => this.ablage.delete(wrap(k)),
             has: async (k) => this.ablage.has(wrap(k)),
-            list: async () => {
-                run?.notePersonalUse('jsonStore');
-                const all = await this.ablage.list();
-                return all.filter(sichtbar).map((k) => k.substring(prefix.length));
-            },
-            snapshot: async () => {
-                run?.notePersonalUse('jsonStore');
-                const all = await this.ablage.snapshot();
-                return all.filter((e) => sichtbar(e.key)).map((e) => ({ ...e, key: e.key.substring(prefix.length) }));
-            },
+            list: async () => (await sichtbare()).map((k) => k.substring(prefix.length)),
+            snapshot: async () =>
+                (await this.ablage.snapshot(await sichtbare())).map((e) => ({ ...e, key: e.key.substring(prefix.length) })),
         };
     }
 }

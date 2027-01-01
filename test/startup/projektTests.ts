@@ -806,8 +806,16 @@ export class ProjektTests {
             const { nr } = await this.letzterKnoten(pid);
             await this.ok(k.id, this.O, { op: 'vorlegen', knoten: nr, ver: 1 });
 
-            const weg = `/api/projekt/${pid}/worker`;
-            const eintrag = { name: 'PC', rollen: ['planen', 'bauen'], modell: 'Testmodell', stufe: 2, kann: ['code'], gleichzeitig: 2 };
+            const weg = '/api/projekt/pool';
+            const eintrag = {
+                projekte: [pid],
+                name: 'PC',
+                rollen: ['planen', 'bauen'],
+                modell: 'Testmodell',
+                stufe: 2,
+                kann: ['code'],
+                gleichzeitig: 2,
+            };
             for (const [wer, status] of [
                 [{}, 401],
                 [ProjektTests.kopf(this.O, 'bearer'), 403],
@@ -876,9 +884,48 @@ export class ProjektTests {
             ProjektTests.erwarte(await scheitert(rufe(c, 'fetch_work')), 'entfernt und noch drin');
             ProjektTests.erwarte(await scheitert(verbinde(schluessel)), 'entfernt und wieder verbunden');
             await c.close();
+            await this.poolFall(http, verbinde, rufe);
         } finally {
             await http.close();
         }
+    }
+
+    /** Derselbe Worker in zwei Projekten: zuordnen, holen aus beiden, herausnehmen; der Schluessel bleibt. */
+    private async poolFall(
+        http: MiniHttp,
+        verbinde: (schluessel: string) => Promise<Client>,
+        rufe: (c: Client, name: string, args?: Record<string, unknown>) => Promise<string>,
+    ): Promise<void> {
+        const O = ProjektTests.kopf(this.O, 'session');
+        const pids = [await this.projekt(this.O, 'Pool eins'), await this.projekt(this.O, 'Pool zwei')];
+        for (const [i, pid] of pids.entries()) {
+            const k = await this.kennel(`pool${i}`, { ownerId: this.O });
+            await this.binde(this.O, pid, k.id, 'voll');
+            await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: `Teil ${i}`, text: 'x' });
+            await this.ok(k.id, this.O, { op: 'vorlegen', knoten: 1, ver: 1 });
+        }
+        const profil = { name: 'Pool', rollen: ['planen'], modell: 'M', stufe: 2, gleichzeitig: 2 };
+        const neu = JSON.parse((await http.request('POST', '/api/projekt/pool', O, profil)).body) as { schluessel: string; wid: string };
+        const c = await verbinde(neu.schluessel);
+        ProjektTests.erwarte((await rufe(c, 'fetch_work')).includes('in no project yet'), 'ohne Projekt');
+        const weg = (pid: string): string => `/api/projekt/${pid}/worker/${neu.wid}`;
+        const fremd = await http.request('PUT', weg(pids[0]), ProjektTests.kopf(this.F, 'session'), {});
+        ProjektTests.erwarte(fremd.status === 404, `fremd zugeordnet: ${fremd.status}`);
+        for (const pid of pids) ProjektTests.erwarte((await http.request('PUT', weg(pid), O, {})).status === 200, 'zuordnen');
+        for (const pid of pids) {
+            const auftrag = await rufe(c, 'fetch_work');
+            ProjektTests.erwarte(auftrag.includes(`# K1 (plan) in project "${pid}"`), auftrag);
+        }
+        const unklar = await rufe(c, 'deliver_work', { task: 1, result: 'ready', report: 'ok' });
+        ProjektTests.erwarte(
+            pids.every((pid) => unklar.includes(pid)),
+            unklar,
+        );
+        const klar = await rufe(c, 'deliver_work', { task: 1, project: pids[1], result: 'ready', report: 'ok' });
+        ProjektTests.erwarte(klar.includes('approve') && (await this.knoten(pids[1], 1)).status === 'bereit', klar);
+        ProjektTests.erwarte((await http.request('DELETE', weg(pids[0]), O)).status === 200, 'herausnehmen');
+        ProjektTests.erwarte((await rufe(c, 'fetch_work')).startsWith('Nothing to do'), 'Schluessel gilt weiter');
+        await c.close();
     }
 
     /** Routen und Werkzeuge des Pakets ueber dem Dienst dieses Tests. */
