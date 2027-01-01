@@ -77,7 +77,8 @@ import { LueckeTests } from './test/startup/lueckeTests';
 import { PluginHostTests } from './test/startup/pluginHostTests';
 import { ShellTests } from './test/startup/shellTests';
 import { ProjektLauscherTests } from './test/startup/projektLauscherTests';
-import { ProjektTests, type ProjektTestKontext } from './test/startup/projektTests';
+import { ProjektTestKontext, type PluginTestKontext } from './test/startup/projektPaket';
+import { ProjektTests } from './test/startup/projektTests';
 import { ShellLaufTests } from './test/startup/shellLaufTests';
 import { KennelOrdnerTests } from './test/startup/kennelOrdnerTests';
 import { GrenzenTests } from './test/startup/grenzenTests';
@@ -182,12 +183,13 @@ export class StartupTest {
         resultStore?: IKennelResultStore,
         /** Der Cache-Speicher der App-Config (Default: RAM vor Cache-DB) — fuer den Vertragstest. */
         cacheStore?: ICacheStore,
-        /** Projekt-Dog: Ablage und Kennel-Welt der App — ohne (keine Projekt-Ablage in der Config) laeuft `projekte` nicht. */
-        projekte?: ProjektTestKontext,
+        /** Die Plugins der App — ohne das Plugin `projekt` (oder ohne sein Recht `kennels`) laufen `projekte` und `shellLauf` nicht. */
+        plugins?: PluginTestKontext,
     ): Promise<TestResult[]> {
         if (isRuntimeLogVerbose()) {
             console.log('\n🧪 Starte Startup-Tests...\n');
         }
+        const projekte = ProjektTestKontext.aus(plugins);
 
         try {
             // Block 1 — Minimum-Satz: erkennt einen kaputten Boot, einen kaputten Kennel-Lauf und eine
@@ -514,12 +516,12 @@ export class StartupTest {
 
             // Projekt-Dog: Lauf ueber die Bindung (execute_kennel, /k/), Tore und Uebergaenge, Bindungen, Plugin-Routen /api/projekt.
             if (this.nur('projekte')) {
-                // Ohne Projekt-Ablage (z. B. local.config) ist der Projekt-Dog bewusst aus: dann nur ein Hinweis — es sei denn,
+                // Ohne das Recht `kennels` (z. B. local.config) ist der Projekt-Dog bewusst aus: dann nur ein Hinweis — es sei denn,
                 // STARTUP_NUR verlangt den Block ausdruecklich.
                 if (!projekte && this.nurBloecke?.has('projekte')) {
-                    this.addResult('Projekte: Projekt-Ablage in der App-Config', false, 'createHttpApplication ohne input.projekte');
+                    this.addResult('Projekte: Plugin projekt mit dem Recht kennels', false, 'nicht in der App-Config');
                 } else if (!projekte) {
-                    console.log('[startup] Projekte uebersprungen: keine Projekt-Ablage in der App-Config');
+                    console.log('[startup] Projekte uebersprungen: Plugin projekt nicht in der App-Config');
                 } else {
                     const projektDeps = {
                         nodesStore,
@@ -538,9 +540,9 @@ export class StartupTest {
             // Projekt-Dog Phase 5 (Block C): Shell-Faehigkeit kennel_lauf — POST /api/shell/lauf, Feld shellLaufZiele, Schreiben als gemini.
             if (this.nur('shellLauf')) {
                 if (!projekte && this.nurBloecke?.has('shellLauf')) {
-                    this.addResult('Shell-Lauf: Projekt-Ablage in der App-Config', false, 'createHttpApplication ohne input.projekte');
+                    this.addResult('Shell-Lauf: Plugin projekt mit dem Recht kennels', false, 'nicht in der App-Config');
                 } else if (!projekte) {
-                    console.log('[startup] Shell-Lauf uebersprungen: keine Projekt-Ablage in der App-Config');
+                    console.log('[startup] Shell-Lauf uebersprungen: Plugin projekt nicht in der App-Config');
                 } else {
                     await new ShellLaufTests((name, passed, error) => this.addResult(name, passed, error), {
                         nodesStore,

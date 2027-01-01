@@ -10,8 +10,7 @@
  *   - Plugin-Seiten: Typ und CSP setzt der Server; jede Plugin-Anfrage traegt die Quelle (Drossel).
  *   - keys.list blendet reservierte Aliase aus (Nira C7).
  *   - Kein stilles Fehlen (Nira A3): Ausfaelle mit Grund, Warnung, Startzeile und Health.
- *   - core 0.3.10: host.projekte (Verwaltung der Projekte) nur am Host des Plugins `projekt` aus dem Paket dogs-projekt (Name UND
- *     Paket), kein anderes Plugin bekommt sie — auch kein gleichnamiges aus einem anderen Paket.
+ *   - host.kennels und host.altbestand nur fuer Pakete, denen die App-Config sie gibt (pluginRechte, pluginAltbestand).
  *   - Gemini-Notbremse (dogs-gemini 0.3.0) ueber den echten Router: Einstellung im Plugin-Speicher, Schreiben nur Sitzung und eigener
  *     Origin (auch ohne beide Koepfe 403), entriegeln nur den eigenen Eimer.
  *   - TelegramDatei (dogs-telegram 0.2.0): in den Base-Dogs der Config, darf den Plugin-Alias; ein Kennel-Lauf ueber den echten
@@ -22,7 +21,7 @@
  */
 import { randomBytes, randomInt } from 'crypto';
 import express, { type Application } from 'express';
-import type { IDogPlugin, IPluginHost, IPluginProjekte, PluginRoute } from '@martinschmieschek/slopdogs-core';
+import type { IDogPlugin, IPluginHost, PluginRoute } from '@martinschmieschek/slopdogs-core';
 import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import { BodyRetriever, KennelRun, QueryRetriever, type VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
 import { TelegramDatei, TelegramNachricht, TelegramPluginZugang } from '@martinschmieschek/slopdogs-dogs-telegram';
@@ -37,7 +36,8 @@ import { ServerPluginHost } from '../../services/plugins/PluginHost';
 import { PluginRegistry } from '../../services/plugins/PluginRegistry';
 import { PluginSchluesselSperre } from '../../services/plugins/PluginSchluesselSperre';
 import { PluginSpeicher } from '../../services/plugins/PluginSpeicher';
-import { PROJEKT_PAKET } from '../../services/projekte/ProjektDienst';
+import type { IPluginKennels } from '../../services/plugins/PluginKennels';
+import { PROJEKT_PAKET } from './projektPaket';
 import { BaseDogSchluessel } from '../../services/schluessel/BaseDogSchluessel';
 import { ServerVersion } from '../../services/ServerVersion';
 import { SecurityHeaders } from '../../server-app/SecurityHeaders';
@@ -117,8 +117,8 @@ export class PluginHostTests {
                 this.registryFall(),
             );
             await this.fall(
-                'Plugin-Host: host.projekte nur am Host des Plugins projekt aus dogs-projekt, kein anderes Plugin (auch kein gleichnamiges)',
-                () => this.projekteFall(),
+                'Plugin-Host: host.kennels und altbestand nur fuer das Paket, dem die App-Config sie gibt (auch kein gleichnamiges Plugin)',
+                () => this.rechteFall(),
             );
             await this.fall('Plugin-Host: host.schluessel — nur eigener Alias, nur eigener Nutzer, nie Dog-Identitaet', () =>
                 this.schluesselFall(),
@@ -485,39 +485,36 @@ export class PluginHostTests {
         }
     }
 
-    private async projekteFall(): Promise<void> {
-        // Eine Attrappe genuegt: geprueft wird nur, an welchen Host sie geht (die Verwaltung selbst testet `projekte`).
-        const projekte = { liste: async () => ({ ok: true, daten: [] }) } as unknown as IPluginProjekte;
-        const gesehen = new Map<string, IPluginHost>();
-        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte });
-        // Das Plugin `projekt` aus dem Paket dogs-projekt bekommt die Verwaltung; ein anderes Plugin desselben Pakets nicht.
-        const echtes = PluginHostTests.mitPlugin(plugin('projekt', gesehen));
-        const nachbar = PluginHostTests.mitPlugin(plugin('phxp', gesehen));
-        const registry = PluginRegistry.ausBaseDogs([echtes, nachbar], () => ({ name: PROJEKT_PAKET }), host, {
-            hostFuer: (p) => host.fuerPlugin(p),
+    private async rechteFall(): Promise<void> {
+        // Attrappen genuegen: geprueft wird nur, an welchen Host sie gehen.
+        const kennels = { kopf: async () => null } as unknown as IPluginKennels;
+        const altbestand = { liste: async () => [], lies: async () => null };
+        const basis = { google: {} as never, freigaben: {} as never, kennels };
+        const host = new ServerPluginHost({
+            ...basis,
+            rechte: { [PROJEKT_PAKET]: ['kennels'], '@test/leer': [] },
+            altbestand: { [PROJEKT_PAKET]: altbestand },
         });
+        const gesehen = async (name: string, paket: string, quelle = host): Promise<ServerPluginHost> => {
+            const hosts = new Map<string, IPluginHost>();
+            const registry = PluginRegistry.ausBaseDogs([PluginHostTests.mitPlugin(plugin(name, hosts))], () => ({ name: paket }), quelle, {
+                hostFuer: (p) => quelle.fuerPlugin(p),
+            });
+            PluginHostTests.erwarte(registry.namen.includes(name), `Plugin ${name} nicht registriert`);
+            return hosts.get(name) as ServerPluginHost;
+        };
+        const echtes = await gesehen('projekt', PROJEKT_PAKET);
+        PluginHostTests.erwarte(echtes.kennels === kennels && echtes.altbestand === altbestand, 'berechtigtes Paket ohne host.kennels');
+        for (const paket of ['@test/phx-p', '@test/leer', 'constructor', '__proto__']) {
+            const fremd = await gesehen('projekt', paket);
+            PluginHostTests.erwarte(fremd.kennels === undefined && fremd.altbestand === undefined, `Paket ${paket} bekommt host.kennels`);
+        }
+        const ohneConfig = await gesehen('projekt', PROJEKT_PAKET, new ServerPluginHost(basis));
+        PluginHostTests.erwarte(ohneConfig.kennels === undefined, 'host.kennels ohne Recht in der App-Config');
+        PluginHostTests.erwarte(host.kennels === undefined && host.altbestand === undefined, 'der allgemeine Host traegt host.kennels');
         PluginHostTests.erwarte(
-            registry.namen.includes('projekt') && registry.namen.includes('phxp'),
-            `Plugins: ${registry.namen.join(',')}`,
-        );
-        PluginHostTests.erwarte(gesehen.get('projekt')?.projekte === projekte, 'Plugin projekt ohne host.projekte');
-        PluginHostTests.erwarte(gesehen.get('phxp')?.projekte === undefined, 'anderes Plugin bekommt host.projekte');
-        PluginHostTests.erwarte(host.projekte === undefined, 'der allgemeine Host traegt host.projekte');
-
-        // N3: ein Plugin namens `projekt` aus einem anderen Paket bekommt sie nicht — der Name allein reicht nicht.
-        const fremd = new Map<string, IPluginHost>();
-        const fremdRegistry = PluginRegistry.ausBaseDogs(
-            [PluginHostTests.mitPlugin(plugin('projekt', fremd))],
-            () => ({ name: '@test/phx-p' }),
-            host,
-            { hostFuer: (p) => host.fuerPlugin(p) },
-        );
-        PluginHostTests.erwarte(fremdRegistry.namen.includes('projekt'), `fremdes projekt: ${fremdRegistry.namen.join(',')}`);
-        PluginHostTests.erwarte(fremd.get('projekt')?.projekte === undefined, 'Plugin projekt aus fremdem Paket bekommt host.projekte');
-        // Ohne Paket in der Identitaet (fuerPlugin von Hand): auch nicht.
-        PluginHostTests.erwarte(
-            host.fuerPlugin({ name: 'projekt', aliase: new Map() }).projekte === undefined,
-            'Plugin projekt ohne Paket bekommt host.projekte',
+            host.fuerPlugin({ name: 'projekt', aliase: new Map() }).kennels === undefined,
+            'Plugin ohne Paket bekommt host.kennels',
         );
     }
 

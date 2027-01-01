@@ -6,7 +6,6 @@ import {
   type IProjektBindungSicht, type IProjektEinstellung, type IProjektListenEintrag, type IProjektSicht, type ProjektBindungsArt, type ProjektRolle,
 } from '../../../services/projekte.service';
 import { publicKennelPath } from '../../../config/public-paths';
-import { ProjectWorkersComponent } from './project-workers.component';
 import { SdTrackSkeletonComponent } from '../../../components/sd-track-skeleton/sd-track-skeleton.component';
 
 /** One setting: the field, its label, the roles the server accepts for it (core 0.3.10), the help line. */
@@ -63,7 +62,7 @@ const EVENT_KINDS: readonly { value: string; label: string }[] = [
 @Component({
   selector: 'sd-account-projects',
   standalone: true,
-  imports: [RouterLink, SdTrackSkeletonComponent, ProjectWorkersComponent],
+  imports: [RouterLink, SdTrackSkeletonComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './account-projects.component.html',
   styleUrls: ['./account-projects.component.scss'],

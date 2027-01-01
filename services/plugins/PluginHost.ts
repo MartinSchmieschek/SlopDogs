@@ -9,13 +9,13 @@
 //   - fetch: nach aussen ohne Cookies (das globale `fetch`, zur Aufrufzeit gelesen; Tests reichen ihr eigenes).
 //   - core 0.3.9, nur am Host eines Plugins (`fuerPlugin`): speicher/speicherGlobal (PluginSpeicher, Dog-Code kommt nicht
 //     dran) und schluessel (Klartext NUR der eigenen, vom eigenen Paket deklarierten Aliase, nur des Nutzers selbst).
-//   - core 0.3.10, nur am Host des Plugins `projekt` aus dem Paket dogs-projekt (Name UND Paket): projekte (Verwaltung der
-//     Projekte: anlegen, einstellen, binden, loeschen).
+//   - transaktionsSpeicher: derselbe globale Speicher mit Sperren und Transaktionen.
+//   - kennels (PluginKennels): nur fuer Pakete, denen die App-Config das Recht `kennels` gibt (`pluginRechte`).
+//   - altbestand: nur fuer das Paket, dem die App-Config einen frueheren Bestand zuordnet (`pluginAltbestand`).
 //   - Projekt-Dog Phase 5, nur am Host des Plugins `shell`: shellLauf (Faehigkeit `kennel_lauf`, services/shell/ShellKennelLauf.ts).
 import type {
     IPluginFreigaben,
     IPluginHost,
-    IPluginProjekte,
     IPluginSpeicher,
     IVerbindung,
     PluginDateiGrenzen,
@@ -36,8 +36,18 @@ import type {
     ShellStartUrteil,
 } from '../shell/ShellKennelAuskunft';
 import type { ShellKennelLauf, ShellLaufAnfrage, ShellLaufErgebnis } from '../shell/ShellKennelLauf';
-import { PROJEKT_PAKET } from '../projekte/ProjektDienst';
-import { PluginSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
+import type { IPluginKennels } from './PluginKennels';
+import { PluginSpeicher, type IPluginTransaktionsSpeicher, type PluginSpeicherAblage } from './PluginSpeicher';
+
+/** Was die App-Config einem Paket ueber das Uebliche hinaus erlaubt. */
+export type PluginRecht = 'kennels';
+export type PluginRechte = Readonly<Record<string, readonly PluginRecht[]>>;
+
+/** Daten eines Plugins aus einer frueheren Ablage, nur zum Vorlesen; die Form kennt das Plugin. */
+export interface PluginAltbestand {
+    liste(): Promise<readonly string[]>;
+    lies(id: string): Promise<unknown>;
+}
 
 /** Was `host.schluessel` vom Key-Store braucht. */
 export type PluginSchluesselQuelle = Pick<KeyStoreService, 'enabled' | 'eigenerFuerDog' | 'decrypt' | 'touch'>;
@@ -47,8 +57,8 @@ export interface PluginIdentitaet {
     readonly name: string;
     readonly aliase: ReadonlyMap<string, readonly string[]>;
     /**
-     * Das npm-Paket, aus dem das Plugin kommt (PluginRegistry: Paket der Klasse). Dienste, die nur einem bestimmten Paket
-     * gehoeren (`projekte`), haengen an Name UND Paket; fehlt es, bekommt das Plugin sie nicht.
+     * Das npm-Paket, aus dem das Plugin kommt (PluginRegistry: Paket der Klasse). Daran haengen die Rechte aus der App-Config;
+     * fehlt es, bekommt das Plugin keine.
      */
     readonly paket?: string;
 }
@@ -74,8 +84,12 @@ export interface PluginHostOptionen {
     plugin?: PluginIdentitaet;
     /** Kennel-Shell-Prototyp: Auskunft ueber Faehigkeiten, Besitz und Gemini-Key eines Kennels (nur fuer die Plugins `shell` und `gemini`). */
     shellAuskunft?: ShellKennelAuskunft;
-    /** Projekt-Dog (core 0.3.10): die Verwaltung der Projekte (nur fuer das Plugin `projekt`). Ohne: keine Projekte. */
-    projekte?: IPluginProjekte;
+    /** Auskunft ueber Kennels und Laeufe als Besitzer — nur fuer Pakete mit dem Recht `kennels`. */
+    kennels?: IPluginKennels;
+    /** Rechte je npm-Paket (App-Config). Ohne: keine. */
+    rechte?: PluginRechte;
+    /** Frueherer Bestand je npm-Paket (App-Config). */
+    altbestand?: Readonly<Record<string, PluginAltbestand>>;
     /** Projekt-Dog Phase 5: Laeufe fuer `kennel_lauf` (nur fuer das Plugin `shell`). Ohne: die Route `/lauf` antwortet 404. */
     shellLauf?: Pick<ShellKennelLauf, 'lauf'>;
 }
@@ -112,8 +126,11 @@ export class ServerPluginHost implements IPluginHost {
      * ohne Karte noch (ShellKennelAuskunft.startPruefen, frisch)?
      */
     readonly shellStartPruefen?: (kennelId: string, nutzerId: string | null, pruefung: ShellStartPruefung) => Promise<ShellStartUrteil>;
-    /** Nur am Host des Plugins `projekt` (core 0.3.10): Projekte anlegen, einstellen, binden, loeschen — jede Rolle rechnet der Server. */
-    readonly projekte?: IPluginProjekte;
+    /** Wie `speicherGlobal`, dazu viele Schluessel auf einmal und Transaktionen unter Sperren. */
+    readonly transaktionsSpeicher?: () => IPluginTransaktionsSpeicher;
+    /** Nur mit dem Recht `kennels`. */
+    readonly kennels?: IPluginKennels;
+    readonly altbestand?: PluginAltbestand;
     /**
      * Nur am Host des Plugins `shell` (dogs-shell 0.3.0, `kennel_lauf`): laesst einen Ziel-Kennel des Shell-Kennels mit der Sitzung des
      * Nutzers laufen; der Server prueft alles selbst (ShellKennelLauf) und antwortet nie 401.
@@ -149,6 +166,7 @@ export class ServerPluginHost implements IPluginHost {
         if (plugin && ablage) {
             this.speicher = (nutzerId) => PluginSpeicher.fuerNutzer(ablage, plugin.name, ServerPluginHost.echterNutzer(nutzerId) ?? '');
             this.speicherGlobal = () => PluginSpeicher.global(ablage, plugin.name);
+            this.transaktionsSpeicher = () => PluginSpeicher.global(ablage, plugin.name);
         }
         const auskunft = optionen.shellAuskunft;
         if (auskunft && plugin?.name === 'shell') this.shellKennel = (kennelId, nutzerId) => auskunft.kennel(kennelId, nutzerId);
@@ -158,8 +176,11 @@ export class ServerPluginHost implements IPluginHost {
             this.schluesselFuerKennel = (kennelId, nutzerId) => auskunft.geminiSchluessel(kennelId, nutzerId);
             this.kennelEigenSicher = (kennelId, nutzerId) => auskunft.geminiEigenSicher(kennelId, nutzerId);
         }
-        // Nur das Plugin `projekt` aus dem Paket dogs-projekt: ein gleichnamiges Plugin eines anderen Pakets bekommt nichts.
-        if (optionen.projekte && plugin?.name === 'projekt' && plugin.paket === PROJEKT_PAKET) this.projekte = optionen.projekte;
+        // Am Paket, nicht am Namen: ein gleichnamiges Plugin eines anderen Pakets bekommt nichts.
+        if (plugin?.paket) {
+            if (ServerPluginHost.eigener(optionen.rechte, plugin.paket)?.includes('kennels')) this.kennels = optionen.kennels;
+            this.altbestand = ServerPluginHost.eigener(optionen.altbestand, plugin.paket);
+        }
         const shellLauf = optionen.shellLauf;
         if (shellLauf && plugin?.name === 'shell')
             this.shellLauf = (kennelId, nutzerId, anfrage) => shellLauf.lauf(kennelId, nutzerId, anfrage);
@@ -173,6 +194,10 @@ export class ServerPluginHost implements IPluginHost {
             ...this.optionen,
             plugin: { name: plugin.name, aliase: new Map(plugin.aliase), ...(plugin.paket ? { paket: plugin.paket } : {}) },
         });
+    }
+
+    private static eigener<T>(je: Readonly<Record<string, T>> | undefined, paket: string): T | undefined {
+        return je && Object.hasOwn(je, paket) ? je[paket] : undefined;
     }
 
     /** Eine echte Nutzer-ID (keine Dog-Identitaet, keine leere), sonst null. */

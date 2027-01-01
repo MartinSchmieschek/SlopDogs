@@ -246,10 +246,6 @@ model ProjektKnoten {
   freigabeVon  String?
   nimmtVon     String?
   nimmtSeit    BigInt?
-  stufe        Int?                     // Mindeststufe des Workers (1 leicht, 2 mittel, 3 stark), null = jeder
-  braucht      String?                  // Faehigkeiten, mit Komma: web, code, bilder
-  fuer         String?                  // wid des zugewiesenen Workers, null = jeder
-  variante     Boolean @default(false)  // Variante eines Vergleichs: beim Anlegen gesetzt, nie erraten
   vonArt       String                   // agent | gemini | eingang | lauscher | nutzer
   von          String                   // User.id oder '' (anonym)
   angelegtAm   BigInt
@@ -275,7 +271,6 @@ model ProjektEreignis {
   kurz         String                   // <= 280
   text         String?                  // <= 20000
   versionen    String?                  // nur 'gebaut': JSON [{lineageId, versionId}] (<= 10)
-  modell       String?                  // nur Worker: mit welchem Modell
   wartetAuf    String  @default("")     // wartetAuf des Knotens NACH dem Ereignis (fuer den Lauscher)
   @@id([pid, nr])
   @@index([pid, knotenNr, nr])
@@ -299,38 +294,6 @@ model ProjektZugang {
   angelegtAm   BigInt
   @@id([pid, kennelId])
   @@index([kennelId])
-}
-
-// Ein Worker eines Projekts: vom Besitzer eingetragen, mit Rollen und Einweisung. Sein Schluessel gilt, bis der Besitzer ihn
-// entfernt oder ersetzt; gespeichert ist nur der SHA-256-Hash. Der Schluessel oeffnet nur dieses Projekt.
-model ProjektWorker {
-  wid          String  @id                // zufaellig (12 Zeichen)
-  pid          String
-  name         String                   // <= 40, vergibt der Besitzer
-  rollen       String                   // JSON-Liste aus recherchieren | planen | bauen | pruefen
-  modell       String                   // <= 60, was der Besitzer eintraegt
-  stufe        Int                      // 1 leicht, 2 mittel, 3 stark
-  kann         String                   // Faehigkeiten, mit Komma: web, code, bilder
-  gleichzeitig Int                      // so viele Stuecke darf er zugleich halten
-  einweisung   String                   // <= 4000, geht mit jedem Stueck mit
-  angelegtVon  String                   // User.id des Besitzers
-  schluesselHash String @unique         // SHA-256 des Schluessels
-  gesehenAm    BigInt?                  // ms des letzten Aufrufs
-  angelegtAm   BigInt
-  @@index([pid])
-}
-
-// Was ein Worker gerade in der Hand hat, mit Frist. Je Knoten hoechstens eins je Worker; planen und bauen hoechstens einmal je Knoten.
-model ProjektWorkerStueck {
-  wid          String
-  pid          String
-  nr           Int                      // Knoten
-  zweck        String                   // recherchieren | planen | bauen | pruefen
-  ver          Int                      // Knoten-Version beim Nehmen
-  seit         BigInt
-  bis          BigInt                   // ms, danach darf es der naechste nehmen
-  @@id([wid, nr])
-  @@index([pid, nr])
 }
 
 // Geburtsstempel je Kennel-Lineage: KennelController.create setzt ihn bei JEDER Neuanlage einer Lineage-ID neu (zufaellig,

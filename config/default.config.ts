@@ -7,8 +7,10 @@ import { DbCacheStore } from './cache/DbCacheStore';
 import { RamCacheStore } from './cache/RamCacheStore';
 import { TieredCacheStore } from './cache/TieredCacheStore';
 import { PrismaTileFeatureCache } from '../services/PrismaTileFeatureCache';
-import { PrismaProjektStore } from './projekte/PrismaProjektStore';
+import { ProjektAltbestand } from './ProjektAltbestand';
 import { allBaseDogClasses, allPacts } from './dogs/deployDogs';
+
+const DOGS_PROJEKT = '@martinschmieschek/slopdogs-dogs-projekt';
 
 export default defineConfig({
     name: 'default',
@@ -19,7 +21,8 @@ export default defineConfig({
             new DbCacheStore(db.cachePrisma()),
         ),
     tiles: (_ctx, db) => new PrismaTileFeatureCache(db.cachePrisma()),
-    projekte: (_ctx, db) => new PrismaProjektStore(db.storePrisma()),
+    pluginRechte: { [DOGS_PROJEKT]: ['kennels'] },
+    pluginAltbestand: (_ctx, db) => ({ [DOGS_PROJEKT]: new ProjektAltbestand(db.storePrisma()) }),
     dogs: allBaseDogClasses,
     pacts: allPacts,
     requireKennelCoverage: true,

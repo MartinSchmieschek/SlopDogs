@@ -24,12 +24,11 @@ import { randomBytes } from 'crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import express from 'express';
-import type { ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
+import type { IDogPlugin, ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
 import { ProjektDog } from '@martinschmieschek/slopdogs-dogs-projekt';
 import type { KennelController } from '../../api/KennelController';
 import { KennelRunHandler, type IKennelRunDeps, type ProjektLaufKontext } from '../../api/routes/KennelRunHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
-import type { IProjektStore, ProjektEreignisZeile, ProjektKnotenZeile } from '../../config/projekte/IProjektStore';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { getKennelTools } from '../../mcp/tools/kennels';
@@ -40,20 +39,21 @@ import { KennelFingerprints } from '../../services/kennelCache/KennelFingerprint
 import { KennelResultCache } from '../../services/kennelCache/KennelResultCache';
 import { ServerPluginHost } from '../../services/plugins/PluginHost';
 import { PluginRegistry } from '../../services/plugins/PluginRegistry';
-import { PROJEKT_PAKET, ProjektDienst, type ProjektKennelVerzeichnis } from '../../services/projekte/ProjektDienst';
 import type { IKennelStatsStore } from '../../store/IKennelStatsStore';
 import type { IStore } from '../../store/IStore';
 import { MemoryKennelResultStore } from './kennelResultCacheTests';
 import { MiniHttp } from './miniHttp';
 import type { TestResultSink } from './packageCandidates';
+import {
+    PROJEKT_PAKET,
+    ProjektDienst,
+    projektPluginTeile,
+    type IProjektStore,
+    type ProjektEreignisZeile,
+    type ProjektKnotenZeile,
+    type ProjektTestKontext,
+} from './projektPaket';
 import { TestKennels } from './testKennels';
-
-/** Was die App der Suite gibt: ihre Projekt-Ablage, ihre Kennel-Welt und die Paket-Pruefung der Dog-Klassen. */
-export interface ProjektTestKontext {
-    store: IProjektStore;
-    kennels: ProjektKennelVerzeichnis;
-    klasseErlaubt: (klasse: unknown) => boolean;
-}
 
 export interface ProjektTestDeps {
     nodesStore: IStore;
@@ -283,7 +283,8 @@ export class ProjektTests {
         const kd = (await this.kennel('e3', { ownerId: this.O, editors: [this.E] }, [...DOGS, dritter.lineageId])).id;
         const offen = await this.deps.kennelsController.save({ id: kd, besitzBestaetigtVon: null });
         ProjektTests.erwarte(offen.ok, `Bestaetigung leeren: ${offen.error ?? ''}`);
-        ProjektTests.erwarte((await this.deps.projekte.kennels.kopf(kd))?.besitzBestaetigtVon == null, 'Kennel noch bestaetigt');
+        const eigenlauf = await this.deps.projekte.kennels.pruefeEigenlauf(kd, this.O);
+        ProjektTests.erwarte(!eigenlauf.ok, 'Kennel mit Editor liefe als sein Besitzer');
         await this.binde(this.O, pid, kd, 'voll');
         await this.ok(kd, this.O, { op: 'anlegen', art: 'frage', titel: 'Besitzer mit Dog eines Dritten' });
         await this.ok(kd, this.E, { op: 'anlegen', art: 'frage', titel: 'Editor mit Dog eines Dritten' });
@@ -697,7 +698,7 @@ export class ProjektTests {
             this.deps.projekte.klasseErlaubt(ProjektDog) && !this.deps.projekte.klasseErlaubt(FremderDog),
             'Paket-Pruefung',
         );
-        const erweitert = this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt)(this.laufKontext(kv, this.O));
+        const erweitert = this.deps.projekte.laufErweiterung(this.dienst)(this.laufKontext(kv, this.O));
         ProjektTests.erwarte((await erweitert.projekt({ dog: 'FremderDog', klasse: FremderDog })) === null, 'fremde Klasse mit Projekt');
         ProjektTests.erwarte((await erweitert.luecke?.({ dog: 'FremderDog', klasse: FremderDog })) === null, 'fremde Klasse mit Luecke');
         ProjektTests.erwarte(
@@ -710,10 +711,7 @@ export class ProjektTests {
 
     /** Dieselbe Verwaltung ueber MCP: der Nutzer kommt aus der Anmeldung, die Rechte rechnet der Dienst wie bei den Routen. */
     private async werkzeugFall(): Promise<void> {
-        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });
-        const registry = PluginRegistry.ausBaseDogs([ProjektDog], () => ({ name: PROJEKT_PAKET }), host, {
-            hostFuer: (p) => host.fuerPlugin(p),
-        });
+        const registry = this.registry();
         const werkzeuge = pluginWerkzeuge(registry, []);
         const namen = werkzeuge.map((w) => w.name).join(',');
         ProjektTests.erwarte(namen === 'projekt_liste,projekt_anlegen,projekt_umbenennen,projekt_binden,projekt_loesen', `Namen: ${namen}`);
@@ -883,12 +881,24 @@ export class ProjektTests {
         }
     }
 
-    /** Die Routen des echten Plugins aus dem Paket, ueber echtes HTTP. */
+    /** Routen und Werkzeuge des Pakets ueber dem Dienst dieses Tests. */
+    private registry(): PluginRegistry {
+        const dienst = this.dienst;
+        class MitPlugin {
+            static plugin: IDogPlugin = {
+                version: 1,
+                name: 'projekt',
+                erzeuge: (host) =>
+                    projektPluginTeile({ log: (stufe, text) => host.log(stufe, text), basis: () => host.basis(), projekte: dienst }),
+            };
+        }
+        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never });
+        return PluginRegistry.ausBaseDogs([MitPlugin], () => ({ name: PROJEKT_PAKET }), host, { hostFuer: (p) => host.fuerPlugin(p) });
+    }
+
+    /** Die Routen des Pakets ueber echtes HTTP. */
     private async pluginHttp(): Promise<MiniHttp> {
-        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });
-        const registry = PluginRegistry.ausBaseDogs([ProjektDog], () => ({ name: PROJEKT_PAKET }), host, {
-            hostFuer: (p) => host.fuerPlugin(p),
-        });
+        const registry = this.registry();
         ProjektTests.erwarte(registry.namen.includes('projekt'), `Plugin projekt fehlt: ${registry.namen.join(',')}`);
         const app = express();
         app.use(express.json());
@@ -996,7 +1006,7 @@ export class ProjektTests {
             baseDogsMap: this.deps.baseDogsMap,
             callCounter: new KennelCallCounter(NO_STATS, { flushIntervalMs: 0 }),
         });
-        handler.useLaufErweiterungen({ projekt: this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt) });
+        handler.useLaufErweiterungen({ projekt: this.deps.projekte.laufErweiterung(this.dienst) });
         handler.useResultCache(
             new KennelResultCache(new MemoryKennelResultStore(), new KennelFingerprints(handler.cacheClasses, () => 'projekt-test', 0)),
         );

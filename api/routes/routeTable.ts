@@ -50,11 +50,6 @@ export const PLUGIN_DOKU_ROUTES = [
     '/api/projekt/:pid/bindungen',
     '/api/projekt/:pid/bindungen/:kennel',
     '/api/projekt/:pid/bindungen/:kennel/neu',
-    // dogs-projekt 0.4.0: Worker eintragen (nur Browser-Sitzung) und ihr eigener MCP-Zugang (Schluessel des Workers).
-    '/api/projekt/worker',
-    '/api/projekt/:pid/worker',
-    '/api/projekt/:pid/worker/:wid',
-    '/api/projekt/:pid/worker/:wid/schluessel',
     // dogs-shell 0.3.0 (Plugin `shell`): Faehigkeit `kennel_lauf`, nur Browser-Sitzung (services/shell/ShellKennelLauf.ts).
     '/api/shell/lauf',
 ] as const;
