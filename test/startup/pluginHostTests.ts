@@ -10,8 +10,7 @@
  *   - Plugin-Seiten: Typ und CSP setzt der Server; jede Plugin-Anfrage traegt die Quelle (Drossel).
  *   - keys.list blendet reservierte Aliase aus (Nira C7).
  *   - Kein stilles Fehlen (Nira A3): Ausfaelle mit Grund, Warnung, Startzeile und Health.
- *   - core 0.3.10: host.projekte (Verwaltung der Projekte) nur am Host des Plugins `projekt` aus dem Paket dogs-projekt (Name UND
- *     Paket), kein anderes Plugin bekommt sie — auch kein gleichnamiges aus einem anderen Paket.
+ *   - host.kennels und host.altbestand nur fuer Pakete, denen die App-Config sie gibt (pluginRechte, pluginAltbestand).
  *   - Gemini-Notbremse (dogs-gemini 0.3.0) ueber den echten Router: Einstellung im Plugin-Speicher, Schreiben nur Sitzung und eigener
  *     Origin (auch ohne beide Koepfe 403), entriegeln nur den eigenen Eimer.
  *   - TelegramDatei (dogs-telegram 0.2.0): in den Base-Dogs der Config, darf den Plugin-Alias; ein Kennel-Lauf ueber den echten
@@ -22,7 +21,7 @@
  */
 import { randomBytes, randomInt } from 'crypto';
 import express, { type Application } from 'express';
-import type { IDogPlugin, IPluginHost, IPluginProjekte, PluginRoute } from '@martinschmieschek/slopdogs-core';
+import type { IDogPlugin, IPluginHost, PluginRoute } from '@martinschmieschek/slopdogs-core';
 import { GeminiStatus } from '@martinschmieschek/slopdogs-dogs-gemini';
 import { BodyRetriever, KennelRun, QueryRetriever, type VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
 import { TelegramDatei, TelegramNachricht, TelegramPluginZugang } from '@martinschmieschek/slopdogs-dogs-telegram';
@@ -30,6 +29,10 @@ import { HealthRouteHandler } from '../../api/routes/HealthRouteHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { JsonStorageService } from '../../services/JsonStorageService';
+import { PrismaClient as StorePrismaClient, type Prisma } from '@prisma/client';
+import { PrismaJsonAblage } from '../../config/json/PrismaJsonAblage';
+import { RamJsonAblage } from '../hilfen/RamJsonAblage';
+import { pruefeJsonAblage } from '../hilfen/jsonAblageVertrag';
 import { JsonStoreBruecke } from '../../services/JsonStoreBruecke';
 import { KeyStoreService, MasterKeyring } from '../../services/KeyStoreService';
 import { KeyRunState, KeysCapability, type KeysFetchResult, type KeysNetzAntwort, type KeysNetwork } from '../../services/keysCapability';
@@ -37,7 +40,8 @@ import { ServerPluginHost } from '../../services/plugins/PluginHost';
 import { PluginRegistry } from '../../services/plugins/PluginRegistry';
 import { PluginSchluesselSperre } from '../../services/plugins/PluginSchluesselSperre';
 import { PluginSpeicher } from '../../services/plugins/PluginSpeicher';
-import { PROJEKT_PAKET } from '../../services/projekte/ProjektDienst';
+import type { IPluginKennels } from '../../services/plugins/PluginKennels';
+import { PROJEKT_PAKET } from './projektPaket';
 import { BaseDogSchluessel } from '../../services/schluessel/BaseDogSchluessel';
 import { ServerVersion } from '../../services/ServerVersion';
 import { SecurityHeaders } from '../../server-app/SecurityHeaders';
@@ -97,7 +101,7 @@ export class PluginHostTests {
             this.prisma = createPrismaAuthClient();
             this.keyStore = new KeyStoreService(this.prisma, this.keyring);
             // Eigener Client auf die JSON-Ablage der Testumgebung (nie die Store-DB).
-            this.json = new JsonStorageService(new SharedPrismaClients(null as never, () => false), PluginHostTests.jsonUrl());
+            this.json = PluginHostTests.neueAblage();
             await this.aufraeumen();
         } catch (error) {
             this.addResult('Plugin-Host: Auth- und JSON-Ablage erreichbar', false, String(error));
@@ -108,6 +112,18 @@ export class PluginHostTests {
             await this.fall('Plugin-Host: Speicher je Plugin und Nutzer, Liste sortiert und begrenzt, leere() nur eigener Bereich', () =>
                 this.speicherFall(),
             );
+            await this.fall('JSON-Ablage: die mitgelieferte haelt den Vertrag von IJsonAblage, auch ueber zwei Verbindungen', async () => {
+                const zweite = PluginHostTests.neueAblage();
+                await pruefeJsonAblage(this.json, `${PREFIX}vertrag:`, zweite).finally(() => zweite.disconnect());
+            });
+            await this.fall('JSON-Ablage: die eigene Tabelle der Projekte haelt denselben Vertrag', async () => {
+                const [eine, zweite] = [new StorePrismaClient(), new StorePrismaClient()];
+                const ablage = (p: StorePrismaClient) =>
+                    new PrismaJsonAblage<Prisma.TransactionClient>(p, (c) => c.projektEintrag, process.env.DATABASE_URL!);
+                await pruefeJsonAblage(ablage(eine), `${PREFIX}vertrag:`, ablage(zweite)).finally(() =>
+                    Promise.all([eine.$disconnect(), zweite.$disconnect()]),
+                );
+            });
             await this.fall('Plugin-Host: delete() gleichzeitig — genau einer bekommt true (Einmal-Codes)', () => this.einmalFall());
             await this.fall('Plugin-Host: Speicher-Grenzen (Schluessel, Wert > 64 KB, Nutzer-ID, Plugin-Name)', () => this.grenzenFall());
             await this.fall('Plugin-Host: jsonStore im Dog-Code erreicht keinen Plugin-Bereich (Nutzer, Super-User, list, snapshot)', () =>
@@ -117,8 +133,8 @@ export class PluginHostTests {
                 this.registryFall(),
             );
             await this.fall(
-                'Plugin-Host: host.projekte nur am Host des Plugins projekt aus dogs-projekt, kein anderes Plugin (auch kein gleichnamiges)',
-                () => this.projekteFall(),
+                'Plugin-Host: host.kennels und altbestand nur fuer das Paket, dem die App-Config sie gibt (auch kein gleichnamiges Plugin)',
+                () => this.rechteFall(),
             );
             await this.fall('Plugin-Host: host.schluessel — nur eigener Alias, nur eigener Nutzer, nie Dog-Identitaet', () =>
                 this.schluesselFall(),
@@ -133,7 +149,13 @@ export class PluginHostTests {
             await this.fall('Plugin-Host: Ausfall eines Plugins ist laut — Grund, Warnung, Startzeile, /api/health (Nira A3)', () =>
                 this.ausfallFall(),
             );
+            await this.fall('Plugin-Host: eigene Ablage (pluginAblage) nur fuer das Paket, das in der App-Config steht', () =>
+                this.eigeneAblageFall(),
+            );
             if (this.app) {
+                await this.fall('Plugin-Host: das Plugin projekt legt in der Tabelle ProjektEintrag ab, nicht in JsonEntry', () =>
+                    this.projektTabelleFall(this.app!),
+                );
                 await this.fall(
                     'Plugin-Host: der Beispiel-Kennel des Plugins projekt steht nach dem Start da und liefert anonym seine Seite',
                     () => this.beispielFall(this.app!),
@@ -160,6 +182,10 @@ export class PluginHostTests {
             await this.json.disconnect().catch(() => undefined);
             await this.prisma.$disconnect().catch(() => undefined);
         }
+    }
+
+    private static neueAblage(): JsonStorageService {
+        return new JsonStorageService(new SharedPrismaClients(null as never, () => false), PluginHostTests.jsonUrl());
     }
 
     private static jsonUrl(): string {
@@ -485,40 +511,74 @@ export class PluginHostTests {
         }
     }
 
-    private async projekteFall(): Promise<void> {
-        // Eine Attrappe genuegt: geprueft wird nur, an welchen Host sie geht (die Verwaltung selbst testet `projekte`).
-        const projekte = { liste: async () => ({ ok: true, daten: [] }) } as unknown as IPluginProjekte;
-        const gesehen = new Map<string, IPluginHost>();
-        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte });
-        // Das Plugin `projekt` aus dem Paket dogs-projekt bekommt die Verwaltung; ein anderes Plugin desselben Pakets nicht.
-        const echtes = PluginHostTests.mitPlugin(plugin('projekt', gesehen));
-        const nachbar = PluginHostTests.mitPlugin(plugin('phxp', gesehen));
-        const registry = PluginRegistry.ausBaseDogs([echtes, nachbar], () => ({ name: PROJEKT_PAKET }), host, {
-            hostFuer: (p) => host.fuerPlugin(p),
+    private async rechteFall(): Promise<void> {
+        // Attrappen genuegen: geprueft wird nur, an welchen Host sie gehen.
+        const kennels = { kopf: async () => null } as unknown as IPluginKennels;
+        const altbestand = { liste: async () => [], lies: async () => null };
+        const basis = { google: {} as never, freigaben: {} as never, kennels };
+        const host = new ServerPluginHost({
+            ...basis,
+            rechte: { [PROJEKT_PAKET]: ['kennels'], '@test/leer': [] },
+            altbestand: { [PROJEKT_PAKET]: altbestand },
         });
+        const gesehen = async (name: string, paket: string, quelle = host): Promise<ServerPluginHost> => {
+            const hosts = new Map<string, IPluginHost>();
+            const registry = PluginRegistry.ausBaseDogs([PluginHostTests.mitPlugin(plugin(name, hosts))], () => ({ name: paket }), quelle, {
+                hostFuer: (p) => quelle.fuerPlugin(p),
+            });
+            PluginHostTests.erwarte(registry.namen.includes(name), `Plugin ${name} nicht registriert`);
+            return hosts.get(name) as ServerPluginHost;
+        };
+        const echtes = await gesehen('projekt', PROJEKT_PAKET);
+        PluginHostTests.erwarte(echtes.kennels === kennels && echtes.altbestand === altbestand, 'berechtigtes Paket ohne host.kennels');
+        for (const paket of ['@test/phx-p', '@test/leer', 'constructor', '__proto__']) {
+            const fremd = await gesehen('projekt', paket);
+            PluginHostTests.erwarte(fremd.kennels === undefined && fremd.altbestand === undefined, `Paket ${paket} bekommt host.kennels`);
+        }
+        const ohneConfig = await gesehen('projekt', PROJEKT_PAKET, new ServerPluginHost(basis));
+        PluginHostTests.erwarte(ohneConfig.kennels === undefined, 'host.kennels ohne Recht in der App-Config');
+        PluginHostTests.erwarte(host.kennels === undefined && host.altbestand === undefined, 'der allgemeine Host traegt host.kennels');
         PluginHostTests.erwarte(
-            registry.namen.includes('projekt') && registry.namen.includes('phxp'),
-            `Plugins: ${registry.namen.join(',')}`,
+            host.fuerPlugin({ name: 'projekt', aliase: new Map() }).kennels === undefined,
+            'Plugin ohne Paket bekommt host.kennels',
         );
-        PluginHostTests.erwarte(gesehen.get('projekt')?.projekte === projekte, 'Plugin projekt ohne host.projekte');
-        PluginHostTests.erwarte(gesehen.get('phxp')?.projekte === undefined, 'anderes Plugin bekommt host.projekte');
-        PluginHostTests.erwarte(host.projekte === undefined, 'der allgemeine Host traegt host.projekte');
+    }
 
-        // N3: ein Plugin namens `projekt` aus einem anderen Paket bekommt sie nicht — der Name allein reicht nicht.
-        const fremd = new Map<string, IPluginHost>();
-        const fremdRegistry = PluginRegistry.ausBaseDogs(
-            [PluginHostTests.mitPlugin(plugin('projekt', fremd))],
-            () => ({ name: '@test/phx-p' }),
-            host,
-            { hostFuer: (p) => host.fuerPlugin(p) },
-        );
-        PluginHostTests.erwarte(fremdRegistry.namen.includes('projekt'), `fremdes projekt: ${fremdRegistry.namen.join(',')}`);
-        PluginHostTests.erwarte(fremd.get('projekt')?.projekte === undefined, 'Plugin projekt aus fremdem Paket bekommt host.projekte');
-        // Ohne Paket in der Identitaet (fuerPlugin von Hand): auch nicht.
-        PluginHostTests.erwarte(
-            host.fuerPlugin({ name: 'projekt', aliase: new Map() }).projekte === undefined,
-            'Plugin projekt ohne Paket bekommt host.projekte',
-        );
+    private async eigeneAblageFall(): Promise<void> {
+        const [allgemein, eigene] = [new RamJsonAblage(), new RamJsonAblage()];
+        const host = new ServerPluginHost({
+            google: {} as never,
+            freigaben: {} as never,
+            speicher: allgemein,
+            eigeneAblagen: { [PROJEKT_PAKET]: eigene },
+        });
+        const als = (paket?: string) => host.fuerPlugin({ name: 'projekt', aliase: new Map(), ...(paket ? { paket } : {}) });
+        const mit = als(PROJEKT_PAKET);
+        await mit.speicherGlobal!().set('a', 1);
+        await mit.speicher!(this.A).set('b', 1);
+        await mit.transaktionsSpeicher!().transaktion(['s'], (tx) => tx.set('c', 1));
+        PluginHostTests.erwarte((await allgemein.list('')).length === 0, 'eigene Ablage umgangen');
+        PluginHostTests.erwarte((await eigene.list('')).length >= 3, 'eigene Ablage leer');
+        for (const paket of ['@test/phx-p', 'constructor', undefined]) {
+            PluginHostTests.erwarte((await als(paket).speicherGlobal!().get('a')) === undefined, `Paket ${paket} liest die fremde Ablage`);
+        }
+    }
+
+    /** Ueber die App, wie die Config sie gebaut hat: ein Eintrag des Plugins steht in der eigenen Tabelle. */
+    private async projektTabelleFall(app: object): Promise<void> {
+        const host = PluginRegistry.vonApp(app)?.host as ServerPluginHost | null | undefined;
+        const speicher = host?.fuerPlugin({ name: 'projekt', aliase: new Map(), paket: PROJEKT_PAKET }).speicherGlobal?.();
+        PluginHostTests.erwarte(speicher, 'Plugin projekt ohne Speicher');
+        const store = new StorePrismaClient();
+        try {
+            await speicher!.set(`${PREFIX}probe`, 1);
+            const key = `plugin:projekt:${PREFIX}probe`;
+            PluginHostTests.erwarte(await store.projektEintrag.findUnique({ where: { key } }), 'nicht in ProjektEintrag');
+            PluginHostTests.erwarte((await this.json.list('plugin:projekt')).length === 0, 'Projektdaten in JsonEntry');
+        } finally {
+            await speicher!.delete(`${PREFIX}probe`);
+            await store.$disconnect();
+        }
     }
 
     /** Eine Klasse mit `static plugin` — wie ein Base-Dog, der ein Plugin mitbringt. */

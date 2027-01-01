@@ -27,7 +27,6 @@ import { ConfigRouteHandler, ControllerRegistry } from '../../api/routes/ConfigR
 import { KennelBundleHandler } from '../../api/routes/KennelBundleHandler';
 import { KennelRunHandler, type IKennelRunDeps } from '../../api/routes/KennelRunHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
-import type { ProjektEreignisZeile, ProjektKnotenZeile } from '../../config/projekte/IProjektStore';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { getKennelTools } from '../../mcp/tools/kennels';
@@ -36,7 +35,6 @@ import { AdmissionDenial, PendingAdmission } from '../../server-app/runAdmission
 import { KennelCallCounter } from '../../services/KennelCallCounter';
 import { ServerPluginHost } from '../../services/plugins/PluginHost';
 import { PluginRegistry } from '../../services/plugins/PluginRegistry';
-import { ProjektDienst } from '../../services/projekte/ProjektDienst';
 import { ShellKennelAuskunft, type ShellKennelAnsicht } from '../../services/shell/ShellKennelAuskunft';
 import { ShellKennelLauf, type ShellLaufErgebnis } from '../../services/shell/ShellKennelLauf';
 import { SHELL_PROTOKOLL_SERVER } from '../../services/shell/ShellSeitenAnbieter';
@@ -44,7 +42,7 @@ import type { IKennelStatsStore } from '../../store/IKennelStatsStore';
 import type { IStore } from '../../store/IStore';
 import { MiniHttp, type MiniReply } from './miniHttp';
 import type { TestResultSink } from './packageCandidates';
-import type { ProjektTestKontext } from './projektTests';
+import { ProjektDienst, type ProjektEreignisZeile, type ProjektKnotenZeile, type ProjektTestKontext } from './projektPaket';
 import { TestKennels } from './testKennels';
 
 /** Eine Route des Plugins, wie dogs-shell sie liefert (nur was der Test ruft). */
@@ -685,7 +683,7 @@ export class ShellLaufTests {
             baseDogsMap: this.deps.baseDogsMap,
             callCounter: zaehler,
         });
-        handler.useLaufErweiterungen({ projekt: this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt) });
+        handler.useLaufErweiterungen({ projekt: this.deps.projekte.laufErweiterung(this.dienst) });
         const lauf = handler.runKennel.bind(handler);
         handler.runKennel = (async (...args: Parameters<KennelRunHandler['runKennel']>) => {
             this.laeufe++;

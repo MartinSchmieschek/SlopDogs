@@ -69,6 +69,11 @@ export class MiniHttp {
         });
     }
 
+    /** Fuer Clients, die selbst verbinden (MCP-SDK). */
+    url(pfad: string): URL {
+        return new URL(pfad, `http://127.0.0.1:${this.port}`);
+    }
+
     close(): Promise<void> {
         return new Promise((resolve) => this.server.close(() => resolve()));
     }

@@ -296,6 +296,14 @@ model ProjektZugang {
   @@index([kennelId])
 }
 
+// Projekte, Worker und Verlauf (Plugin `projekt`, dogs-projekt ab 0.5.0): Schluessel und JSON wie JsonEntry, aber eine eigene Tabelle.
+// Dass das Plugin hier ablegt, sagt die App-Config (`pluginAblage`, config/default.config.ts).
+model ProjektEintrag {
+  key       String @id
+  value     String
+  updatedAt BigInt
+}
+
 // Geburtsstempel je Kennel-Lineage: KennelController.create setzt ihn bei JEDER Neuanlage einer Lineage-ID neu (zufaellig,
 // 16 hex). delete/deleteVersion beruehren ihn nicht — ein spaeterer Kennel mit derselben ID bekommt einen neuen Stempel,
 // und alte Bindungen (ProjektZugang.geburt) sind damit tot.

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.18.0 (2027-01-01)
+
+### Added
+- Plugins can keep everything themselves (needs dogs-projekt 0.5.0). Every plugin with storage gets `host.transaktionsSpeicher()`: many keys at once, and transactions with locks. Packages named in the app config under `pluginRechte` also get `host.kennels`: what a user may do with a kennel, birth stamps, and a run of a kennel as its owner (always without super-user rights, only for an unshared kennel whose dogs are in the owner's hand). `pluginAltbestand` gives a package read access to data it used to keep in server tables.
+- Workers for projects, all in the plugin `projekt`: any MCP program with any model fetches and hands in work at `/api/projekt/worker` with its own key. Workers belong to the account; each project picks from that pool. Tasks can be given to one worker, or to two to six whose variants are compared. Projects and workers are managed at `/api/projekt/verwaltung`; the account tab "Projects" links there.
+- The app config decides where data lives: `jsonAblage` for `jsonStore` and plugin data, `pluginAblage` for a storage of its own per plugin package. Both take any class that implements `IJsonAblage`. By default projects and workers live in their own new table `ProjektEintrag`, everything else in `JsonEntry` as before.
+
+### Changed
+- The project system moved from the server into the package `@martinschmieschek/slopdogs-dogs-projekt`. At the first start the plugin copies every project from the tables `ProjektKopf`, `ProjektKnoten`, `ProjektEreignis` and `ProjektZugang` into its storage, the table `ProjektEintrag`. The tables stay as they are and are no longer written: nobody should work on projects while the old and the new server run side by side, and going back to an older server shows the state before the move. `KennelGeburt` stays in use.
+- Pins `@martinschmieschek/slopdogs-dogs-projekt` 0.5.0.
+- `jsonStore.list()` and `.snapshot()` load only the caller's own keys from the database, not the whole store.
+
+### Fixed
+- SQLite (local mode, e.g. a Raspberry Pi): several project or plugin writes at the same time could block each other on machines with few cores until they failed after 5 seconds. They now queue inside the server.
+
 ## 0.17.0 (2026-12-27)
 
 ### Added

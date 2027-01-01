@@ -51,6 +51,9 @@ export class AppConfigLoader {
         for (const fn of ['database', 'cache', 'tiles'] as const) {
             if (typeof c[fn] !== 'function') problems.push(`${fn} ist keine Funktion`);
         }
+        for (const fn of ['jsonAblage', 'pluginAblage'] as const) {
+            if (c[fn] !== undefined && typeof c[fn] !== 'function') problems.push(`${fn} ist keine Funktion`);
+        }
         for (const list of ['dogs', 'pacts'] as const) {
             const value = c[list];
             if (!Array.isArray(value)) problems.push(`${list} ist keine Liste`);

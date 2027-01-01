@@ -15,18 +15,20 @@
  *     Neuanlage; das Ereignis dort nennt den Ausloesenden nicht); neu binden nur fuer tote Bindungen (lebend: konflikt, REST
  *     409); Bindungs-Ereignisse ohne Kennel-ID; Loesen und Neu-Binden vergessen die Kopien des Kennels.
  *   - Routen (Plugin `projekt` aus dem Paket): 401, 403 mit Token, Origin null, Liste bis Delete project.
+ *   - Worker (Plugin `projekt`): eintragen, holen und liefern ueber den offiziellen MCP-Client, kein anderer Zugang, Rauswurf.
  *
  * Kennels, Dogs und die Projekte der Test-Nutzer raeumt die Suite wieder ab. Die Geburtsstempel (KennelGeburt) ihrer Kennels
  * bleiben stehen: sie ueberleben ein Loeschen absichtlich, und die Ablage hat kein Loeschen dafuer.
  */
 import { randomBytes } from 'crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import express from 'express';
-import type { ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
+import type { IDogPlugin, ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
 import { ProjektDog } from '@martinschmieschek/slopdogs-dogs-projekt';
 import type { KennelController } from '../../api/KennelController';
 import { KennelRunHandler, type IKennelRunDeps, type ProjektLaufKontext } from '../../api/routes/KennelRunHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
-import type { IProjektStore, ProjektEreignisZeile, ProjektKnotenZeile } from '../../config/projekte/IProjektStore';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { getKennelTools } from '../../mcp/tools/kennels';
@@ -37,20 +39,21 @@ import { KennelFingerprints } from '../../services/kennelCache/KennelFingerprint
 import { KennelResultCache } from '../../services/kennelCache/KennelResultCache';
 import { ServerPluginHost } from '../../services/plugins/PluginHost';
 import { PluginRegistry } from '../../services/plugins/PluginRegistry';
-import { PROJEKT_PAKET, ProjektDienst, type ProjektKennelVerzeichnis } from '../../services/projekte/ProjektDienst';
 import type { IKennelStatsStore } from '../../store/IKennelStatsStore';
 import type { IStore } from '../../store/IStore';
 import { MemoryKennelResultStore } from './kennelResultCacheTests';
 import { MiniHttp } from './miniHttp';
 import type { TestResultSink } from './packageCandidates';
+import {
+    PROJEKT_PAKET,
+    ProjektDienst,
+    projektPluginTeile,
+    type IProjektStore,
+    type ProjektEreignisZeile,
+    type ProjektKnotenZeile,
+    type ProjektTestKontext,
+} from './projektPaket';
 import { TestKennels } from './testKennels';
-
-/** Was die App der Suite gibt: ihre Projekt-Ablage, ihre Kennel-Welt und die Paket-Pruefung der Dog-Klassen. */
-export interface ProjektTestKontext {
-    store: IProjektStore;
-    kennels: ProjektKennelVerzeichnis;
-    klasseErlaubt: (klasse: unknown) => boolean;
-}
 
 export interface ProjektTestDeps {
     nodesStore: IStore;
@@ -171,6 +174,9 @@ export class ProjektTests {
                 'Projekte Bindungen: Lauscher nur mit Vorgabe des Melders, meldet ab Bindung; fremde Dog-Klassen bekommen nichts',
                 () => this.lauscherFall(),
             );
+            await this.fall('Projekte Worker: eintragen, ueber MCP holen und liefern, nur mit eigenem Schluessel, Rauswurf', () =>
+                this.workerFall(),
+            );
             await this.fall('Projekte Routen: 401, 403 mit Token, Origin null, Liste bis Delete project (4 Tabellen leer)', () =>
                 this.routenFall(),
             );
@@ -277,7 +283,8 @@ export class ProjektTests {
         const kd = (await this.kennel('e3', { ownerId: this.O, editors: [this.E] }, [...DOGS, dritter.lineageId])).id;
         const offen = await this.deps.kennelsController.save({ id: kd, besitzBestaetigtVon: null });
         ProjektTests.erwarte(offen.ok, `Bestaetigung leeren: ${offen.error ?? ''}`);
-        ProjektTests.erwarte((await this.deps.projekte.kennels.kopf(kd))?.besitzBestaetigtVon == null, 'Kennel noch bestaetigt');
+        const eigenlauf = await this.deps.projekte.kennels.pruefeEigenlauf(kd, this.O);
+        ProjektTests.erwarte(!eigenlauf.ok, 'Kennel mit Editor liefe als sein Besitzer');
         await this.binde(this.O, pid, kd, 'voll');
         await this.ok(kd, this.O, { op: 'anlegen', art: 'frage', titel: 'Besitzer mit Dog eines Dritten' });
         await this.ok(kd, this.E, { op: 'anlegen', art: 'frage', titel: 'Editor mit Dog eines Dritten' });
@@ -691,7 +698,7 @@ export class ProjektTests {
             this.deps.projekte.klasseErlaubt(ProjektDog) && !this.deps.projekte.klasseErlaubt(FremderDog),
             'Paket-Pruefung',
         );
-        const erweitert = this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt)(this.laufKontext(kv, this.O));
+        const erweitert = this.deps.projekte.laufErweiterung(this.dienst)(this.laufKontext(kv, this.O));
         ProjektTests.erwarte((await erweitert.projekt({ dog: 'FremderDog', klasse: FremderDog })) === null, 'fremde Klasse mit Projekt');
         ProjektTests.erwarte((await erweitert.luecke?.({ dog: 'FremderDog', klasse: FremderDog })) === null, 'fremde Klasse mit Luecke');
         ProjektTests.erwarte(
@@ -704,10 +711,7 @@ export class ProjektTests {
 
     /** Dieselbe Verwaltung ueber MCP: der Nutzer kommt aus der Anmeldung, die Rechte rechnet der Dienst wie bei den Routen. */
     private async werkzeugFall(): Promise<void> {
-        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });
-        const registry = PluginRegistry.ausBaseDogs([ProjektDog], () => ({ name: PROJEKT_PAKET }), host, {
-            hostFuer: (p) => host.fuerPlugin(p),
-        });
+        const registry = this.registry();
         const werkzeuge = pluginWerkzeuge(registry, []);
         const namen = werkzeuge.map((w) => w.name).join(',');
         ProjektTests.erwarte(namen === 'projekt_liste,projekt_anlegen,projekt_umbenennen,projekt_binden,projekt_loesen', `Namen: ${namen}`);
@@ -774,17 +778,193 @@ export class ProjektTests {
         ProjektTests.erwarte((await this.dienst.loeschen(this.O, pid, 'Neuer Titel')).ok, 'aufraeumen');
     }
 
-    private async routenFall(): Promise<void> {
-        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never, projekte: this.dienst });
-        const registry = PluginRegistry.ausBaseDogs([ProjektDog], () => ({ name: PROJEKT_PAKET }), host, {
-            hostFuer: (p) => host.fuerPlugin(p),
-        });
+    /** Worker: der Besitzer traegt ein, der Worker holt und liefert mit dem offiziellen MCP-Client. */
+    private async workerFall(): Promise<void> {
+        const http = await this.pluginHttp();
+        const pfad = '/api/projekt/worker';
+        const verbinde = async (schluessel: string): Promise<Client> => {
+            const client = new Client({ name: 'test', version: '1' });
+            const kopf = { headers: { authorization: `Bearer ${schluessel}` } };
+            await client.connect(new StreamableHTTPClientTransport(http.url(pfad), { requestInit: kopf }));
+            return client;
+        };
+        const rufe = async (c: Client, name: string, args: Record<string, unknown> = {}): Promise<string> => {
+            const r = await c.callTool({ name, arguments: args });
+            return (r.content as { text: string }[])[0].text;
+        };
+        const scheitert = (tun: Promise<unknown>): Promise<boolean> =>
+            tun.then(
+                () => false,
+                () => true,
+            );
+        try {
+            const O = ProjektTests.kopf(this.O, 'session');
+            const pid = await this.projekt(this.O, 'Worker');
+            const k = await this.kennel('wk', { ownerId: this.O });
+            await this.binde(this.O, pid, k.id, 'voll');
+            await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: 'Saegeplan', text: 'Zeichne ihn' });
+            const { nr } = await this.letzterKnoten(pid);
+            await this.ok(k.id, this.O, { op: 'vorlegen', knoten: nr, ver: 1 });
+
+            const weg = '/api/projekt/pool';
+            const eintrag = {
+                projekte: [pid],
+                name: 'PC',
+                rollen: ['planen', 'bauen'],
+                modell: 'Testmodell',
+                stufe: 2,
+                kann: ['code'],
+                gleichzeitig: 2,
+            };
+            for (const [wer, status] of [
+                [{}, 401],
+                [ProjektTests.kopf(this.O, 'bearer'), 403],
+                [ProjektTests.kopf(this.F, 'session'), 404],
+                [{ ...O, origin: 'null' }, 403],
+            ] as const) {
+                const r = await http.request('POST', weg, wer, eintrag);
+                ProjektTests.erwarte(r.status === status, `eintragen: ${r.status} statt ${status}`);
+            }
+            const neu = await http.request('POST', weg, O, eintrag);
+            const { schluessel, wid } = JSON.parse(neu.body) as { schluessel: string; wid: string };
+            ProjektTests.erwarte(neu.status === 200 && schluessel.startsWith('sdworker_'), `eintragen: ${neu.status}`);
+
+            const c = await verbinde(schluessel);
+            ProjektTests.erwarte((await c.listTools()).tools.length === 5, 'Werkzeuge');
+            const auftrag = await rufe(c, 'fetch_work');
+            ProjektTests.erwarte(auftrag.includes(`# K${nr} (plan)`) && auftrag.includes('Zeichne ihn'), auftrag);
+            const plan = await rufe(c, 'deliver_work', { task: nr, result: 'ready', report: 'clear', level: 'medium', needs: ['code'] });
+            ProjektTests.erwarte(plan.includes('approve'), plan);
+            ProjektTests.erwarte((await rufe(c, 'fetch_work')).startsWith('Nothing to do'), 'ohne Freigabe nichts zu bauen');
+            // Wer im Dienst wartet, bekommt die Aufgabe, sobald der Mensch sie freigibt (ueber einen Kennel-Lauf, wie im Alltag).
+            const wartend = rufe(c, 'fetch_work', { wait: 40 });
+            await new Promise((los) => setTimeout(los, 300));
+            const seit = Date.now();
+            await this.ok(k.id, this.O, { op: 'freigeben', knoten: nr, ver: 1, stufe: 2 });
+            ProjektTests.erwarte((await wartend).includes(`# K${nr} (build)`) && Date.now() - seit < 5000, 'geweckt');
+            const stand = await this.knoten(pid, nr);
+            ProjektTests.erwarte(stand.stufe === 2 && stand.braucht === 'code', `Bedarf: ${stand.stufe} ${stand.braucht}`);
+            ProjektTests.erwarte((await rufe(c, 'fetch_work', { task: nr })).includes(`# K${nr} (build)`), 'noch einmal zeigen');
+            ProjektTests.erwarte((await rufe(c, 'fetch_work')).includes(`You still hold K${nr}`), 'haelt sein Stueck');
+            const gebaut = await rufe(c, 'deliver_work', { task: nr, result: 'done', report: 'DER PLAN' });
+            ProjektTests.erwarte(gebaut.includes('review'), gebaut);
+            const gelesen = await rufe(c, 'read_project', { view: 'detail', task: nr });
+            ProjektTests.erwarte(gelesen.includes('DER PLAN'), gelesen);
+
+            // Vergleich ueber den Dog: das Feld worker kommt am Server an, die Ansicht zeigt beide, die Wahl erledigt die Aufgabe.
+            const zweiter = await http.request('POST', weg, O, { ...eintrag, name: 'Mac', modell: 'Anderes Modell' });
+            const d = await verbinde((JSON.parse(zweiter.body) as { schluessel: string }).schluessel);
+            await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: 'Logo', text: 'Male es' });
+            const { nr: logo } = await this.letzterKnoten(pid);
+            await this.ok(k.id, this.O, { op: 'vorlegen', knoten: logo, ver: 1 });
+            await this.ok(k.id, this.O, { op: 'pruefen', knoten: logo, ver: 1, ergebnis: 'bereit' });
+            await this.nein(k.id, this.O, { op: 'freigeben', knoten: logo, ver: 1, worker: { a: 1 } }, 'ungueltig');
+            await this.ok(k.id, this.O, { op: 'freigeben', knoten: logo, ver: 1, worker: ['PC', 'Mac'] });
+            for (const [i, w] of [c, d].entries()) {
+                const v = logo + 1 + i;
+                ProjektTests.erwarte((await rufe(w, 'fetch_work')).includes(`# K${v} (build)`), `Variante ${v}`);
+                await rufe(w, 'deliver_work', { task: v, result: 'done', report: `LOGO ${i}` });
+            }
+            const fremd = await rufe(d, 'read_project', { view: 'detail', task: logo + 1 });
+            ProjektTests.erwarte(!fremd.includes('LOGO 0'), 'fremde Variante gelesen');
+            const beide = (await this.ok(k.id, this.O, { ansicht: 'vergleich', knoten: logo })).text ?? '';
+            ProjektTests.erwarte(beide.includes('LOGO 0') && beide.includes('LOGO 1') && beide.includes('Mac · Anderes Modell'), beide);
+            await this.ok(k.id, this.O, { op: 'abnehmen', knoten: logo + 2, ver: 1 });
+            ProjektTests.erwarte((await this.knoten(pid, logo)).status === 'erledigt', 'Wahl');
+            await d.close();
+
+            // Nur der Schluessel zaehlt: weder die Sitzung des Besitzers noch sein Token noch der Dev-Super-User kommen hier hinein.
+            const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+            for (const kopf of [O, ProjektTests.kopf(this.O, 'bearer'), { ...O, [MiniHttp.VIA]: 'local' }, { [MiniHttp.SUPER]: '1' }])
+                ProjektTests.erwarte((await http.request('POST', pfad, kopf, ping)).status === 401, 'ohne Schluessel hinein');
+            for (const m of ['GET', 'DELETE'])
+                ProjektTests.erwarte((await http.request(m, pfad, { authorization: `Bearer ${schluessel}` })).status === 405, m);
+
+            ProjektTests.erwarte((await http.request('DELETE', `${weg}/${wid}`, O)).status === 200, 'entfernen');
+            ProjektTests.erwarte(await scheitert(rufe(c, 'fetch_work')), 'entfernt und noch drin');
+            ProjektTests.erwarte(await scheitert(verbinde(schluessel)), 'entfernt und wieder verbunden');
+            await c.close();
+            await this.poolFall(http, verbinde, rufe);
+        } finally {
+            await http.close();
+        }
+    }
+
+    /** Derselbe Worker in zwei Projekten: zuordnen, holen aus beiden, herausnehmen; der Schluessel bleibt. */
+    private async poolFall(
+        http: MiniHttp,
+        verbinde: (schluessel: string) => Promise<Client>,
+        rufe: (c: Client, name: string, args?: Record<string, unknown>) => Promise<string>,
+    ): Promise<void> {
+        const O = ProjektTests.kopf(this.O, 'session');
+        const pids = [await this.projekt(this.O, 'Pool eins'), await this.projekt(this.O, 'Pool zwei')];
+        for (const [i, pid] of pids.entries()) {
+            const k = await this.kennel(`pool${i}`, { ownerId: this.O });
+            await this.binde(this.O, pid, k.id, 'voll');
+            await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: `Teil ${i}`, text: 'x' });
+            await this.ok(k.id, this.O, { op: 'vorlegen', knoten: 1, ver: 1 });
+        }
+        // Die Verwaltungsseite durch den echten Server: eine Route, die er nicht annimmt, faellt sonst still weg.
+        for (const [pfad, typ] of [
+            ['', 'text/html'],
+            ['/stil', 'text/css'],
+            ['/skript', 'text/javascript'],
+        ]) {
+            const r = await http.request('GET', `/api/projekt/verwaltung${pfad}`, {});
+            ProjektTests.erwarte(r.status === 200 && String(r.headers['content-type']).startsWith(typ), `Seite ${pfad}: ${r.status}`);
+        }
+        const profil = { name: 'Pool', rollen: ['planen'], modell: 'M', stufe: 2, gleichzeitig: 2 };
+        const neu = JSON.parse((await http.request('POST', '/api/projekt/pool', O, profil)).body) as { schluessel: string; wid: string };
+        const c = await verbinde(neu.schluessel);
+        ProjektTests.erwarte((await rufe(c, 'fetch_work')).includes('in no project yet'), 'ohne Projekt');
+        const weg = (pid: string): string => `/api/projekt/${pid}/worker/${neu.wid}`;
+        const fremd = await http.request('PUT', weg(pids[0]), ProjektTests.kopf(this.F, 'session'), {});
+        ProjektTests.erwarte(fremd.status === 404, `fremd zugeordnet: ${fremd.status}`);
+        for (const pid of pids) ProjektTests.erwarte((await http.request('PUT', weg(pid), O, {})).status === 200, 'zuordnen');
+        for (const pid of pids) {
+            const auftrag = await rufe(c, 'fetch_work');
+            ProjektTests.erwarte(auftrag.includes(`# K1 (plan) in project "${pid}"`), auftrag);
+        }
+        const unklar = await rufe(c, 'deliver_work', { task: 1, result: 'ready', report: 'ok' });
+        ProjektTests.erwarte(
+            pids.every((pid) => unklar.includes(pid)),
+            unklar,
+        );
+        const klar = await rufe(c, 'deliver_work', { task: 1, project: pids[1], result: 'ready', report: 'ok' });
+        ProjektTests.erwarte(klar.includes('approve') && (await this.knoten(pids[1], 1)).status === 'bereit', klar);
+        ProjektTests.erwarte((await http.request('DELETE', weg(pids[0]), O)).status === 200, 'herausnehmen');
+        ProjektTests.erwarte((await rufe(c, 'fetch_work')).startsWith('Nothing to do'), 'Schluessel gilt weiter');
+        await c.close();
+    }
+
+    /** Routen und Werkzeuge des Pakets ueber dem Dienst dieses Tests. */
+    private registry(): PluginRegistry {
+        const dienst = this.dienst;
+        class MitPlugin {
+            static plugin: IDogPlugin = {
+                version: 1,
+                name: 'projekt',
+                erzeuge: (host) =>
+                    projektPluginTeile({ log: (stufe, text) => host.log(stufe, text), basis: () => host.basis(), projekte: dienst }),
+            };
+        }
+        const host = new ServerPluginHost({ google: {} as never, freigaben: {} as never });
+        return PluginRegistry.ausBaseDogs([MitPlugin], () => ({ name: PROJEKT_PAKET }), host, { hostFuer: (p) => host.fuerPlugin(p) });
+    }
+
+    /** Die Routen des Pakets ueber echtes HTTP. */
+    private async pluginHttp(): Promise<MiniHttp> {
+        const registry = this.registry();
         ProjektTests.erwarte(registry.namen.includes('projekt'), `Plugin projekt fehlt: ${registry.namen.join(',')}`);
         const app = express();
         app.use(express.json());
         app.use(MiniHttp.identity());
         new PluginRouteHandler(registry, new SameOriginGuard(() => undefined)).registerRoutes(app);
-        const http = await MiniHttp.start(app);
+        return MiniHttp.start(app);
+    }
+
+    private async routenFall(): Promise<void> {
+        const http = await this.pluginHttp();
         try {
             const O = ProjektTests.kopf(this.O, 'session');
             const json = (r: { body: string }): Record<string, unknown> => JSON.parse(r.body) as Record<string, unknown>;
@@ -882,7 +1062,7 @@ export class ProjektTests {
             baseDogsMap: this.deps.baseDogsMap,
             callCounter: new KennelCallCounter(NO_STATS, { flushIntervalMs: 0 }),
         });
-        handler.useLaufErweiterungen({ projekt: this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt) });
+        handler.useLaufErweiterungen({ projekt: this.deps.projekte.laufErweiterung(this.dienst) });
         handler.useResultCache(
             new KennelResultCache(new MemoryKennelResultStore(), new KennelFingerprints(handler.cacheClasses, () => 'projekt-test', 0)),
         );

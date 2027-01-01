@@ -21,23 +21,25 @@
 import { randomBytes } from 'crypto';
 import type { ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
 import { KennelRunHandler } from '../../api/routes/KennelRunHandler';
-import type { IProjektStore, ProjektZugangZeile } from '../../config/projekte/IProjektStore';
 import type { AuthCtx } from '../../mcp/auth/middleware';
 import { getKennelTools } from '../../mcp/tools/kennels';
 import type { ToolDeps } from '../../mcp/tools/types';
 import { KennelCallCounter } from '../../services/KennelCallCounter';
 import { AdmissionDenial, PendingAdmission, RunTicket } from '../../server-app/runAdmission';
 import { LeadOutcome } from '../../services/LeadOutcome';
-import { ProjektDienst } from '../../services/projekte/ProjektDienst';
-import { ProjektLauscherLauf, type ProjektLauscherLaeufer } from '../../services/projekte/ProjektLauscherLauf';
+import type { KennelLaeufer } from '../../services/plugins/PluginKennels';
 import {
+    ProjektDienst,
+    ProjektLauscherLauf,
+    type IProjektStore,
+    type ProjektZugangZeile,
     MELDER_ENTPRELL_MS,
     MELDER_MINDESTABSTAND_MS,
     ProjektMelder,
     type ProjektMelderLaufErgebnis,
     type ProjektMelderTimer,
     type ProjektMeldung,
-} from '../../services/projekte/ProjektMelder';
+} from './projektPaket';
 import type { IKennelStatsStore } from '../../store/IKennelStatsStore';
 import type { TestResultSink } from './packageCandidates';
 import type { ProjektTestDeps } from './projektTests';
@@ -151,8 +153,7 @@ export class ProjektLauscherTests {
         });
         this.handler = this.bauHandler();
         this.toolDeps = this.deps.toolDepsFor(this.handler);
-        this.lauscher = new ProjektLauscherLauf({ store: this.store, kennels: this.deps.projekte.kennels });
-        this.lauscher.verbinde(this.handler, null);
+        this.lauscher = new ProjektLauscherLauf({ store: this.store, kennels: this.deps.projekte.kennelsMit(this.handler, null) });
         try {
             await this.projekteAufraeumen();
             await this.fall(
@@ -390,10 +391,8 @@ export class ProjektLauscherTests {
         await this.binde(this.O, pid, kl, 'lauscher');
         const zugang = (await this.store.zugang(pid, kl))!;
         const meldung: ProjektMeldung = { projekt: pid, titel: 'Zulassung', bis: 0, ereignisse: [], weitere: 0 };
-        const mitZulassung = (requestRun: () => PendingAdmission, laeufer: ProjektLauscherLaeufer = this.handler): ProjektLauscherLauf => {
-            const lauf = new ProjektLauscherLauf({ store: this.store, kennels: this.deps.projekte.kennels });
-            lauf.verbinde(laeufer, { requestRun });
-            return lauf;
+        const mitZulassung = (requestRun: () => PendingAdmission, laeufer: KennelLaeufer = this.handler): ProjektLauscherLauf => {
+            return new ProjektLauscherLauf({ store: this.store, kennels: this.deps.projekte.kennelsMit(laeufer, { requestRun }) });
         };
         const abgewiesen = (denial: AdmissionDenial) => () => {
             const pending = new PendingAdmission(() => undefined);
@@ -430,7 +429,7 @@ export class ProjektLauscherTests {
         let freigegeben = 0;
         let freiImLauf = -1;
         const imLauf = new AbortController();
-        const laeufer: ProjektLauscherLaeufer = {
+        const laeufer: KennelLaeufer = {
             loadKennelConfig: (id, version) => this.handler.loadKennelConfig(id, version),
             eigeneHandLuecke: (config, nutzerId) => this.handler.eigeneHandLuecke(config, nutzerId),
             mergeQueryParams: (defaults, query) => this.handler.mergeQueryParams(defaults, query),
@@ -487,7 +486,7 @@ export class ProjektLauscherTests {
             baseDogsMap: this.deps.baseDogsMap,
             callCounter: new KennelCallCounter(NO_STATS, { flushIntervalMs: 0 }),
         });
-        handler.useLaufErweiterungen({ projekt: this.dienst.laufErweiterung(this.deps.projekte.klasseErlaubt) });
+        handler.useLaufErweiterungen({ projekt: this.deps.projekte.laufErweiterung(this.dienst) });
         const lauf = handler.runKennel.bind(handler);
         handler.runKennel = (async (...args: Parameters<KennelRunHandler['runKennel']>) => {
             const [config, , , capabilityCtx, , attribution, optionen] = args;

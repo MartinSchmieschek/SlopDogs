@@ -31,6 +31,7 @@ import type { AppStore, ConfigContext } from './config/AppConfig';
 import { AppConfigError, AppConfigLoader } from './config/loadAppConfig';
 import type { ICacheStore } from './config/cache/ICacheStore';
 import { JsonStorageService } from './services/JsonStorageService';
+import type { IJsonAblage } from './config/json/IJsonAblage';
 import { JSON_STORE_DOC, JsonStoreBruecke } from './services/JsonStoreBruecke';
 import path from 'path';
 import { runSeeds } from './seed-data/seed';
@@ -79,7 +80,7 @@ export type BootedApplication = {
     refIndex: DogReferenceIndex;
     callCounter: KennelCallCounter;
     store: AppStore;
-    jsonStorageService: JsonStorageService;
+    jsonStorageService: IJsonAblage;
     disconnectHttpApplication: () => Promise<void>;
     /** Cache-Speicher und Datenzugang der Config freigeben, den Store zuletzt. Wirft nie. */
     disconnectData: () => Promise<void>;
@@ -246,7 +247,11 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     // Capability beim Core ab. Jeder SerializedDog sieht `jsonStore` damit automatisch im
     // VM-Context, ohne einen Parent zu deklarieren -- so wie er auch `fetch` und `console`
     // sieht.
-    const jsonStorageService = new JsonStorageService(prismaClients, configContext.urls.jsonStorage());
+    // Welche Ablage, sagt die App-Config (`jsonAblage`); eine Config ohne diesen Punkt bekommt die mitgelieferte.
+    const jsonStorageService: IJsonAblage =
+        appConfig.jsonAblage?.(configContext, database) ?? new JsonStorageService(prismaClients, configContext.urls.jsonStorage());
+    // Plugins mit eigener Ablage (Projekte: eigene Tabelle); getrennt in disconnectData.
+    const pluginAblage = appConfig.pluginAblage?.(configContext, database) ?? {};
     // Die Doku reist mit der Registrierung: der MCP kuendigt jsonStore dadurch von
     // selbst an. Ohne das ist er im MCP unsichtbar (kein Dog, kein Node, kein Tool)
     // und ein Agent bastelt sich stattdessen eine eigene Ablage.
@@ -333,9 +338,6 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     const cacheStore: ICacheStore = appConfig.cache(configContext, database);
     const tileCache = appConfig.tiles(configContext, database);
     console.log(`[config] Cache-Speicher: ${cacheStore.name}`);
-    // Projekt-Dog: die Ablage aus der Config (Default: Prisma auf dem Store-Client). Ohne sie: keine Projekte.
-    const projekte = appConfig.projekte?.(configContext, database);
-    console.log(`[config] Projekt-Ablage: ${projekte?.name ?? 'keine'}`);
 
     const nodeEnv = process.env.NODE_ENV || 'development';
     const devUiOrigin = (process.env.DEV_UI_ORIGIN || 'http://localhost:4300').replace(/\/$/, '');
@@ -371,7 +373,9 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         userPageStore: store,
         channelTickets,
         jsonStorage: jsonStorageService,
-        projekte,
+        pluginAblage,
+        pluginRechte: appConfig.pluginRechte,
+        pluginAltbestand: appConfig.pluginAltbestand?.(configContext, database),
     });
 
     // Spur K: Landing und Kennel-Liste auf den Repo-Stand, wenn `--reseed` oder eine neue SLOPDOGS_RESEED-Marke es
@@ -397,10 +401,10 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     // Eine Zeile im (Render-)Log: welche Teile den Store-Client teilen, welche eigene Clients haben.
     console.log(database.describe());
 
-    // Reihenfolge: erst der Cache-Speicher, dann eigene Clients des Datenzugangs, der Store (geteilter Pool) zuletzt.
+    // Reihenfolge: erst Cache-Speicher und Ablagen der Plugins, dann eigene Clients des Datenzugangs, der Store (geteilter Pool) zuletzt.
     const disconnectData = async (): Promise<void> => {
         kennelKopfTakt.stop();
-        await Promise.allSettled([cacheStore.close()]);
+        await Promise.allSettled([cacheStore.close(), ...Object.values(pluginAblage).map((ablage) => ablage.disconnect())]);
         await Promise.allSettled([database.close()]);
         await Promise.allSettled([store.disconnect()]);
     };
@@ -465,7 +469,7 @@ const SHUTDOWN_GRACE_MS = 10_000;
 type ShutdownTargets = {
     httpServer: http.Server;
     callCounter: KennelCallCounter;
-    jsonStorageService: JsonStorageService;
+    jsonStorageService: IJsonAblage;
     disconnectHttpApplication: () => Promise<void>;
     disconnectData: () => Promise<void>;
 };

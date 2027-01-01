@@ -23,12 +23,14 @@ import {
     DOG_PLUGIN_WERKZEUG_RX,
     type IDogPlugin,
     type IPluginHost,
-    type IPluginInstanz,
+    type IPluginInstanz as CorePluginInstanz,
+    type IProjektLaufAnbieter,
     type PluginAblage,
     type PluginRoute,
     type PluginSystemKennel,
     type PluginWerkzeug,
 } from '@martinschmieschek/slopdogs-core';
+import type { ProjektLaufKontext } from '../../api/routes/KennelRunHandler';
 import { API_ROUTES } from '../../api/routes/routeTable';
 import { PluginSchluesselSperre } from './PluginSchluesselSperre';
 
@@ -46,6 +48,14 @@ export interface PluginAusfall {
     /** Name des Plugins, ohne gueltigen Namen die Klasse. */
     readonly name: string;
     readonly grund: PluginAusfallGrund;
+}
+
+/** Was ein Plugin ueber core hinaus liefern kann. */
+export interface IPluginInstanz extends CorePluginInstanz {
+    /** Das Projekt eines Laufs fuer die Dogs seines Pakets (PluginProjektLauf). */
+    projektLauf?(ctx: ProjektLaufKontext): IProjektLaufAnbieter;
+    /** Der Server faehrt herunter: Timer weg, nichts mehr schreiben. */
+    schliesse?(): Promise<void>;
 }
 
 /** Ein gefundenes, noch nicht erzeugtes Plugin. */
@@ -75,7 +85,7 @@ export interface PluginRegistryOptionen {
     /**
      * core 0.3.9: der Host je Plugin (eigener Speicher, eigene Schluessel). Ohne: alle Plugins bekommen `host`.
      * `aliase` = die apiKey-Aliase, die Base-Dogs aus dem Paket des Plugins deklarieren, samt Domains; `paket` = das npm-Paket
-     * des Plugins (Dienste wie `projekte` haengen an Name und Paket).
+     * des Plugins (daran haengen seine Rechte aus der App-Config).
      */
     hostFuer?: (plugin: {
         readonly name: string;
@@ -383,6 +393,11 @@ export class PluginRegistry {
                 warn(`[plugins] ${e.name}: start() scheiterte (${(err as Error)?.name ?? 'Fehler'})`);
             }
         }
+    }
+
+    /** Der Server faehrt herunter: jedes Plugin hoert auf zu schreiben, bevor seine Ablage getrennt wird. Wirft nie. */
+    async schliesse(): Promise<void> {
+        await Promise.allSettled(this.eintraege.map(async (e) => e.instanz.schliesse?.()));
     }
 
     /** Konto geloescht: jedes Plugin vergisst den Nutzer (nacheinander, Fehler nur im Log). */
