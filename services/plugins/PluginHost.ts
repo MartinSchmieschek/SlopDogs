@@ -78,6 +78,8 @@ export interface PluginHostOptionen {
     kennelBesitzer?: (kennelId: string) => Promise<string | null>;
     /** core 0.3.9: die JSON-Ablage fuer den Plugin-Speicher. Ohne: kein `speicher`. */
     speicher?: PluginSpeicherAblage;
+    /** Eigene Ablagen je npm-Paket (App-Config `pluginAblage`); wer hier fehlt, legt in `speicher` ab. */
+    eigeneAblagen?: Readonly<Record<string, PluginSpeicherAblage>>;
     /** core 0.3.9: der Key-Store fuer `schluessel`. Ohne: kein `schluessel`. */
     schluesselQuelle?: PluginSchluesselQuelle;
     /** core 0.3.9: der Host gehoert genau diesem Plugin (gesetzt von `fuerPlugin`). */
@@ -162,7 +164,7 @@ export class ServerPluginHost implements IPluginHost {
             };
         }
         const plugin = optionen.plugin;
-        const ablage = optionen.speicher;
+        const ablage = (plugin?.paket && ServerPluginHost.eigener(optionen.eigeneAblagen, plugin.paket)) || optionen.speicher;
         if (plugin && ablage) {
             this.speicher = (nutzerId) => PluginSpeicher.fuerNutzer(ablage, plugin.name, ServerPluginHost.echterNutzer(nutzerId) ?? '');
             this.speicherGlobal = () => PluginSpeicher.global(ablage, plugin.name);

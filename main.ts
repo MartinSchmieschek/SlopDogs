@@ -250,6 +250,8 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     // Welche Ablage, sagt die App-Config (`jsonAblage`); eine Config ohne diesen Punkt bekommt die mitgelieferte.
     const jsonStorageService: IJsonAblage =
         appConfig.jsonAblage?.(configContext, database) ?? new JsonStorageService(prismaClients, configContext.urls.jsonStorage());
+    // Plugins mit eigener Ablage (Projekte: eigene Tabelle); getrennt in disconnectData.
+    const pluginAblage = appConfig.pluginAblage?.(configContext, database) ?? {};
     // Die Doku reist mit der Registrierung: der MCP kuendigt jsonStore dadurch von
     // selbst an. Ohne das ist er im MCP unsichtbar (kein Dog, kein Node, kein Tool)
     // und ein Agent bastelt sich stattdessen eine eigene Ablage.
@@ -371,6 +373,7 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
         userPageStore: store,
         channelTickets,
         jsonStorage: jsonStorageService,
+        pluginAblage,
         pluginRechte: appConfig.pluginRechte,
         pluginAltbestand: appConfig.pluginAltbestand?.(configContext, database),
     });
@@ -398,10 +401,10 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     // Eine Zeile im (Render-)Log: welche Teile den Store-Client teilen, welche eigene Clients haben.
     console.log(database.describe());
 
-    // Reihenfolge: erst der Cache-Speicher, dann eigene Clients des Datenzugangs, der Store (geteilter Pool) zuletzt.
+    // Reihenfolge: erst Cache-Speicher und Ablagen der Plugins, dann eigene Clients des Datenzugangs, der Store (geteilter Pool) zuletzt.
     const disconnectData = async (): Promise<void> => {
         kennelKopfTakt.stop();
-        await Promise.allSettled([cacheStore.close()]);
+        await Promise.allSettled([cacheStore.close(), ...Object.values(pluginAblage).map((ablage) => ablage.disconnect())]);
         await Promise.allSettled([database.close()]);
         await Promise.allSettled([store.disconnect()]);
     };

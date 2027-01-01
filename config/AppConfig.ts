@@ -1,5 +1,5 @@
 // Die App-Config (PLAN-CACHE-KONFIG, 10-0 24.11.): Code, kein JSON. Sie beschreibt, wie der Server an seine
-// Daten kommt (database), wo er cacht (cache, tiles), wo `jsonStore` und Plugins ablegen (jsonAblage) und welche Base-Dogs und Pacts er laedt (dogs, pacts).
+// Daten kommt (database), wo er cacht (cache, tiles), wo `jsonStore` und Plugins ablegen (jsonAblage, pluginAblage) und welche Base-Dogs und Pacts er laedt (dogs, pacts).
 // Zugangsdaten stehen NICHT hier — die bleiben in der Env (DATABASE_URL, CACHE_DATABASE_URL, …); die Config
 // bekommt sie ueber `ctx.urls`. Eine andere Config: SLOPDOGS_CONFIG=<pfad> (config/loadAppConfig.ts).
 import type { IStore } from '../store/IStore';
@@ -63,10 +63,15 @@ export interface AppConfig<D extends AppDatabase = AppDatabase> {
     /** Der Cache-Speicher fuer Base-Dogs (getOrFetch) und Ergebnisse ganzer Kennel-Laeufe. */
     cache(ctx: ConfigContext, db: D): ICacheStore;
     /**
-     * Die JSON-Ablage: `jsonStore` im Dog-Code und der Speicher aller Plugins (Projekte, Worker, …). Fehlt sie, gilt die
+     * Die JSON-Ablage: `jsonStore` im Dog-Code und der Speicher aller Plugins ohne Eintrag in `pluginAblage`. Fehlt sie, gilt die
      * mitgelieferte auf Prisma. Wer sie wechselt, zieht die Daten selbst um: eine neue Ablage beginnt leer.
      */
     jsonAblage?(ctx: ConfigContext, db: D): IJsonAblage;
+    /**
+     * Eigene Ablagen einzelner Dog-Pakete, je npm-Name: alles, was ihr Plugin speichert, liegt dort statt in `jsonAblage`. So hat das
+     * Projekt-Plugin seine eigene Tabelle. Jede IJsonAblage passt, auch auf einer anderen Datenbank; ein Wechsel nimmt keine Daten mit.
+     */
+    pluginAblage?(ctx: ConfigContext, db: D): Readonly<Record<string, IJsonAblage>>;
     /** Der Tile-Feature-Cache der OSM-Dogs (Features je Kachel, kein Schluessel-Wert-Speicher). */
     tiles(ctx: ConfigContext, db: D): PrunableTileFeatureCache;
     /**

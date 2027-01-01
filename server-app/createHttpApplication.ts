@@ -147,6 +147,8 @@ export type CreateHttpApplicationInput = {
     channelTickets?: ChannelTickets;
     /** core 0.3.9: die JSON-Ablage fuer den Plugin-Speicher (`host.speicher`). Ohne: Plugins haben keinen Speicher. */
     jsonStorage?: PluginSpeicherAblage;
+    /** Eigene Ablagen der Plugins je npm-Paket, aus der App-Config. */
+    pluginAblage?: Readonly<Record<string, PluginSpeicherAblage>>;
     /** Rechte und frueherer Bestand der Plugins je npm-Paket, aus der App-Config. */
     pluginRechte?: PluginRechte;
     pluginAltbestand?: Readonly<Record<string, PluginAltbestand>>;
@@ -408,6 +410,7 @@ export async function createHttpApplication(input: CreateHttpApplicationInput): 
         },
         // core 0.3.9: je Plugin eigener Speicher (Dog-Code kommt nicht dran) und Klartext nur der eigenen Aliase.
         ...(input.jsonStorage ? { speicher: input.jsonStorage } : {}),
+        eigeneAblagen: input.pluginAblage,
         schluesselQuelle: keyStore,
     });
     // Policy-Fix (core 0.3.9): die apiKey-Aliase der Plugin-Pakete gehoeren deren Dogs und Routen — keys.fetch (main.ts) und

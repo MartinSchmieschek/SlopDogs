@@ -1,6 +1,6 @@
 // Die eine Schnittstelle fuer die JSON-Ablage: Schluessel (Text) → JSON-Wert. Darin liegen der `jsonStore` des Dog-Codes und
-// der Speicher aller Plugins, also auch Projekte und Worker. Die App-Config waehlt die Ablage (`jsonAblage`, mitgeliefert:
-// Prisma, services/JsonStorageService.ts); wer etwas anderes anbinden will, schreibt eine eigene Klasse und verweist mit
+// der Speicher der Plugins. Die App-Config waehlt die Ablage (`jsonAblage`) und gibt einzelnen Plugins eine eigene (`pluginAblage`,
+// so den Projekten); mitgeliefert: Prisma-Tabellen (PrismaJsonAblage.ts); wer etwas anderes anbinden will, schreibt eine eigene Klasse und verweist mit
 // SLOPDOGS_CONFIG auf seine Config. Nur Ablage: Praefixe, Rechte und Groessen pruefen die Aufrufer.
 //
 // Ob eine eigene Klasse den Vertrag haelt, zeigt test/hilfen/jsonAblageVertrag.ts.

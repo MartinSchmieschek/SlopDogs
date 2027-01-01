@@ -64,4 +64,5 @@ test('App-Config: jsonAblage darf fehlen, sonst ist es eine Funktion', () => {
     pruefe(config);
     pruefe({ ...config, jsonAblage: () => new RamJsonAblage() });
     assert.throws(() => pruefe({ ...config, jsonAblage: new RamJsonAblage() }), /jsonAblage ist keine Funktion/);
+    assert.throws(() => pruefe({ ...config, pluginAblage: {} }), /pluginAblage ist keine Funktion/);
 });

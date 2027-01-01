@@ -29,6 +29,9 @@ import { HealthRouteHandler } from '../../api/routes/HealthRouteHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { JsonStorageService } from '../../services/JsonStorageService';
+import { PrismaClient as StorePrismaClient, type Prisma } from '@prisma/client';
+import { PrismaJsonAblage } from '../../config/json/PrismaJsonAblage';
+import { RamJsonAblage } from '../hilfen/RamJsonAblage';
 import { pruefeJsonAblage } from '../hilfen/jsonAblageVertrag';
 import { JsonStoreBruecke } from '../../services/JsonStoreBruecke';
 import { KeyStoreService, MasterKeyring } from '../../services/KeyStoreService';
@@ -113,6 +116,13 @@ export class PluginHostTests {
                 const zweite = PluginHostTests.neueAblage();
                 await pruefeJsonAblage(this.json, `${PREFIX}vertrag:`, zweite).finally(() => zweite.disconnect());
             });
+            await this.fall('JSON-Ablage: die eigene Tabelle der Projekte haelt denselben Vertrag', async () => {
+                const [eine, zweite] = [new StorePrismaClient(), new StorePrismaClient()];
+                const ablage = (p: StorePrismaClient) => new PrismaJsonAblage<Prisma.TransactionClient>(p, (c) => c.projektEintrag);
+                await pruefeJsonAblage(ablage(eine), `${PREFIX}vertrag:`, ablage(zweite)).finally(() =>
+                    Promise.all([eine.$disconnect(), zweite.$disconnect()]),
+                );
+            });
             await this.fall('Plugin-Host: delete() gleichzeitig — genau einer bekommt true (Einmal-Codes)', () => this.einmalFall());
             await this.fall('Plugin-Host: Speicher-Grenzen (Schluessel, Wert > 64 KB, Nutzer-ID, Plugin-Name)', () => this.grenzenFall());
             await this.fall('Plugin-Host: jsonStore im Dog-Code erreicht keinen Plugin-Bereich (Nutzer, Super-User, list, snapshot)', () =>
@@ -138,7 +148,13 @@ export class PluginHostTests {
             await this.fall('Plugin-Host: Ausfall eines Plugins ist laut — Grund, Warnung, Startzeile, /api/health (Nira A3)', () =>
                 this.ausfallFall(),
             );
+            await this.fall('Plugin-Host: eigene Ablage (pluginAblage) nur fuer das Paket, das in der App-Config steht', () =>
+                this.eigeneAblageFall(),
+            );
             if (this.app) {
+                await this.fall('Plugin-Host: das Plugin projekt legt in der Tabelle ProjektEintrag ab, nicht in JsonEntry', () =>
+                    this.projektTabelleFall(this.app!),
+                );
                 await this.fall(
                     'Plugin-Host: der Beispiel-Kennel des Plugins projekt steht nach dem Start da und liefert anonym seine Seite',
                     () => this.beispielFall(this.app!),
@@ -525,6 +541,43 @@ export class PluginHostTests {
             host.fuerPlugin({ name: 'projekt', aliase: new Map() }).kennels === undefined,
             'Plugin ohne Paket bekommt host.kennels',
         );
+    }
+
+    private async eigeneAblageFall(): Promise<void> {
+        const [allgemein, eigene] = [new RamJsonAblage(), new RamJsonAblage()];
+        const host = new ServerPluginHost({
+            google: {} as never,
+            freigaben: {} as never,
+            speicher: allgemein,
+            eigeneAblagen: { [PROJEKT_PAKET]: eigene },
+        });
+        const als = (paket?: string) => host.fuerPlugin({ name: 'projekt', aliase: new Map(), ...(paket ? { paket } : {}) });
+        const mit = als(PROJEKT_PAKET);
+        await mit.speicherGlobal!().set('a', 1);
+        await mit.speicher!(this.A).set('b', 1);
+        await mit.transaktionsSpeicher!().transaktion(['s'], (tx) => tx.set('c', 1));
+        PluginHostTests.erwarte((await allgemein.list('')).length === 0, 'eigene Ablage umgangen');
+        PluginHostTests.erwarte((await eigene.list('')).length >= 3, 'eigene Ablage leer');
+        for (const paket of ['@test/phx-p', 'constructor', undefined]) {
+            PluginHostTests.erwarte((await als(paket).speicherGlobal!().get('a')) === undefined, `Paket ${paket} liest die fremde Ablage`);
+        }
+    }
+
+    /** Ueber die App, wie die Config sie gebaut hat: ein Eintrag des Plugins steht in der eigenen Tabelle. */
+    private async projektTabelleFall(app: object): Promise<void> {
+        const host = PluginRegistry.vonApp(app)?.host as ServerPluginHost | null | undefined;
+        const speicher = host?.fuerPlugin({ name: 'projekt', aliase: new Map(), paket: PROJEKT_PAKET }).speicherGlobal?.();
+        PluginHostTests.erwarte(speicher, 'Plugin projekt ohne Speicher');
+        const store = new StorePrismaClient();
+        try {
+            await speicher!.set(`${PREFIX}probe`, 1);
+            const key = `plugin:projekt:${PREFIX}probe`;
+            PluginHostTests.erwarte(await store.projektEintrag.findUnique({ where: { key } }), 'nicht in ProjektEintrag');
+            PluginHostTests.erwarte((await this.json.list('plugin:projekt')).length === 0, 'Projektdaten in JsonEntry');
+        } finally {
+            await speicher!.delete(`${PREFIX}probe`);
+            await store.$disconnect();
+        }
     }
 
     /** Eine Klasse mit `static plugin` — wie ein Base-Dog, der ein Plugin mitbringt. */
