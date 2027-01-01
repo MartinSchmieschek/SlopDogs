@@ -12,6 +12,9 @@
 - Pins `@martinschmieschek/slopdogs-dogs-projekt` 0.5.0.
 - `jsonStore.list()` and `.snapshot()` load only the caller's own keys from the database, not the whole store.
 
+### Fixed
+- SQLite (local mode, e.g. a Raspberry Pi): several project or plugin writes at the same time could block each other on machines with few cores until they failed after 5 seconds. They now queue inside the server.
+
 ## 0.17.0 (2026-12-27)
 
 ### Added

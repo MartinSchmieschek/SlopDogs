@@ -89,11 +89,20 @@ class Zugriff implements IJsonAblageTx {
 export class PrismaJsonAblage<Tx> implements IJsonAblage {
     private readonly direkt: Zugriff;
     private readonly zeilen: JsonTabelle;
+    /** Nur SQLite: das Ende der Schreiber, die schon anstehen. */
+    private reihe: Promise<unknown> | null;
 
+    /**
+     * @param url die Adresse der Datenbank. Bei SQLite (`file:`) schreibt immer nur einer, die anderen warten hier: in der Datenbank
+     *   blockiert jeder Wartende einen Thread der Engine, und auf Rechnern mit wenigen Kernen bliebe keiner fuer den, der die
+     *   Sperre haelt. Postgres wartet selbst.
+     */
     constructor(
         private readonly client: Client<Tx>,
         private readonly tabelle: (db: Tx) => JsonModell,
+        url: string,
     ) {
+        this.reihe = url.startsWith('file:') ? Promise.resolve() : null;
         this.zeilen = PrismaJsonAblage.zeilenVon(tabelle(client));
         this.direkt = new Zugriff(this.zeilen);
     }
@@ -108,11 +117,11 @@ export class PrismaJsonAblage<Tx> implements IJsonAblage {
     }
 
     set(key: string, value: unknown): Promise<void> {
-        return this.direkt.set(key, value);
+        return this.schreibend(() => this.direkt.set(key, value));
     }
 
     delete(key: string): Promise<boolean> {
-        return this.direkt.delete(key);
+        return this.schreibend(() => this.direkt.delete(key));
     }
 
     async has(key: string): Promise<boolean> {
@@ -143,7 +152,7 @@ export class PrismaJsonAblage<Tx> implements IJsonAblage {
     }
 
     deletePrefix(prefix: string): Promise<number> {
-        return this.direkt.deletePrefix(prefix);
+        return this.schreibend(() => this.direkt.deletePrefix(prefix));
     }
 
     async snapshot(keys: readonly string[]): Promise<JsonEntrySnapshot[]> {
@@ -158,10 +167,19 @@ export class PrismaJsonAblage<Tx> implements IJsonAblage {
 
     /** Was zusammengehoert, schuetzt `lauf` mit `tx.sperre` (zuerst, und ueberall in derselben Reihenfolge). */
     transaktion<T>(lauf: (tx: IJsonAblageTx) => Promise<T>): Promise<T> {
-        return this.client.$transaction((tx) => lauf(new Zugriff(PrismaJsonAblage.zeilenVon(this.tabelle(tx)))), TX_OPTIONEN);
+        return this.schreibend(() =>
+            this.client.$transaction((tx) => lauf(new Zugriff(PrismaJsonAblage.zeilenVon(this.tabelle(tx)))), TX_OPTIONEN),
+        );
     }
 
     async disconnect(): Promise<void> {}
+
+    private schreibend<T>(lauf: () => Promise<T>): Promise<T> {
+        if (!this.reihe) return lauf();
+        const dran = this.reihe.then(lauf);
+        this.reihe = dran.catch(() => undefined);
+        return dran;
+    }
 
     private static zeilenVon(modell: JsonModell): JsonTabelle {
         return modell as unknown as JsonTabelle;

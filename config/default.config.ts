@@ -26,8 +26,8 @@ export default defineConfig({
         ),
     jsonAblage: (ctx, db) => new JsonStorageService(db.clients, ctx.urls.jsonStorage()),
     // Projekte und Worker in der eigenen Tabelle ProjektEintrag; alle anderen Plugins in der jsonAblage.
-    pluginAblage: (_ctx, db) => ({
-        [DOGS_PROJEKT]: new PrismaJsonAblage<Prisma.TransactionClient>(db.storePrisma(), (c) => c.projektEintrag),
+    pluginAblage: (ctx, db) => ({
+        [DOGS_PROJEKT]: new PrismaJsonAblage<Prisma.TransactionClient>(db.storePrisma(), (c) => c.projektEintrag, ctx.urls.store()),
     }),
     tiles: (_ctx, db) => new PrismaTileFeatureCache(db.cachePrisma()),
     pluginRechte: { [DOGS_PROJEKT]: ['kennels'] },

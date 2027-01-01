@@ -37,7 +37,7 @@ export class JsonStorageService extends PrismaJsonAblage<Prisma.TransactionClien
      */
     constructor(clients: SharedPrismaClients, databaseUrl: string) {
         const lease = clients.lease('jsonStorage', () => createPrismaJsonStorageClient(databaseUrl));
-        super(lease.client, (db) => db.jsonEntry);
+        super(lease.client, (db) => db.jsonEntry, databaseUrl);
         this.lease = lease;
     }
 
