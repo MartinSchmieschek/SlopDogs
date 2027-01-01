@@ -25,7 +25,8 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import type { IProjektLauf, ProjektLaufErgebnis } from '@martinschmieschek/slopdogs-core';
-import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
+import type { IProjektStore } from '../../config/projekte/IProjektStore';
+import { projektAblage, projektDatei, projektTabellen } from './projektAblage';
 import { MAX_KNOTEN_JE_PROJEKT } from '../../config/projekte/IProjektStore';
 import { ProjektDienst, type ProjektKennelVerzeichnis } from '../../services/projekte/ProjektDienst';
 import type { ProjektKennelAcl } from '../../services/projekte/ProjektRollen';
@@ -34,7 +35,7 @@ import type { ProjektLaufKontext } from '../../api/routes/KennelRunHandler';
 import type { ProjektWeg } from '../../services/projekte/projektTypen';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projektnira.db');
+const DB_DATEI = path.join(ROOT, 'store', 'prisma', projektDatei('test-unit-projektnira'));
 const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}`;
 
 interface KennelFeld {
@@ -51,7 +52,7 @@ interface KennelFeld {
 class Welt implements ProjektKennelVerzeichnis {
     private readonly kennels = new Map<string, KennelFeld>();
 
-    constructor(private readonly ablage: () => PrismaProjektStore) {}
+    constructor(private readonly ablage: () => IProjektStore) {}
 
     /** Wie KennelController.create: Kennel anlegen und neuen Geburtsstempel setzen. */
     async anlegen(id: string, feld: KennelFeld): Promise<void> {
@@ -89,7 +90,7 @@ class Welt implements ProjektKennelVerzeichnis {
 }
 
 let prisma: PrismaClient;
-let store: PrismaProjektStore;
+let store: IProjektStore;
 let dienst: ProjektDienst;
 const welt = new Welt(() => store);
 
@@ -101,7 +102,7 @@ before(() => {
         stdio: ['ignore', 'ignore', 'inherit'],
     });
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
-    store = new PrismaProjektStore(prisma);
+    store = projektAblage(prisma);
     dienst = new ProjektDienst({ store, kennels: welt });
 });
 
@@ -166,7 +167,7 @@ async function saeeVerworfeneEingaenge(pid: string, anzahl: number): Promise<voi
     const kopf = (await store.kopf(pid))!;
     const jetzt = BigInt(Date.now());
     for (let ab = 0; ab < anzahl; ab += 500) {
-        await prisma.projektKnoten.createMany({
+        await projektTabellen(prisma).projektKnoten.createMany({
             data: Array.from({ length: Math.min(500, anzahl - ab) }, (_, i) => ({
                 pid,
                 nr: kopf.knotenNr + 1 + ab + i,
@@ -184,7 +185,7 @@ async function saeeVerworfeneEingaenge(pid: string, anzahl: number): Promise<voi
             })),
         });
     }
-    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
+    await projektTabellen(prisma).projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
 }
 
 test('N4 umgedreht: verworfene Eingaenge zaehlen nicht — nach mehr als 2000 Einwuerfen mit Sichtung legt der Besitzer an', async () => {
@@ -213,7 +214,7 @@ test('N4 umgedreht: verworfene Eingaenge zaehlen nicht — nach mehr als 2000 Ei
     daten(await anonym.handle({ op: 'einwerfen', titel: 'echtes Feedback' }));
 
     // Die 200 offenen Eingaenge bleiben gedeckelt.
-    const offen = await prisma.projektKnoten.count({ where: { pid, art: 'eingang', status: 'neu' } });
+    const offen = await projektTabellen(prisma).projektKnoten.count({ where: { pid, art: 'eingang', status: 'neu' } });
     for (let i = offen; i < MAX_OFFENE_EINGAENGE_JE_PROJEKT; i++) daten(await anonym.handle({ op: 'einwerfen', titel: `voll ${i}` }));
     fehler(await anonym.handle({ op: 'einwerfen', titel: 'einer zu viel' }), 'ungueltig', 'zu_viele_eingaenge');
 });

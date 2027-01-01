@@ -26,7 +26,8 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import type { ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
-import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
+import type { IProjektStore } from '../../config/projekte/IProjektStore';
+import { projektAblage, projektDatei } from './projektAblage';
 import {
     ProjektDienst,
     ProjektKennelLesefehler,
@@ -38,7 +39,7 @@ import { ProjektLauscherLauf, type ProjektLauscherLaeufer } from '../../services
 import { ProjektRollen, type ProjektKennelAcl } from '../../services/projekte/ProjektRollen';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projekt-nira.db');
+const DB_DATEI = path.join(ROOT, 'store', 'prisma', projektDatei('test-unit-projekt-nira'));
 const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}`;
 
 /** Ein Kennel der Ersatz-Welt: Besitzer und Editoren (privat, nicht eingefroren, vom Besitzer bestaetigt). */
@@ -55,7 +56,7 @@ class Welt implements ProjektKennelVerzeichnis {
     /** Kennel → so viele Lesungen gelingen noch, danach wirft `kopf` (Lesefehler). */
     readonly kaputtNach = new Map<string, number>();
 
-    constructor(private readonly store: PrismaProjektStore) {}
+    constructor(private readonly store: IProjektStore) {}
 
     async kopf(id: string): Promise<ProjektKennelAcl | null> {
         const rest = this.kaputtNach.get(id);
@@ -111,7 +112,7 @@ class Welt implements ProjektKennelVerzeichnis {
 }
 
 let prisma: PrismaClient;
-let store: PrismaProjektStore;
+let store: IProjektStore;
 let welt: Welt;
 let dienst: ProjektDienst;
 let laufend = 0;
@@ -124,7 +125,7 @@ before(() => {
         stdio: ['ignore', 'ignore', 'inherit'],
     });
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
-    store = new PrismaProjektStore(prisma);
+    store = projektAblage(prisma);
     welt = new Welt(store);
     dienst = new ProjektDienst({ store, kennels: welt });
 });

@@ -20,7 +20,7 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
-import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
+import { projektAblage, projektDatei } from './projektAblage';
 import type { IProjektStore, ProjektZugangZeile } from '../../config/projekte/IProjektStore';
 import {
     ProjektMelder,
@@ -31,7 +31,7 @@ import {
 } from '../../services/projekte/ProjektMelder';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projektmelder.db');
+const DB_DATEI = path.join(ROOT, 'store', 'prisma', projektDatei('test-unit-projektmelder'));
 const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}`;
 
 const SEK = 1000;
@@ -82,8 +82,8 @@ class FakeZeit implements ProjektMelderTimer {
 const zeit = new FakeZeit();
 let prisma: PrismaClient;
 let zweiter: PrismaClient;
-let store: PrismaProjektStore;
-let store2: PrismaProjektStore;
+let store: IProjektStore;
+let store2: IProjektStore;
 
 before(() => {
     for (const f of [DB_DATEI, `${DB_DATEI}-journal`, `${DB_DATEI}-wal`, `${DB_DATEI}-shm`]) fs.rmSync(f, { force: true });
@@ -94,8 +94,8 @@ before(() => {
     });
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
     zweiter = new PrismaClient({ datasources: { db: { url: DB_URL } } });
-    store = new PrismaProjektStore(prisma, zeit.uhr);
-    store2 = new PrismaProjektStore(zweiter, zeit.uhr);
+    store = projektAblage(prisma, zeit.uhr);
+    store2 = projektAblage(zweiter, zeit.uhr);
 });
 
 after(async () => {

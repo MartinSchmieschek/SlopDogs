@@ -26,7 +26,8 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
-import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
+import type { IProjektStore } from '../../config/projekte/IProjektStore';
+import { projektAblage, projektDatei, projektTabellen } from './projektAblage';
 import {
     KNOTEN_RESERVE_PFLICHT,
     MAX_KNOTEN_JE_PROJEKT,
@@ -36,15 +37,15 @@ import {
 } from '../../config/projekte/IProjektStore';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projekte.db');
+const DB_DATEI = path.join(ROOT, 'store', 'prisma', projektDatei('test-unit-projekte'));
 // CI-Rechner: je Client eine Verbindung, damit sich Transaktionen eines Clients einreihen statt sich um die Dateisperre zu blockieren. busy_timeout bleibt kurz (5 s), damit nochmalBeiBusy Kollisionen zweier Clients schnell wiederholt.
 const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}?connection_limit=1&pool_timeout=60`;
 
 let uhr = 1_000_000;
 let prisma: PrismaClient;
 let zweiter: PrismaClient;
-let store: PrismaProjektStore;
-let store2: PrismaProjektStore;
+let store: IProjektStore;
+let store2: IProjektStore;
 
 before(() => {
     for (const f of [DB_DATEI, `${DB_DATEI}-journal`, `${DB_DATEI}-wal`, `${DB_DATEI}-shm`]) fs.rmSync(f, { force: true });
@@ -55,8 +56,8 @@ before(() => {
     });
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
     zweiter = new PrismaClient({ datasources: { db: { url: DB_URL } } });
-    store = new PrismaProjektStore(prisma, () => uhr);
-    store2 = new PrismaProjektStore(zweiter, () => uhr);
+    store = projektAblage(prisma, () => uhr);
+    store2 = projektAblage(zweiter, () => uhr);
 });
 
 after(async () => {
@@ -367,7 +368,7 @@ test('beanspruche: zwei Clients auf derselben Datei parallel → genau einer', a
 test('aendere: zwei Clients parallel auf ein Projekt — lueckenlos, keine verlorene Aenderung', async () => {
     const pid = await neuesProjekt();
     assert.ok((await store.aendere(pid, async () => anlegenPlan('ziel'))).ok);
-    const eine = (s: PrismaProjektStore) =>
+    const eine = (s: IProjektStore) =>
         nochmalBeiBusy(() =>
             s.aendere(pid, async (leser) => {
                 const [k] = await leser.knoten([1]);
@@ -404,10 +405,10 @@ test('loesche(pid) leert die vier Tabellen nur fuer diese pid', async () => {
     assert.equal(await store.loesche(weg), true);
     assert.equal(await store.loesche(weg), false);
     const zaehle = async (pid: string) => [
-        await prisma.projektKopf.count({ where: { pid } }),
-        await prisma.projektKnoten.count({ where: { pid } }),
-        await prisma.projektEreignis.count({ where: { pid } }),
-        await prisma.projektZugang.count({ where: { pid } }),
+        await projektTabellen(prisma).projektKopf.count({ where: { pid } }),
+        await projektTabellen(prisma).projektKnoten.count({ where: { pid } }),
+        await projektTabellen(prisma).projektEreignis.count({ where: { pid } }),
+        await projektTabellen(prisma).projektZugang.count({ where: { pid } }),
     ];
     assert.deepEqual(await zaehle(weg), [0, 0, 0, 0]);
     assert.deepEqual(await zaehle(bleibt), [1, 1, 1, 1]);
@@ -468,7 +469,7 @@ test('Kopf: anlegen, vorhanden, aendereKopf mit Ereignis, Projekt ohne Bindung b
 async function saeeKnoten(pid: string, anzahl: number, art = 'bereich', status = 'offen'): Promise<void> {
     const kopf = (await store.kopf(pid))!;
     const ab = kopf.knotenNr + 1;
-    await prisma.projektKnoten.createMany({
+    await projektTabellen(prisma).projektKnoten.createMany({
         data: Array.from({ length: anzahl }, (_, i) => ({
             pid,
             nr: ab + i,
@@ -485,7 +486,7 @@ async function saeeKnoten(pid: string, anzahl: number, art = 'bereich', status =
             geaendertAm: BigInt(uhr),
         })),
     });
-    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
+    await projektTabellen(prisma).projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
 }
 
 test('aendere: hoechstens MAX_KNOTEN_JE_PROJEKT Knoten — darueber Abbruch zu_viele_knoten, nichts geschrieben', async () => {
@@ -503,10 +504,10 @@ test('aendere: hoechstens MAX_KNOTEN_JE_PROJEKT Knoten — darueber Abbruch zu_v
     assert.deepEqual(r, { ok: false, fehler: 'ungueltig', abbruch: true, grund: 'zu_viele_knoten' });
     const nachher = (await store.kopf(pid))!;
     assert.deepEqual([nachher.knotenNr, nachher.ereignisNr], [vorher.knotenNr, vorher.ereignisNr]);
-    assert.equal(await prisma.projektKnoten.count({ where: { pid } }), MAX_KNOTEN_JE_PROJEKT - 2);
+    assert.equal(await projektTabellen(prisma).projektKnoten.count({ where: { pid } }), MAX_KNOTEN_JE_PROJEKT - 2);
     // Genau bis zur Grenze: ja; danach nichts mehr, auch kein einzelner.
     assert.ok((await store.aendere(pid, plan(2))).ok);
-    assert.equal(await prisma.projektKnoten.count({ where: { pid } }), MAX_KNOTEN_JE_PROJEKT);
+    assert.equal(await projektTabellen(prisma).projektKnoten.count({ where: { pid } }), MAX_KNOTEN_JE_PROJEKT);
     const r2 = await store.aendere(pid, plan(1));
     assert.equal(r2.ok, false);
     assert.equal(!r2.ok && 'grund' in r2 ? r2.grund : null, 'zu_viele_knoten');
@@ -551,7 +552,7 @@ test('aendere: verworfene Knoten zaehlen nicht; `reserve` darf KNOTEN_RESERVE_PF
     }));
     assert.ok(r.ok);
     assert.equal(
-        await prisma.projektKnoten.count({ where: { pid, status: { not: 'verworfen' } } }),
+        await projektTabellen(prisma).projektKnoten.count({ where: { pid, status: { not: 'verworfen' } } }),
         MAX_KNOTEN_JE_PROJEKT + KNOTEN_RESERVE_PFLICHT,
     );
 });
@@ -575,8 +576,8 @@ test('ereignisse: mehr als 500 knotenNrs in Stuecken — die neuesten, absteigen
         const knotenNr = nr % 5 === 0 ? 5000 + nr : nr;
         daten.push({ pid, nr, knotenNr, art: 'angelegt', vonArt: 'agent', von: 'u1', am: BigInt(uhr), kurz: `E${nr}` });
     }
-    await prisma.projektEreignis.createMany({ data: daten });
-    await prisma.projektKopf.update({ where: { pid }, data: { ereignisNr: 1500 } });
+    await projektTabellen(prisma).projektEreignis.createMany({ data: daten });
+    await projektTabellen(prisma).projektKopf.update({ where: { pid }, data: { ereignisNr: 1500 } });
     const auswahl = Array.from({ length: 1500 }, (_, i) => i + 1); // 1200 davon haben Ereignisse
     const erwartet = daten
         .filter((e) => e.knotenNr <= 1500)

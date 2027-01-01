@@ -25,7 +25,8 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import type { ProjektVerwaltungsErgebnis } from '@martinschmieschek/slopdogs-core';
-import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
+import type { IProjektStore } from '../../config/projekte/IProjektStore';
+import { projektAblage, projektDatei, projektTabellen } from './projektAblage';
 import type { ProjektLaufKontext } from '../../api/routes/KennelRunHandler';
 import { ProjektAnsichten } from '../../services/projekte/ProjektAnsichten';
 import { ProjektDienst, type ProjektKennelVerzeichnis } from '../../services/projekte/ProjektDienst';
@@ -43,12 +44,12 @@ import type {
 } from '../../services/projekte/projektTypen';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projekt-ansichten.db');
+const DB_DATEI = path.join(ROOT, 'store', 'prisma', projektDatei('test-unit-projekt-ansichten'));
 const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}`;
 
 let uhr = 2_000_000;
 let prisma: PrismaClient;
-let store: PrismaProjektStore;
+let store: IProjektStore;
 
 before(() => {
     for (const f of [DB_DATEI, `${DB_DATEI}-journal`, `${DB_DATEI}-wal`, `${DB_DATEI}-shm`]) fs.rmSync(f, { force: true });
@@ -58,7 +59,7 @@ before(() => {
         stdio: ['ignore', 'ignore', 'inherit'],
     });
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
-    store = new PrismaProjektStore(prisma, () => uhr);
+    store = projektAblage(prisma, () => uhr);
 });
 
 after(async () => {
@@ -246,7 +247,10 @@ test('versionen aus fertig: Detail und wartet (abnahme) ab editor; anonym/leser 
         }
     }
     // Ein kaputtes JSON in der Ablage: keine Versionen, kein Fehler.
-    await prisma.projektEreignis.updateMany({ where: { pid, knotenNr: nr, art: 'gebaut' }, data: { versionen: '{kaputt' } });
+    await projektTabellen(prisma).projektEreignis.updateMany({
+        where: { pid, knotenNr: nr, art: 'gebaut' },
+        data: { versionen: '{kaputt' },
+    });
     const d = daten<ProjektDetailDaten>(await (await ansichten(pid, 'besitzer')).zeige({ ansicht: 'detail', knoten: nr }), 'detail');
     assert.ok(!('versionen' in d.knoten));
 });
@@ -257,7 +261,7 @@ test('detail einer gebauten Aufgabe: ganzer Befund unter dem Text, mit Fortsetzu
     const pid = await neuesProjekt();
     const nr = await gebauteAufgabe(pid, 'Fundament', []);
     const befund = `Anfang ${'x'.repeat(5000)} Schluss`;
-    await prisma.projektEreignis.updateMany({ where: { pid, knotenNr: nr, art: 'gebaut' }, data: { text: befund } });
+    await projektTabellen(prisma).projektEreignis.updateMany({ where: { pid, knotenNr: nr, art: 'gebaut' }, data: { text: befund } });
     const lies = async (rolle: ProjektRolleOderKeine): Promise<string> => {
         const a = await ansichten(pid, rolle);
         let text = '';
@@ -273,7 +277,7 @@ test('detail einer gebauten Aufgabe: ganzer Befund unter dem Text, mit Fortsetzu
     };
     for (const rolle of ROLLEN_OFFEN) assert.ok((await lies(rolle)).endsWith(`Ergebnis:\n${befund}`), String(rolle));
     for (const rolle of ROLLEN_ZU) assert.ok(!(await lies(rolle)).includes('Ergebnis:'), String(rolle));
-    await prisma.projektKnoten.updateMany({ where: { pid, nr }, data: { status: 'in_arbeit' } });
+    await projektTabellen(prisma).projektKnoten.updateMany({ where: { pid, nr }, data: { status: 'in_arbeit' } });
     assert.ok(!(await lies('besitzer')).includes('Ergebnis:'), 'in Arbeit');
 });
 
@@ -285,7 +289,7 @@ test('wartet: kurz je Zeile, n (hoechstens 50), Fortsetzung {vor, am} ohne Verlu
     for (let i = 0; i < 12; i++)
         fragen.push((await ok(MENSCH, pid, { op: 'anlegen', art: 'frage', titel: `F${i}`, kurz: `kurz ${i}` })).knoten);
     // Zwei Knoten mit derselben Zeit (eine Aenderung) genau an der Seitengrenze (Zeile 5 und 6): keiner geht verloren.
-    await prisma.projektKnoten.updateMany({
+    await projektTabellen(prisma).projektKnoten.updateMany({
         where: { pid, nr: { in: [fragen[6], fragen[7]] } },
         data: { geaendertAm: BigInt(uhr - 4500) },
     });

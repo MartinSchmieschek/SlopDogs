@@ -1,6 +1,6 @@
 /**
  * Unit-Test (0.13.0 Projekt-Dog, Phase 3): Uebergaenge (ProjektUebergaenge) und Ansichten (ProjektAnsichten) gegen
- * eine echte SQLite-Ablage (PrismaProjektStore).
+ * eine echte SQLite-Ablage (IProjektStore).
  * - jede Zeile der Uebergangstabelle (SPEC 5), Frage → Antwort → Aufgabe pruefung (Rueckfall), pruefen bereit bei offener
  *   Frage abgelehnt, freigeben → uebernehmen → fertig (versionen) → abnahme → abnehmen → erledigt, zurueckweisen;
  * - alter ver → konflikt mit aktuell {knoten, ver, status}, nichts geschrieben; Aenderung nach Freigabe → pruefung;
@@ -25,7 +25,8 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
-import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
+import type { IProjektStore } from '../../config/projekte/IProjektStore';
+import { projektAblage, projektDatei, projektTabellen } from './projektAblage';
 import type { ProjektKnotenZeile } from '../../config/projekte/IProjektStore';
 import { KNOTEN_RESERVE_PFLICHT, MAX_KNOTEN_JE_PROJEKT } from '../../config/projekte/IProjektStore';
 import {
@@ -44,12 +45,12 @@ import type {
 } from '../../services/projekte/projektTypen';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projekt-uebergaenge.db');
+const DB_DATEI = path.join(ROOT, 'store', 'prisma', projektDatei('test-unit-projekt-uebergaenge'));
 const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}`;
 
 let uhr = 1_000_000;
 let prisma: PrismaClient;
-let store: PrismaProjektStore;
+let store: IProjektStore;
 
 before(() => {
     for (const f of [DB_DATEI, `${DB_DATEI}-journal`, `${DB_DATEI}-wal`, `${DB_DATEI}-shm`]) fs.rmSync(f, { force: true });
@@ -59,7 +60,7 @@ before(() => {
         stdio: ['ignore', 'ignore', 'inherit'],
     });
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
-    store = new PrismaProjektStore(prisma, () => uhr);
+    store = projektAblage(prisma, () => uhr);
 });
 
 after(async () => {
@@ -870,7 +871,7 @@ test('Ansichten: Listen hoechstens 30 Zeilen, `weitere` zaehlt den Rest; verlauf
 async function saeeKette(pid: string, laenge: number, eltern: number | null = null): Promise<number[]> {
     const kopf = (await store.kopf(pid))!;
     const nrs = Array.from({ length: laenge }, (_, i) => kopf.knotenNr + 1 + i);
-    await prisma.projektKnoten.createMany({
+    await projektTabellen(prisma).projektKnoten.createMany({
         data: nrs.map((nr, i) => ({
             pid,
             nr,
@@ -887,7 +888,7 @@ async function saeeKette(pid: string, laenge: number, eltern: number | null = nu
             geaendertAm: BigInt(uhr),
         })),
     });
-    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + laenge } });
+    await projektTabellen(prisma).projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + laenge } });
     return nrs;
 }
 
@@ -919,7 +920,7 @@ test('Eingaenge: hoechstens 200 offene je Projekt; uebernommene und verworfene z
     assert.equal(MAX_OFFENE_EINGAENGE_JE_PROJEKT, 200);
     const pid = await neuesProjekt();
     const kopf = (await store.kopf(pid))!;
-    await prisma.projektKnoten.createMany({
+    await projektTabellen(prisma).projektKnoten.createMany({
         data: Array.from({ length: MAX_OFFENE_EINGAENGE_JE_PROJEKT - 1 }, (_, i) => ({
             pid,
             nr: kopf.knotenNr + 1 + i,
@@ -936,7 +937,10 @@ test('Eingaenge: hoechstens 200 offene je Projekt; uebernommene und verworfene z
             geaendertAm: BigInt(uhr),
         })),
     });
-    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + MAX_OFFENE_EINGAENGE_JE_PROJEKT - 1 } });
+    await projektTabellen(prisma).projektKopf.update({
+        where: { pid },
+        data: { knotenNr: kopf.knotenNr + MAX_OFFENE_EINGAENGE_JE_PROJEKT - 1 },
+    });
     const letzter = await ok(EINGANG, pid, { op: 'einwerfen', titel: 'der 200.' });
     const vorher = await store.kopf(pid);
     await nein(EINGANG, pid, { op: 'einwerfen', titel: 'der 201.' }, 'ungueltig', 'zu_viele_eingaenge');
@@ -955,7 +959,7 @@ async function saeeFlach(pid: string, anzahl: number, status = 'offen'): Promise
     const kopf = (await store.kopf(pid))!;
     const nrs = Array.from({ length: anzahl }, (_, i) => kopf.knotenNr + 1 + i);
     for (let i = 0; i < nrs.length; i += 500) {
-        await prisma.projektKnoten.createMany({
+        await projektTabellen(prisma).projektKnoten.createMany({
             data: nrs.slice(i, i + 500).map((nr) => ({
                 pid,
                 nr,
@@ -973,13 +977,13 @@ async function saeeFlach(pid: string, anzahl: number, status = 'offen'): Promise
             })),
         });
     }
-    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
+    await projektTabellen(prisma).projektKopf.update({ where: { pid }, data: { knotenNr: kopf.knotenNr + anzahl } });
     return nrs;
 }
 
 /** Knoten, die fuer die Grenze zaehlen (alle ausser verworfen). */
 async function lebende(pid: string): Promise<number> {
-    return prisma.projektKnoten.count({ where: { pid, status: { not: 'verworfen' } } });
+    return projektTabellen(prisma).projektKnoten.count({ where: { pid, status: { not: 'verworfen' } } });
 }
 
 /** Eine Aufgabe bis freigegeben, in_arbeit (Halter WORKER) oder abnahme. */
@@ -1004,7 +1008,7 @@ test('Knoten je Projekt: hoechstens MAX_KNOTEN_JE_PROJEKT nicht verworfene; Verw
     assert.equal(MAX_KNOTEN_JE_PROJEKT, 2000);
     const pid = await neuesProjekt();
     // Der Zaehler des Kopfes ist keine Anzahl mehr: 5000 vergebene Nummern ohne Zeilen hindern nichts.
-    await prisma.projektKopf.update({ where: { pid }, data: { knotenNr: 5000 } });
+    await projektTabellen(prisma).projektKopf.update({ where: { pid }, data: { knotenNr: 5000 } });
     const [erster] = await saeeFlach(pid, MAX_KNOTEN_JE_PROJEKT - 1);
     const d = await ok(MENSCH, pid, { op: 'anlegen', art: 'bereich', titel: 'der 2000.' });
     assert.equal(d.knoten, 5000 + MAX_KNOTEN_JE_PROJEKT);
@@ -1123,13 +1127,13 @@ test('Ansichten: tiefer Zweig ohne Rekursion (Teilbaum, Zaehler, Verlauf ueber m
     const pid = await neuesProjekt();
     const kette = await saeeKette(pid, 1800);
     // Je Knoten ein Ereignis, dazu eines am Projekt selbst (gehoert nicht zum Zweig).
-    await prisma.projektEreignis.createMany({
+    await projektTabellen(prisma).projektEreignis.createMany({
         data: [
             ...kette.map((nr) => ({ pid, nr, knotenNr: nr, art: 'angelegt', vonArt: 'agent', von: 'u1', am: BigInt(uhr), kurz: `E${nr}` })),
             { pid, nr: kette.length + 1, knotenNr: 0, art: 'einstellung', vonArt: 'nutzer', von: 'u1', am: BigInt(uhr), kurz: 'x' },
         ],
     });
-    await prisma.projektKopf.update({ where: { pid }, data: { ereignisNr: kette.length + 1 } });
+    await projektTabellen(prisma).projektKopf.update({ where: { pid }, data: { ereignisNr: kette.length + 1 } });
     const ansichten = new ProjektAnsichten(store, (await store.kopf(pid))!);
 
     const ue = liste(await ansichten.zeige({ ansicht: 'ueberblick' }));
@@ -1157,7 +1161,7 @@ test('Ansichten: tiefer Zweig ohne Rekursion (Teilbaum, Zaehler, Verlauf ueber m
     // Ein Zyklus (darf es nicht geben, die Ablage prueft es nicht): Ansichten enden trotzdem.
     const pid2 = await neuesProjekt();
     const [a, b] = await saeeKette(pid2, 2);
-    await prisma.projektKnoten.update({ where: { pid_nr: { pid: pid2, nr: a } }, data: { elternNr: b } });
+    await projektTabellen(prisma).projektKnoten.update({ where: { pid_nr: { pid: pid2, nr: a } }, data: { elternNr: b } });
     const zyklus = new ProjektAnsichten(store, (await store.kopf(pid2))!);
     const vz = await zyklus.zeige({ ansicht: 'verlauf', knoten: a });
     assert.ok(vz.ok);

@@ -16,15 +16,40 @@ import {
     PLUGIN_SPEICHER_WERT_MAX,
     type IPluginSpeicher,
 } from '@martinschmieschek/slopdogs-core';
-import type { JsonStorageService } from '../JsonStorageService';
+import type { JsonStorageService, JsonStorageTx } from '../JsonStorageService';
 
 /** Was der Speicher von der Ablage braucht (Tests: eine Attrappe). */
-export type PluginSpeicherAblage = Pick<JsonStorageService, 'get' | 'set' | 'delete' | 'listPrefix' | 'deletePrefix'>;
+export type PluginSpeicherAblage = Pick<
+    JsonStorageService,
+    'get' | 'getMany' | 'set' | 'delete' | 'listPrefix' | 'deletePrefix' | 'transaktion'
+>;
+
+/** Viele Schluessel auf einmal; was es nicht gibt, fehlt in der Antwort. */
+export interface IPluginSpeicherLeser {
+    viele(schluessel: readonly string[]): Promise<ReadonlyMap<string, unknown>>;
+}
+
+/** Der Speicher waehrend einer Transaktion. Gilt nur, solange `lauf` laeuft. */
+export interface IPluginSpeicherTx extends IPluginSpeicherLeser {
+    set(schluessel: string, wert: unknown): Promise<void>;
+    delete(schluessel: string): Promise<boolean>;
+    loeschePraefix(praefix: string): Promise<number>;
+    /** Eine weitere Sperre bis zum Ende. Nur aufsteigend (Zeichenfolge), sonst Fehler: so kann es keinen Deadlock geben. */
+    sperre(name: string): Promise<void>;
+}
+
+export interface IPluginTransaktionsSpeicher extends IPluginSpeicher, IPluginSpeicherLeser {
+    /**
+     * Alles oder nichts. Nimmt zuerst die Sperren (mindestens eine, Namen frei gewaehlt, nur fuer diesen Speicher); wer dieselbe
+     * Sperre will, wartet. Wirft `lauf`, ist nichts geschrieben. `lauf` ruft nichts ausserhalb des Speichers.
+     */
+    transaktion<T>(sperren: readonly string[], lauf: (tx: IPluginSpeicherTx) => Promise<T>): Promise<T>;
+}
 
 /** Ein Fehler des Plugin-Speichers — der Text nennt nie einen Wert. */
 export class PluginSpeicherFehler extends Error {
     constructor(
-        readonly code: 'schluessel_ungueltig' | 'wert_zu_gross' | 'wert_ungueltig' | 'nutzer_ungueltig',
+        readonly code: 'schluessel_ungueltig' | 'wert_zu_gross' | 'wert_ungueltig' | 'nutzer_ungueltig' | 'sperre_ungueltig',
         message: string,
     ) {
         super(message);
@@ -32,7 +57,7 @@ export class PluginSpeicherFehler extends Error {
     }
 }
 
-export class PluginSpeicher implements IPluginSpeicher {
+export class PluginSpeicher implements IPluginTransaktionsSpeicher {
     /** Eine Nutzer-ID, die als Praefix-Teil taugt: kein `:` (sonst kaeme man in fremde Bereiche), keine Dog-Identitaet. */
     static readonly NUTZER_ID_RX = /^[A-Za-z0-9_-]{1,128}$/;
     /** Ein voller Schluessel in einem Plugin-Bereich: `plugin:…` oder `user:<id>:plugin:…`. */
@@ -74,6 +99,11 @@ export class PluginSpeicher implements IPluginSpeicher {
 
     async set(schluessel: string, wert: unknown): Promise<void> {
         const voll = this.voll(schluessel);
+        await this.ablage.set(voll, PluginSpeicher.geprueft(wert));
+    }
+
+    /** Der Wert, wie ihn JSON wiedergibt; wirft, wenn er keiner ist oder zu gross. */
+    private static geprueft(wert: unknown): unknown {
         let json: string | undefined;
         try {
             json = JSON.stringify(wert);
@@ -84,11 +114,49 @@ export class PluginSpeicher implements IPluginSpeicher {
         if (Buffer.byteLength(json, 'utf8') > PLUGIN_SPEICHER_WERT_MAX) {
             throw new PluginSpeicherFehler('wert_zu_gross', `Plugin-Speicher: Wert groesser als ${PLUGIN_SPEICHER_WERT_MAX} Bytes`);
         }
-        await this.ablage.set(voll, JSON.parse(json));
+        return JSON.parse(json);
     }
 
     async delete(schluessel: string): Promise<boolean> {
         return this.ablage.delete(this.voll(schluessel));
+    }
+
+    async viele(schluessel: readonly string[]): Promise<ReadonlyMap<string, unknown>> {
+        return this.vieleAus(this.ablage, schluessel);
+    }
+
+    async transaktion<T>(sperren: readonly string[], lauf: (tx: IPluginSpeicherTx) => Promise<T>): Promise<T> {
+        if (sperren.length === 0) throw new PluginSpeicherFehler('sperre_ungueltig', 'Plugin-Speicher: Transaktion ohne Sperre');
+        const reihe = [...new Set(sperren)].sort();
+        return this.ablage.transaktion(async (db) => {
+            const tx = this.inTransaktion(db);
+            for (const name of reihe) await tx.sperre(name);
+            return lauf(tx);
+        });
+    }
+
+    private inTransaktion(db: JsonStorageTx): IPluginSpeicherTx {
+        let letzte: string | null = null;
+        return {
+            viele: (schluessel) => this.vieleAus(db, schluessel),
+            set: async (schluessel, wert) => db.set(this.voll(schluessel), PluginSpeicher.geprueft(wert)),
+            delete: async (schluessel) => db.delete(this.voll(schluessel)),
+            loeschePraefix: async (praefix) => db.deletePrefix(this.voll(praefix)),
+            sperre: async (name) => {
+                const voll = this.voll(name);
+                if (letzte !== null && name <= letzte) {
+                    throw new PluginSpeicherFehler('sperre_ungueltig', 'Plugin-Speicher: Sperren nur aufsteigend');
+                }
+                letzte = name;
+                // Neben dem Bereich (`plugin:x!sperre:` statt `plugin:x:`): liste() und leere() sehen Sperren nie.
+                await db.sperre(`${this.praefix.slice(0, -1)}!sperre:${voll.slice(this.praefix.length)}`);
+            },
+        };
+    }
+
+    private async vieleAus(quelle: Pick<JsonStorageTx, 'getMany'>, schluessel: readonly string[]): Promise<ReadonlyMap<string, unknown>> {
+        const werte = await quelle.getMany([...new Set(schluessel)].map((s) => this.voll(s)));
+        return new Map([...werte].map(([k, wert]) => [k.slice(this.praefix.length), wert]));
     }
 
     async liste(praefix: string, grenze: number = PLUGIN_SPEICHER_LISTE_MAX): Promise<string[]> {

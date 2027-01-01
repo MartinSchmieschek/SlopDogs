@@ -33,6 +33,42 @@ export interface JsonEntrySnapshot {
     updatedAt: number;
 }
 
+/** So viele Schluessel je Abfrage: SQLite kennt eine Obergrenze fuer Parameter. */
+const SCHLUESSEL_JE_ABFRAGE = 500;
+/** Wartezeit auf eine Verbindung und Laufzeit einer Transaktion: viele Aenderungen stehen an derselben Sperre an. */
+const TX_OPTIONEN = { maxWait: 15_000, timeout: 30_000 };
+
+type JsonEintraege = Pick<PrismaClient, 'jsonEntry'>;
+
+/** Lesen, Schreiben und Sperren in einer Transaktion (`JsonStorageService.transaktion`). */
+export class JsonStorageTx {
+    constructor(private readonly db: JsonEintraege) {}
+
+    /**
+     * Haelt diese Sperre bis zum Ende der Transaktion. Eine Zeile wird geschrieben: Postgres sperrt sie, SQLite nimmt damit die
+     * Schreibsperre der Datei. Muss der erste Zugriff der Transaktion sein (SQLite kann Lesen nicht zu Schreiben aufwerten).
+     */
+    async sperre(key: string): Promise<void> {
+        await JsonStorageService.schreibe(this.db, key, null);
+    }
+
+    getMany(keys: readonly string[]): Promise<Map<string, unknown>> {
+        return JsonStorageService.lies(this.db, keys);
+    }
+
+    async set(key: string, value: unknown): Promise<void> {
+        await JsonStorageService.schreibe(this.db, key, value);
+    }
+
+    async delete(key: string): Promise<boolean> {
+        return (await this.db.jsonEntry.deleteMany({ where: { key } })).count > 0;
+    }
+
+    deletePrefix(prefix: string): Promise<number> {
+        return JsonStorageService.loeschePraefix(this.db, prefix);
+    }
+}
+
 export class JsonStorageService {
     private readonly lease: PrismaClientLease<PrismaClient>;
     private prisma: PrismaClient;
@@ -53,9 +89,37 @@ export class JsonStorageService {
     }
 
     async set<T = unknown>(key: string, value: T): Promise<void> {
+        await JsonStorageService.schreibe(this.prisma, key, value);
+    }
+
+    /** Viele Schluessel auf einmal; was es nicht gibt, fehlt in der Antwort. */
+    getMany(keys: readonly string[]): Promise<Map<string, unknown>> {
+        return JsonStorageService.lies(this.prisma, keys);
+    }
+
+    /**
+     * Alles oder nichts: wirft `lauf`, ist nichts geschrieben. Was zusammengehoert, schuetzt `lauf` mit `tx.sperre` (zuerst, und
+     * ueberall in derselben Reihenfolge).
+     */
+    transaktion<T>(lauf: (tx: JsonStorageTx) => Promise<T>): Promise<T> {
+        return this.prisma.$transaction((tx) => lauf(new JsonStorageTx(tx)), TX_OPTIONEN);
+    }
+
+    /** @internal */
+    static async lies(db: JsonEintraege, keys: readonly string[]): Promise<Map<string, unknown>> {
+        const werte = new Map<string, unknown>();
+        for (let i = 0; i < keys.length; i += SCHLUESSEL_JE_ABFRAGE) {
+            const key = { in: keys.slice(i, i + SCHLUESSEL_JE_ABFRAGE) };
+            for (const row of await db.jsonEntry.findMany({ where: { key } })) werte.set(row.key, JSON.parse(row.value));
+        }
+        return werte;
+    }
+
+    /** @internal */
+    static async schreibe(db: JsonEintraege, key: string, value: unknown): Promise<void> {
         const payload = JSON.stringify(value);
         const updatedAt = BigInt(Date.now());
-        await this.prisma.jsonEntry.upsert({
+        await db.jsonEntry.upsert({
             where: { key },
             create: { key, value: payload, updatedAt },
             update: { value: payload, updatedAt },
@@ -94,15 +158,20 @@ export class JsonStorageService {
     }
 
     /** Loescht alle Schluessel mit diesem Praefix (Plugin-Speicher leeren); liefert die Anzahl. */
-    async deletePrefix(prefix: string): Promise<number> {
+    deletePrefix(prefix: string): Promise<number> {
+        return JsonStorageService.loeschePraefix(this.prisma, prefix);
+    }
+
+    /** @internal */
+    static async loeschePraefix(db: JsonEintraege, prefix: string): Promise<number> {
         if (!prefix) throw new Error('deletePrefix: leeres Praefix');
         // Exakt (SQLite: LIKE ohne Gross-/Kleinschreibung) — erst die passenden Schluessel, dann genau die loeschen.
-        const keys = (await this.prisma.jsonEntry.findMany({ where: { key: { startsWith: prefix } }, select: { key: true } }))
+        const keys = (await db.jsonEntry.findMany({ where: { key: { startsWith: prefix } }, select: { key: true } }))
             .map((r) => r.key)
             .filter((k) => k.startsWith(prefix));
         let count = 0;
-        for (let i = 0; i < keys.length; i += 500) {
-            const res = await this.prisma.jsonEntry.deleteMany({ where: { key: { in: keys.slice(i, i + 500) } } });
+        for (let i = 0; i < keys.length; i += SCHLUESSEL_JE_ABFRAGE) {
+            const res = await db.jsonEntry.deleteMany({ where: { key: { in: keys.slice(i, i + SCHLUESSEL_JE_ABFRAGE) } } });
             count += res.count;
         }
         return count;

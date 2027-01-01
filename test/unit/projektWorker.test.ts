@@ -11,7 +11,8 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 import { MAX_KNOTEN_JE_PROJEKT } from '../../config/projekte/IProjektStore';
-import { PrismaProjektStore } from '../../config/projekte/PrismaProjektStore';
+import type { IProjektStore } from '../../config/projekte/IProjektStore';
+import { projektAblage, projektDatei, projektTabellen } from './projektAblage';
 import {
     FRISCH_MS,
     MAX_RECHERCHEN,
@@ -23,12 +24,12 @@ import { ProjektAnsichten } from '../../services/projekte/ProjektAnsichten';
 import { ProjektUebergaenge } from '../../services/projekte/ProjektUebergaenge';
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DATEI = path.join(ROOT, 'store', 'prisma', 'test-unit-projektworker.db');
+const DB_DATEI = path.join(ROOT, 'store', 'prisma', projektDatei('test-unit-projektworker'));
 const DB_URL = `file:${DB_DATEI.replace(/\\/g, '/')}`;
 
 let uhr = 1_800_000_000_000;
 let prisma: PrismaClient;
-let store: PrismaProjektStore;
+let store: IProjektStore;
 let dienst: ProjektWorkerDienst;
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- Antworten je Aufruf */
@@ -40,7 +41,7 @@ before(async () => {
         stdio: ['ignore', 'ignore', 'inherit'],
     });
     prisma = new PrismaClient({ datasources: { db: { url: DB_URL } } });
-    store = new PrismaProjektStore(prisma, () => uhr);
+    store = projektAblage(prisma, () => uhr);
     dienst = new ProjektWorkerDienst(store, () => uhr);
 });
 
@@ -125,7 +126,7 @@ test('Schluessel: gilt unbefristet, nur der Hash liegt in der Datenbank; ein neu
             stuecke: [],
         },
     ]);
-    const zeilen = JSON.stringify(await prisma.projektWorker.findMany({ where: { pid } }), (_k, v) =>
+    const zeilen = JSON.stringify(await projektTabellen(prisma).projektWorker.findMany({ where: { pid } }), (_k, v) =>
         typeof v === 'bigint' ? Number(v) : v,
     );
     assert.ok(!zeilen.includes(schluessel), 'kein Klartext gespeichert');
@@ -147,14 +148,14 @@ test('Rauswurf oder neuer Schluessel mitten im Aufruf: es wird nichts mehr gesch
     // Der Schluessel ist schon geprueft, die Kopfsperre noch nicht genommen: genau dann ersetzt bzw. entfernt der Besitzer.
     const dazwischen = (tun: () => Promise<unknown>): ProjektWorkerDienst => {
         let offen = true;
-        const luecke = Object.create(store) as PrismaProjektStore;
-        luecke.aendere = (async (...args: Parameters<PrismaProjektStore['aendere']>) => {
+        const luecke = Object.create(store) as IProjektStore;
+        luecke.aendere = (async (...args: Parameters<IProjektStore['aendere']>) => {
             if (offen) {
                 offen = false;
                 await tun();
             }
             return store.aendere(...args);
-        }) as PrismaProjektStore['aendere'];
+        }) as IProjektStore['aendere'];
         return new ProjektWorkerDienst(luecke, () => uhr);
     };
     const lieferung = { knoten: nr, ergebnis: 'erledigt', befund: 'x' };
@@ -453,10 +454,10 @@ test('volles Projekt: die Aufgabe bleibt nicht haengen, auch wenn die Frage kein
     const nr = await aufgabe(pid, 'Zaeh', true);
     const w = await worker(pid, 'W', ['bauen']);
     const status = async (): Promise<string> => (await store.knoten(pid, [nr], false))[0].status;
-    const [muster] = await prisma.projektKnoten.findMany({ where: { pid, nr } });
+    const [muster] = await projektTabellen(prisma).projektKnoten.findMany({ where: { pid, nr } });
     const rest = { ...(muster as any) };
     delete rest.id;
-    await prisma.projektKnoten.createMany({
+    await projektTabellen(prisma).projektKnoten.createMany({
         data: Array.from({ length: 2060 }, (_, i) => ({ ...rest, nr: 1000 + i, status: 'erledigt' })),
     });
     for (let i = 0; i < 4; i++) {
