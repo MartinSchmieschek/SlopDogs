@@ -15,8 +15,7 @@ export class KennelGeburten {
 
     async neu(lineageId: string): Promise<string> {
         const daten = KennelGeburten.neuerStempel();
-        const upsert = () =>
-            this.prisma.kennelGeburt.upsert({ where: { lineageId }, create: { lineageId, ...daten }, update: daten });
+        const upsert = () => this.prisma.kennelGeburt.upsert({ where: { lineageId }, create: { lineageId, ...daten }, update: daten });
         try {
             await upsert();
         } catch (e) {
