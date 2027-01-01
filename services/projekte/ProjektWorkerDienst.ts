@@ -198,8 +198,13 @@ export class ProjektWorkerDienst {
                       false,
                   )
                 : [];
-        const ohneWorker = knoten
-            .map((k) => ({ k, passende: worker.filter((w) => reichtZumBauen(w, k)) }))
+        const leser = this.store.lesend(kopf);
+        const verglichen = (await leser.aufgabenIn(['vergleich'])).length > 0;
+        const moeglich = await Promise.all(
+            knoten.map(async (k) => ({ k, alle: verglichen ? await ProjektWorkerDienst.ohneGegner(k, leser) : worker })),
+        );
+        const ohneWorker = moeglich
+            .map(({ k, alle }) => ({ k, passende: alle.filter((w) => reichtZumBauen(w, k)) }))
             .filter(({ passende }) => !passende.some((w) => frisch(w, jetzt)))
             .map(({ k, passende }) => ({
                 knoten: k.nr,
@@ -210,11 +215,9 @@ export class ProjektWorkerDienst {
                 recherche: false,
             }));
         // Eine zurueckgewiesene Variante planen die anderen im Vergleich nie: fehlt ein Neutraler, plant der Mensch.
-        const leser = this.store.lesend(kopf);
         for (const k of worker.length > 0 ? await leser.aufgabenIn(['pruefung']) : []) {
             if (!k.variante) continue;
-            const gegner = await ProjektUebergaenge.gegner(k, leser);
-            const planer = worker.filter((w) => w.rollen.includes('planen') && !gegner.has(w.wid));
+            const planer = (await ProjektWorkerDienst.ohneGegner(k, leser)).filter((w) => w.rollen.includes('planen'));
             if (!planer.some((w) => frisch(w, jetzt)))
                 ohneWorker.push({ knoten: k.nr, titel: k.titel, stufe: null, braucht: [], still: planer.length > 0, recherche: false });
         }
@@ -639,7 +642,7 @@ export class ProjektWorkerDienst {
         if (!text || fragen > 0 || k.freigabeVer !== k.ver) return null;
         // Seit der Freigabe kam eine Frage oder Antwort dazu: die hat noch niemand mit freigegeben.
         if (await ProjektWorkerDienst.neuGefragt(k.nr, leser)) return null;
-        const alle = await leser.alleWorker();
+        const alle = await ProjektWorkerDienst.ohneGegner(k, leser);
         const jetzt = this.uhr();
         const verlauf = seitFreigabe((await leser.ereignisseJe([k.nr], BAU_ARTEN)).get(k.nr) ?? []);
         const raus = new Set([halter(worker.wid), ...verlauf.filter((x) => x.art === 'gescheitert').map((x) => x.von)]);
@@ -658,6 +661,12 @@ export class ProjektWorkerDienst {
                 ...(stufe ? [hochgestuft(worker, k, 'freigegeben', stufe, `${MAX_GESCHEITERT} failed attempts`)] : []),
             ],
         };
+    }
+
+    /** Wer an `k` arbeiten darf: alle Worker ausser den anderen im selben Vergleich. */
+    private static async ohneGegner(k: ProjektKnotenZeile, leser: ProjektTxLeser): Promise<ProjektWorkerZeile[]> {
+        const gegner = await ProjektUebergaenge.gegner(k, leser);
+        return (await leser.alleWorker()).filter((w) => !gegner.has(w.wid));
     }
 
     /** Die Stufe ueber allen, die es schon versucht haben, wenn dort jemand bauen kann, der sich kuerzlich gemeldet hat; sonst null. */
@@ -811,7 +820,7 @@ export class ProjektWorkerDienst {
         const bauer = new Set(seitFreigabe(verlauf).flatMap((x) => (x.art === 'gebaut' || x.art === 'gescheitert' ? [x.von] : [])));
         const stufe =
             wort === EINWAND && zweiter && k.freigabeVer === k.ver && !(await ProjektWorkerDienst.neuGefragt(k.nr, leser))
-                ? ProjektWorkerDienst.stufeUeber(bauer, k, await leser.alleWorker(), this.uhr())
+                ? ProjektWorkerDienst.stufeUeber(bauer, k, await ProjektWorkerDienst.ohneGegner(k, leser), this.uhr())
                 : null;
         return {
             wert: { knoten: stueck.nr, status: stufe ? 'freigegeben' : k.status },

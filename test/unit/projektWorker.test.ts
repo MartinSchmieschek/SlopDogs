@@ -1179,6 +1179,18 @@ test('Vergleich: kein Gegner bekommt Arbeit aus einer fremden Variante, auch nic
     await lehntAb(pid, { op: 'freigeben', knoten: unter, ver: 1, worker: ['B'] }, 'worker_im_vergleich');
     await mensch(pid, { op: 'freigeben', knoten: unter, ver: 1 });
     assert.equal(await nimmt(b), null);
+    // Koennte nur der Gegner sie bauen, sieht der Besitzer sie liegen; scheitert ein Bau, zaehlt der Gegner nicht als Ersatz.
+    for (const w of await store.workerVon(pid)) if (w.name === 'C' || w.name === 'D') await dienst.entfernen('u1', pid, w.wid);
+    await dienst.aendern('u1', pid, a.wid, { stufe: 1 });
+    const liegt = async (): Promise<boolean> => {
+        const l = await dienst.liste('u1', pid);
+        return l.ok && l.daten.ohneWorker.some((x) => x.knoten === unter);
+    };
+    assert.equal(await liegt(), false);
+    // Die neue Unteraufgabe hat die Variante zurueck in die Planung geschickt; das erledigt hier der Mensch.
+    await mensch(pid, { op: 'pruefen', knoten: varianten[0], ver: 1, ergebnis: 'bereit' });
+    assert.equal(await nimmt(a), unter);
+    assert.equal((await liefert(a, unter, 'gescheitert', { befund: 'ging nicht' })).daten.status, 'rueckfrage');
     await mensch(pid, { op: 'zuruecksetzen', knoten: k });
     assert.equal(await stand(pid, unter), 'verworfen');
 });
