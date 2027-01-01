@@ -904,6 +904,15 @@ export class ProjektTests {
             await this.ok(k.id, this.O, { op: 'anlegen', art: 'aufgabe', titel: `Teil ${i}`, text: 'x' });
             await this.ok(k.id, this.O, { op: 'vorlegen', knoten: 1, ver: 1 });
         }
+        // Die Verwaltungsseite durch den echten Server: eine Route, die er nicht annimmt, faellt sonst still weg.
+        for (const [pfad, typ] of [
+            ['', 'text/html'],
+            ['/stil', 'text/css'],
+            ['/skript', 'text/javascript'],
+        ]) {
+            const r = await http.request('GET', `/api/projekt/verwaltung${pfad}`, {});
+            ProjektTests.erwarte(r.status === 200 && String(r.headers['content-type']).startsWith(typ), `Seite ${pfad}: ${r.status}`);
+        }
         const profil = { name: 'Pool', rollen: ['planen'], modell: 'M', stufe: 2, gleichzeitig: 2 };
         const neu = JSON.parse((await http.request('POST', '/api/projekt/pool', O, profil)).body) as { schluessel: string; wid: string };
         const c = await verbinde(neu.schluessel);
