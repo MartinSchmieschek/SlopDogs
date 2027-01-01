@@ -1,6 +1,6 @@
 // Der eigene Speicher eines Plugins (core 0.3.9, `IPluginHost.speicher`/`speicherGlobal`).
 //
-// Liegt in der JSON-Ablage des Servers (JsonStorageService), unter einem Praefix, das nur dieses Plugin kennt:
+// Liegt in der JSON-Ablage des Servers (App-Config `jsonAblage`, IJsonAblage), unter einem Praefix, das nur dieses Plugin kennt:
 //   - je Nutzer `user:<id>:plugin:<name>:` — raeumt mit dem Konto ab (`user:<id>:` gehoert dem Nutzer),
 //   - global    `plugin:<name>:` — z. B. hookId → Nutzer.
 // Dog-Code erreicht keinen der beiden Bereiche: die jsonStore-Bruecke (JsonStoreBruecke) weist jeden Schluessel ab, der
@@ -16,13 +16,10 @@ import {
     PLUGIN_SPEICHER_WERT_MAX,
     type IPluginSpeicher,
 } from '@martinschmieschek/slopdogs-core';
-import type { JsonStorageService, JsonStorageTx } from '../JsonStorageService';
+import type { IJsonAblage, IJsonAblageTx } from '../../config/json/IJsonAblage';
 
 /** Was der Speicher von der Ablage braucht (Tests: eine Attrappe). */
-export type PluginSpeicherAblage = Pick<
-    JsonStorageService,
-    'get' | 'getMany' | 'set' | 'delete' | 'listPrefix' | 'deletePrefix' | 'transaktion'
->;
+export type PluginSpeicherAblage = Pick<IJsonAblage, 'get' | 'getMany' | 'set' | 'delete' | 'listPrefix' | 'deletePrefix' | 'transaktion'>;
 
 /** Viele Schluessel auf einmal; was es nicht gibt, fehlt in der Antwort. */
 export interface IPluginSpeicherLeser {
@@ -135,7 +132,7 @@ export class PluginSpeicher implements IPluginTransaktionsSpeicher {
         });
     }
 
-    private inTransaktion(db: JsonStorageTx): IPluginSpeicherTx {
+    private inTransaktion(db: IJsonAblageTx): IPluginSpeicherTx {
         let letzte: string | null = null;
         return {
             viele: (schluessel) => this.vieleAus(db, schluessel),
@@ -154,7 +151,7 @@ export class PluginSpeicher implements IPluginTransaktionsSpeicher {
         };
     }
 
-    private async vieleAus(quelle: Pick<JsonStorageTx, 'getMany'>, schluessel: readonly string[]): Promise<ReadonlyMap<string, unknown>> {
+    private async vieleAus(quelle: Pick<IJsonAblageTx, 'getMany'>, schluessel: readonly string[]): Promise<ReadonlyMap<string, unknown>> {
         const werte = await quelle.getMany([...new Set(schluessel)].map((s) => this.voll(s)));
         return new Map([...werte].map(([k, wert]) => [k.slice(this.praefix.length), wert]));
     }

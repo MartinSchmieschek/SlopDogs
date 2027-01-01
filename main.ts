@@ -31,6 +31,7 @@ import type { AppStore, ConfigContext } from './config/AppConfig';
 import { AppConfigError, AppConfigLoader } from './config/loadAppConfig';
 import type { ICacheStore } from './config/cache/ICacheStore';
 import { JsonStorageService } from './services/JsonStorageService';
+import type { IJsonAblage } from './config/json/IJsonAblage';
 import { JSON_STORE_DOC, JsonStoreBruecke } from './services/JsonStoreBruecke';
 import path from 'path';
 import { runSeeds } from './seed-data/seed';
@@ -79,7 +80,7 @@ export type BootedApplication = {
     refIndex: DogReferenceIndex;
     callCounter: KennelCallCounter;
     store: AppStore;
-    jsonStorageService: JsonStorageService;
+    jsonStorageService: IJsonAblage;
     disconnectHttpApplication: () => Promise<void>;
     /** Cache-Speicher und Datenzugang der Config freigeben, den Store zuletzt. Wirft nie. */
     disconnectData: () => Promise<void>;
@@ -246,7 +247,9 @@ export async function bootApplication(options: BootOptions = {}): Promise<Booted
     // Capability beim Core ab. Jeder SerializedDog sieht `jsonStore` damit automatisch im
     // VM-Context, ohne einen Parent zu deklarieren -- so wie er auch `fetch` und `console`
     // sieht.
-    const jsonStorageService = new JsonStorageService(prismaClients, configContext.urls.jsonStorage());
+    // Welche Ablage, sagt die App-Config (`jsonAblage`); eine Config ohne diesen Punkt bekommt die mitgelieferte.
+    const jsonStorageService: IJsonAblage =
+        appConfig.jsonAblage?.(configContext, database) ?? new JsonStorageService(prismaClients, configContext.urls.jsonStorage());
     // Die Doku reist mit der Registrierung: der MCP kuendigt jsonStore dadurch von
     // selbst an. Ohne das ist er im MCP unsichtbar (kein Dog, kein Node, kein Tool)
     // und ein Agent bastelt sich stattdessen eine eigene Ablage.
@@ -463,7 +466,7 @@ const SHUTDOWN_GRACE_MS = 10_000;
 type ShutdownTargets = {
     httpServer: http.Server;
     callCounter: KennelCallCounter;
-    jsonStorageService: JsonStorageService;
+    jsonStorageService: IJsonAblage;
     disconnectHttpApplication: () => Promise<void>;
     disconnectData: () => Promise<void>;
 };

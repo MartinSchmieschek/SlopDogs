@@ -1,5 +1,5 @@
 // Die App-Config (PLAN-CACHE-KONFIG, 10-0 24.11.): Code, kein JSON. Sie beschreibt, wie der Server an seine
-// Daten kommt (database), wo er cacht (cache, tiles) und welche Base-Dogs und Pacts er laedt (dogs, pacts).
+// Daten kommt (database), wo er cacht (cache, tiles), wo `jsonStore` und Plugins ablegen (jsonAblage) und welche Base-Dogs und Pacts er laedt (dogs, pacts).
 // Zugangsdaten stehen NICHT hier — die bleiben in der Env (DATABASE_URL, CACHE_DATABASE_URL, …); die Config
 // bekommt sie ueber `ctx.urls`. Eine andere Config: SLOPDOGS_CONFIG=<pfad> (config/loadAppConfig.ts).
 import type { IStore } from '../store/IStore';
@@ -8,6 +8,7 @@ import type { IUserPageStore } from '../store/IUserPageStore';
 import type { SharedPrismaClients } from '../store/SharedPrismaClients';
 import type { PrunableTileFeatureCache } from '../services/StoreCacheHandler';
 import type { ICacheStore } from './cache/ICacheStore';
+import type { IJsonAblage } from './json/IJsonAblage';
 import type { PluginAltbestand, PluginRechte } from '../services/plugins/PluginHost';
 
 /** Was der Server vom Store braucht: Nodes/Kennels, Statistik, eigene Seiten — und Start/Ende. */
@@ -38,7 +39,7 @@ export interface ConfigContext {
 export interface AppDatabase {
     store: AppStore;
     /**
-     * Die Prisma-Clients fuer die Teile, die (noch) direkt an Prisma haengen: JSON-Ablage, Auth, Key-Store.
+     * Die Prisma-Clients fuer die Teile, die (noch) direkt an Prisma haengen: Auth, Key-Store und die mitgelieferte JSON-Ablage.
      * Ein Datenzugang ohne Prisma braucht dafuer erst eigene Schnittstellen.
      */
     clients: SharedPrismaClients;
@@ -61,6 +62,11 @@ export interface AppConfig<D extends AppDatabase = AppDatabase> {
     database(ctx: ConfigContext): Promise<D>;
     /** Der Cache-Speicher fuer Base-Dogs (getOrFetch) und Ergebnisse ganzer Kennel-Laeufe. */
     cache(ctx: ConfigContext, db: D): ICacheStore;
+    /**
+     * Die JSON-Ablage: `jsonStore` im Dog-Code und der Speicher aller Plugins (Projekte, Worker, …). Fehlt sie, gilt die
+     * mitgelieferte auf Prisma. Wer sie wechselt, zieht die Daten selbst um: eine neue Ablage beginnt leer.
+     */
+    jsonAblage?(ctx: ConfigContext, db: D): IJsonAblage;
     /** Der Tile-Feature-Cache der OSM-Dogs (Features je Kachel, kein Schluessel-Wert-Speicher). */
     tiles(ctx: ConfigContext, db: D): PrunableTileFeatureCache;
     /**

@@ -6,6 +6,7 @@
  * Tabelle physisch in der Store-Datenbank (Single-DB), nutzt der Service den Store-Client mit
  * (store/SharedPrismaClients.ts), sonst einen eigenen.
  *
+ * Die mitgelieferte Ablage der App-Config (`jsonAblage`, Schnittstelle config/json/IJsonAblage.ts).
  * Wird in main.ts ueber `registerVmGlobalCapability('jsonStore', ...)` als
  * VM-Global-Capability registriert -- jeder SerializedDog sieht jsonStore.get/
  * set/delete/has/list/snapshot automatisch im VM-Context, ohne Parent.
@@ -17,6 +18,7 @@
 import path from 'path';
 import type { PrismaClient } from '../store/generated/prisma-json-storage-client';
 import type { PrismaClientLease, SharedPrismaClients } from '../store/SharedPrismaClients';
+import type { IJsonAblage, IJsonAblageTx, JsonEntrySnapshot } from '../config/json/IJsonAblage';
 
 function createPrismaJsonStorageClient(dbUrl: string): PrismaClient {
     const mod = require(
@@ -27,12 +29,6 @@ function createPrismaJsonStorageClient(dbUrl: string): PrismaClient {
     });
 }
 
-export interface JsonEntrySnapshot {
-    key: string;
-    value: unknown;
-    updatedAt: number;
-}
-
 /** So viele Schluessel je Abfrage: SQLite kennt eine Obergrenze fuer Parameter. */
 const SCHLUESSEL_JE_ABFRAGE = 500;
 /** Wartezeit auf eine Verbindung und Laufzeit einer Transaktion: viele Aenderungen stehen an derselben Sperre an. */
@@ -41,7 +37,7 @@ const TX_OPTIONEN = { maxWait: 15_000, timeout: 30_000 };
 type JsonEintraege = Pick<PrismaClient, 'jsonEntry'>;
 
 /** Lesen, Schreiben und Sperren in einer Transaktion (`JsonStorageService.transaktion`). */
-export class JsonStorageTx {
+export class JsonStorageTx implements IJsonAblageTx {
     constructor(private readonly db: JsonEintraege) {}
 
     /**
@@ -69,7 +65,7 @@ export class JsonStorageTx {
     }
 }
 
-export class JsonStorageService {
+export class JsonStorageService implements IJsonAblage {
     private readonly lease: PrismaClientLease<PrismaClient>;
     private prisma: PrismaClient;
 
@@ -149,14 +145,21 @@ export class JsonStorageService {
      */
     async listPrefix(prefix: string, limit: number): Promise<string[]> {
         if (!prefix) throw new Error('listPrefix: leeres Praefix');
-        const rows = await this.prisma.jsonEntry.findMany({
-            where: { key: { startsWith: prefix } },
-            select: { key: true },
-            orderBy: { key: 'asc' },
-            take: Math.max(0, Math.floor(limit)),
-        });
-        // SQLite vergleicht LIKE fuer ASCII ohne Gross-/Kleinschreibung: hier exakt nachfiltern.
-        return rows.map((r) => r.key).filter((k) => k.startsWith(prefix));
+        const grenze = Math.max(0, Math.floor(limit));
+        const keys: string[] = [];
+        // SQLite vergleicht LIKE fuer ASCII ohne Gross-/Kleinschreibung: exakt nachfiltern und weiterlesen, bis es reicht.
+        for (let skip = 0; keys.length < grenze; skip += grenze) {
+            const rows = await this.prisma.jsonEntry.findMany({
+                where: { key: { startsWith: prefix } },
+                select: { key: true },
+                orderBy: { key: 'asc' },
+                skip,
+                take: grenze,
+            });
+            keys.push(...rows.map((r) => r.key).filter((k) => k.startsWith(prefix)));
+            if (rows.length < grenze) break;
+        }
+        return keys.slice(0, grenze);
     }
 
     /** Loescht alle Schluessel mit diesem Praefix (Plugin-Speicher leeren); liefert die Anzahl. */

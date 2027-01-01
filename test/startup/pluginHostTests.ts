@@ -29,6 +29,7 @@ import { HealthRouteHandler } from '../../api/routes/HealthRouteHandler';
 import { PluginRouteHandler } from '../../api/routes/PluginRouteHandler';
 import { SameOriginGuard } from '../../mcp/auth/sameOriginGuard';
 import { JsonStorageService } from '../../services/JsonStorageService';
+import { pruefeJsonAblage } from '../hilfen/jsonAblageVertrag';
 import { JsonStoreBruecke } from '../../services/JsonStoreBruecke';
 import { KeyStoreService, MasterKeyring } from '../../services/KeyStoreService';
 import { KeyRunState, KeysCapability, type KeysFetchResult, type KeysNetzAntwort, type KeysNetwork } from '../../services/keysCapability';
@@ -97,7 +98,7 @@ export class PluginHostTests {
             this.prisma = createPrismaAuthClient();
             this.keyStore = new KeyStoreService(this.prisma, this.keyring);
             // Eigener Client auf die JSON-Ablage der Testumgebung (nie die Store-DB).
-            this.json = new JsonStorageService(new SharedPrismaClients(null as never, () => false), PluginHostTests.jsonUrl());
+            this.json = PluginHostTests.neueAblage();
             await this.aufraeumen();
         } catch (error) {
             this.addResult('Plugin-Host: Auth- und JSON-Ablage erreichbar', false, String(error));
@@ -108,6 +109,10 @@ export class PluginHostTests {
             await this.fall('Plugin-Host: Speicher je Plugin und Nutzer, Liste sortiert und begrenzt, leere() nur eigener Bereich', () =>
                 this.speicherFall(),
             );
+            await this.fall('JSON-Ablage: die mitgelieferte haelt den Vertrag von IJsonAblage, auch ueber zwei Verbindungen', async () => {
+                const zweite = PluginHostTests.neueAblage();
+                await pruefeJsonAblage(this.json, `${PREFIX}vertrag:`, zweite).finally(() => zweite.disconnect());
+            });
             await this.fall('Plugin-Host: delete() gleichzeitig — genau einer bekommt true (Einmal-Codes)', () => this.einmalFall());
             await this.fall('Plugin-Host: Speicher-Grenzen (Schluessel, Wert > 64 KB, Nutzer-ID, Plugin-Name)', () => this.grenzenFall());
             await this.fall('Plugin-Host: jsonStore im Dog-Code erreicht keinen Plugin-Bereich (Nutzer, Super-User, list, snapshot)', () =>
@@ -160,6 +165,10 @@ export class PluginHostTests {
             await this.json.disconnect().catch(() => undefined);
             await this.prisma.$disconnect().catch(() => undefined);
         }
+    }
+
+    private static neueAblage(): JsonStorageService {
+        return new JsonStorageService(new SharedPrismaClients(null as never, () => false), PluginHostTests.jsonUrl());
     }
 
     private static jsonUrl(): string {

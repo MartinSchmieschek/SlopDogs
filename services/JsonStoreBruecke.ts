@@ -8,11 +8,11 @@
 // Dog-Code erreicht sie nie — auch nicht der Super-User mit rohem Praefix: get/set/delete/has werfen, list/snapshot
 // blenden sie aus. Ohne diese Sperre laege `jsonStore.get('plugin:telegram:…')` genau auf dem Speicher des Plugins.
 import type { VmGlobalCapabilityContext } from '@martinschmieschek/slopdogs-core/runtime';
-import type { JsonEntrySnapshot, JsonStorageService } from './JsonStorageService';
+import type { IJsonAblage, JsonEntrySnapshot } from '../config/json/IJsonAblage';
 import { KeyRunState } from './keysCapability';
 import { PluginSpeicher } from './plugins/PluginSpeicher';
 
-export type JsonStoreAblage = Pick<JsonStorageService, 'get' | 'set' | 'delete' | 'has' | 'list' | 'snapshot'>;
+export type JsonStoreAblage = Pick<IJsonAblage, 'get' | 'set' | 'delete' | 'has' | 'list' | 'snapshot'>;
 
 export type JsonStoreBundle = {
     get(k: string): Promise<unknown>;
