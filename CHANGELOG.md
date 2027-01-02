@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Pins `@martinschmieschek/slopdogs-dogs-hue` 0.4.0: page `/api/hue` with animated light layers, color and motion sensors over the floor plan. Only with `HUE_BRIDGE_HOST` and `HUE_BRIDGE_USER` set; without them nothing changes.
+
 ### Removed
 - The old project tables `ProjektKopf`, `ProjektKnoten`, `ProjektEreignis` and `ProjektZugang`, and the move out of them. Coming from 0.17.0 or older with projects: start 0.18.0 once first, then drop these tables. `prisma db push` stops as long as they contain rows.
 
